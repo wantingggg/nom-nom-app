@@ -1,0 +1,433 @@
+import 'package:flutter/material.dart';
+import '../theme/app_theme.dart';
+import '../widgets/nom_nom_mascot.dart';
+
+class LoginScreen extends StatefulWidget {
+  const LoginScreen({super.key});
+
+  @override
+  State<LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<LoginScreen> {
+  final _formKey = GlobalKey<FormState>();
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  bool _isPasswordObscured = true;
+  bool _rememberMe = false;
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppTheme.background,
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+          child: Column(
+            children: [
+              const _WelcomeHeader(),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  child: Column(
+                    children: [
+                      const _MascotHero(),
+
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFF3D6),
+                          border: Border.all(color: const Color(0xFFF4CF7D)),
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(
+                              Icons.auto_awesome_rounded,
+                              color: Color(0xFFF0A523),
+                              size: 15,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Welcome back!',
+                              style: AppTheme.mascotGreeting.copyWith(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+
+                      const _WelcomeTitle(),
+                      const SizedBox(height: 12),
+
+                      const SizedBox(
+                        width: 260,
+                        child: Text(
+                          'Continue discovering food that matches your taste and preferences with Nom Nom!',
+                          textAlign: TextAlign.center,
+                          style: AppTheme.splashDescription,
+                        ),
+                      ),
+
+                      _LoginForm(
+                        formKey: _formKey,
+                        emailController: _emailController,
+                        passwordController: _passwordController,
+                        isPasswordObscured: _isPasswordObscured,
+                        rememberMe: _rememberMe,
+                        onTogglePasswordVisibility: () {
+                          setState(() {
+                            _isPasswordObscured = !_isPasswordObscured;
+                          });
+                        },
+                        onRememberMeChanged: (value) {
+                          setState(() {
+                            _rememberMe = value ?? false;
+                          });
+                        },
+                        onLogin: () {
+                          if (_formKey.currentState!.validate()) {
+                            FocusScope.of(context).unfocus();
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _WelcomeHeader extends StatelessWidget {
+  const _WelcomeHeader();
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(shape: BoxShape.circle),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              IconButton(
+                onPressed: () {
+                  Navigator.of(context).pop();
+                },
+                style: ButtonStyle(
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.hovered)) {
+                      return const Color(0xFFD97706);
+                    }
+                    return const Color(0xFF92400E);
+                  }),
+                  overlayColor: const WidgetStatePropertyAll(
+                    Colors.transparent,
+                  ),
+                ),
+                icon: const Icon(Icons.arrow_back, size: 20),
+              ),
+              const SizedBox(width: 5),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WelcomeTitle extends StatelessWidget {
+  const _WelcomeTitle();
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(
+          'Sign in to Nom Nom',
+          style: AppTheme.brandName.copyWith(
+            fontSize: 24,
+            fontWeight: FontWeight.w400,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MascotHero extends StatelessWidget {
+  const _MascotHero();
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 128,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.topCenter,
+        children: [
+          Container(
+            width: 112,
+            height: 112,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFFFF),
+              shape: BoxShape.circle,
+              border: Border.all(color: const Color(0xFFF4D998)),
+            ),
+            child: const NomNomMascot(size: 92),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LoginForm extends StatelessWidget {
+  const _LoginForm({
+    required this.formKey,
+    required this.emailController,
+    required this.passwordController,
+    required this.isPasswordObscured,
+    required this.rememberMe,
+    required this.onTogglePasswordVisibility,
+    required this.onRememberMeChanged,
+    required this.onLogin,
+  });
+
+  final GlobalKey<FormState> formKey;
+  final TextEditingController emailController;
+  final TextEditingController passwordController;
+  final bool isPasswordObscured;
+  final bool rememberMe;
+  final VoidCallback onTogglePasswordVisibility;
+  final ValueChanged<bool?> onRememberMeChanged;
+  final VoidCallback onLogin;
+
+  @override
+  Widget build(BuildContext context) {
+    return Form(
+      key: formKey,
+      child: Column(
+        children: [
+          const SizedBox(height: 32),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Email Address',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF475569),
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          TextFormField(
+            controller: emailController,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autovalidateMode: AutovalidateMode.onUserInteraction,
+            validator: (value) {
+              final email = value?.trim() ?? '';
+              if (email.isEmpty) {
+                return 'Enter your email address';
+              }
+              if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+                return 'Enter a valid email address';
+              }
+              return null;
+            },
+            decoration: _inputDecoration(
+              hintText: 'you@example.com',
+              prefixIcon: Icons.email_outlined,
+            ),
+          ),
+          const SizedBox(height: 18),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+              'Password',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF475569),
+              ),
+            ),
+          ),
+          const SizedBox(height: 7),
+          TextFormField(
+            controller: passwordController,
+            obscureText: isPasswordObscured,
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted: (_) => onLogin(),
+            autovalidateMode: AutovalidateMode.onUserInteraction,
+            validator: (value) {
+              if (value == null || value.isEmpty) {
+                return 'Enter your password';
+              }
+              return null;
+            },
+            decoration: _inputDecoration(
+              hintText: 'Enter your password',
+              prefixIcon: Icons.lock_outline,
+              suffixIcon: IconButton(
+                tooltip: isPasswordObscured ? 'Show password' : 'Hide password',
+                onPressed: onTogglePasswordVisibility,
+                icon: Icon(
+                  isPasswordObscured
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Checkbox(
+                value: rememberMe,
+                onChanged: onRememberMeChanged,
+                activeColor: AppTheme.brown,
+                visualDensity: VisualDensity.compact,
+              ),
+              const Text(
+                'Remember me',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 13,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () {},
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.brown,
+                  padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('Forgot password?'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: FilledButton(
+              onPressed: onLogin,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.brown,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                textStyle: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              child: const Text('Login'),
+            ),
+          ),
+          const SizedBox(height: 24),
+          Wrap(
+            alignment: WrapAlignment.center,
+            children: [
+              const Text(
+                'New to Nom Nom? ',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 13,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+              TextButton(
+                onPressed: () {},
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.brown,
+                  padding: EdgeInsets.zero,
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  textStyle: const TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                child: const Text('Create an account'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  InputDecoration _inputDecoration({
+    required String hintText,
+    required IconData prefixIcon,
+    Widget? suffixIcon,
+  }) {
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(20),
+      borderSide: const BorderSide(color: Color(0xFFF4D998)),
+    );
+
+    return InputDecoration(
+      hintText: hintText,
+      hintStyle: const TextStyle(
+        fontFamily: AppTheme.poppinsFont,
+        fontSize: 14,
+        color: AppTheme.mutedText,
+      ),
+      prefixIcon: Icon(prefixIcon, color: AppTheme.brown, size: 20),
+      suffixIcon: suffixIcon,
+      filled: true,
+      fillColor: AppTheme.background,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      border: border,
+      enabledBorder: border,
+      focusedBorder: border.copyWith(
+        borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+      ),
+      errorBorder: border.copyWith(
+        borderSide: const BorderSide(color: Color(0xFFB91C1C)),
+      ),
+      focusedErrorBorder: border.copyWith(
+        borderSide: const BorderSide(color: Color(0xFFB91C1C), width: 1.5),
+      ),
+      errorStyle: const TextStyle(fontSize: 12),
+    );
+  }
+}
