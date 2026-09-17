@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 class AppTheme {
   static const bodyFont = 'PlusJakartaSans';
-  static const displayFont = 'PlayfairDisplay';
+  static const displayFont = 'DMSerifDisplay';
   static const condensedFont = 'Roboto_Condensed';
   static const poppinsFont = 'Poppins';
 
@@ -28,8 +28,9 @@ class AppTheme {
 
   static const brandName = TextStyle(
     fontFamily: displayFont,
-    fontSize: 18,
-    fontWeight: FontWeight.w700,
+    fontSize: 20,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0.5,
     color: darkText,
   );
 

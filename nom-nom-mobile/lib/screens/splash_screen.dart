@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
+import 'login_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -77,6 +78,7 @@ class _SplashScreenState extends State<SplashScreen> {
                           ),
                         ],
                       ),
+
                       const SizedBox(height: 12),
                       Wrap(
                         alignment: WrapAlignment.center,
@@ -118,7 +120,11 @@ class _SplashScreenState extends State<SplashScreen> {
               SizedBox(
                 width: double.infinity,
                 child: TextButton(
-                  onPressed: () {},
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const LoginScreen()),
+                    );
+                  },
                   style: ButtonStyle(
                     foregroundColor: WidgetStateProperty.resolveWith((states) {
                       if (states.contains(WidgetState.hovered)) {
@@ -335,9 +341,7 @@ class _MoodChip extends StatelessWidget {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
-              color: isSelected
-                  ? AppTheme.brown
-                  : const Color(0xFFE2E8F0),
+              color: isSelected ? AppTheme.brown : const Color(0xFFE2E8F0),
             ),
           ),
           child: Text(
