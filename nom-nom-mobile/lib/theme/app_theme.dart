@@ -24,6 +24,7 @@ class AppTheme {
     fontSize: 30,
     fontWeight: FontWeight.w800,
     color: darkText,
+    letterSpacing: 0,
   );
 
   static const brandName = TextStyle(
@@ -63,7 +64,7 @@ class AppTheme {
 
   static const primaryButtonLabel = TextStyle(
     fontFamily: poppinsFont,
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: FontWeight.w500,
     letterSpacing: 0.5,
   );

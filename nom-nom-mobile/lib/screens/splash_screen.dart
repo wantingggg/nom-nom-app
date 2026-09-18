@@ -2,7 +2,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
-import 'login_screen.dart';
+import 'auth/login_screen.dart';
+import 'auth/signup_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
@@ -100,9 +101,13 @@ class _SplashScreenState extends State<SplashScreen> {
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
-                height: 45,
+                height: 52,
                 child: FilledButton(
-                  onPressed: () {},
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(builder: (_) => const SignupScreen()),
+                    );
+                  },
                   child: const Text('Create an account'),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,

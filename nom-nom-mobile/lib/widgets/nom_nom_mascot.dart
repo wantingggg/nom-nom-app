@@ -15,3 +15,32 @@ class NomNomMascot extends StatelessWidget {
     );
   }
 }
+
+class NomNomResetMascot extends StatelessWidget {
+  const NomNomResetMascot({super.key, this.size = 120});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_reset.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
+class NomNomLocationMascot extends StatelessWidget {
+  const NomNomLocationMascot({super.key, this.width = 260});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_location_mascot.svg',
+      width: width,
+    );
+  }
+}

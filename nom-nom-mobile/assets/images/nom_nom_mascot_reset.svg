@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">
+  <ellipse cx="60" cy="108" rx="35" ry="5" fill="#E2E8F0"/>
+  <path d="M36 45 C36 76 84 76 84 45 L89 36 C89 32 31 32 31 36 Z" fill="#FFFBEB" stroke="#1E293B" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M36 36 C40 25 51 23 60 28 C69 23 80 25 84 36 Z" fill="#FFFFFF" stroke="#1E293B" stroke-width="3.5"/>
+  <circle cx="60" cy="30" r="5" fill="#F87171"/>
+  <ellipse cx="49" cy="46" rx="3.5" ry="4.5" fill="#1E293B"/>
+  <circle cx="47.5" cy="44.5" r="1.2" fill="#FFFFFF"/>
+  <ellipse cx="71" cy="46" rx="3.5" ry="4.5" fill="#1E293B"/>
+  <circle cx="69.5" cy="44.5" r="1.2" fill="#FFFFFF"/>
+  <ellipse cx="41" cy="52" rx="5" ry="3" fill="#FCA5A5" opacity=".8"/>
+  <ellipse cx="79" cy="52" rx="5" ry="3" fill="#FCA5A5" opacity=".8"/>
+  <path d="M55 53 Q60 58 65 53" fill="none" stroke="#1E293B" stroke-width="3" stroke-linecap="round"/>
+  <path d="M38 62 C28 66 27 79 35 84" fill="none" stroke="#1E293B" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="36" cy="85" r="5" fill="#FFFBEB" stroke="#1E293B" stroke-width="2.5"/>
+  <path d="M82 62 C92 66 93 79 85 84" fill="none" stroke="#1E293B" stroke-width="3.5" stroke-linecap="round"/>
+  <circle cx="84" cy="85" r="5" fill="#FFFBEB" stroke="#1E293B" stroke-width="2.5"/>
+  <path d="M47 69 L44 105 C44 108 51 108 50 105 Z" fill="#1E293B"/>
+  <path d="M73 69 L70 105 C70 108 77 108 76 105 Z" fill="#1E293B"/>
+  <rect x="24" y="72" width="72" height="31" rx="5" fill="#FEF3C7" stroke="#1E293B" stroke-width="3"/>
+  <path d="M27 76 L60 96 L93 76" fill="none" stroke="#1E293B" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M27 100 L49 84" fill="none" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <path d="M93 100 L71 84" fill="none" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <rect x="53" y="85" width="14" height="12" rx="2" fill="#FCD34D" stroke="#1E293B" stroke-width="2"/>
+  <path d="M56 85 V81 C56 76 64 76 64 81 V85" fill="none" stroke="#1E293B" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="60" cy="90" r="1.5" fill="#1E293B"/>
+</svg>

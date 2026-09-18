@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
-import '../theme/app_theme.dart';
-import '../widgets/nom_nom_mascot.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/nom_nom_mascot.dart';
+import '../../services/auth_service.dart';
+import '../enable_location_screen.dart';
+import 'forgot_password_screen.dart';
+import 'signup_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -23,6 +27,42 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
+  Future<void> _login() async {
+    if (!_formKey.currentState!.validate()) return;
+
+    FocusScope.of(context).unfocus();
+
+    try {
+      final user = await AuthService().signIn(
+        email: _emailController.text,
+        password: _passwordController.text,
+      );
+
+      await user.reload();
+
+      if (!mounted) return;
+
+      if (!user.emailVerified) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please verify your email before continuing.'),
+          ),
+        );
+        return;
+      }
+
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const EnableLocationScreen()),
+      );
+    } on AuthException catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -32,48 +72,16 @@ class _LoginScreenState extends State<LoginScreen> {
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Column(
             children: [
-              const _WelcomeHeader(),
+              // const _WelcomeHeader(),
               Expanded(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
+                  padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Column(
                     children: [
                       const _MascotHero(),
-
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFFF3D6),
-                          border: Border.all(color: const Color(0xFFF4CF7D)),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.auto_awesome_rounded,
-                              color: Color(0xFFF0A523),
-                              size: 15,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Welcome back!',
-                              style: AppTheme.mascotGreeting.copyWith(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 24),
-
+                      const SizedBox(height: 12),
                       const _WelcomeTitle(),
                       const SizedBox(height: 12),
-
                       const SizedBox(
                         width: 260,
                         child: Text(
@@ -99,11 +107,7 @@ class _LoginScreenState extends State<LoginScreen> {
                             _rememberMe = value ?? false;
                           });
                         },
-                        onLogin: () {
-                          if (_formKey.currentState!.validate()) {
-                            FocusScope.of(context).unfocus();
-                          }
-                        },
+                        onLogin: _login,
                       ),
                     ],
                   ),
@@ -117,44 +121,44 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 }
 
-class _WelcomeHeader extends StatelessWidget {
-  const _WelcomeHeader();
+// class _WelcomeHeader extends StatelessWidget {
+//   const _WelcomeHeader();
 
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(shape: BoxShape.circle),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                onPressed: () {
-                  Navigator.of(context).pop();
-                },
-                style: ButtonStyle(
-                  foregroundColor: WidgetStateProperty.resolveWith((states) {
-                    if (states.contains(WidgetState.hovered)) {
-                      return const Color(0xFFD97706);
-                    }
-                    return const Color(0xFF92400E);
-                  }),
-                  overlayColor: const WidgetStatePropertyAll(
-                    Colors.transparent,
-                  ),
-                ),
-                icon: const Icon(Icons.arrow_back, size: 20),
-              ),
-              const SizedBox(width: 5),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
+//   @override
+//   Widget build(BuildContext context) {
+//     return Row(
+//       children: [
+//         Container(
+//           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+//           decoration: BoxDecoration(shape: BoxShape.circle),
+//           child: Row(
+//             mainAxisSize: MainAxisSize.min,
+//             children: [
+//               IconButton(
+//                 onPressed: () {
+//                   Navigator.of(context).pop();
+//                 },
+//                 style: ButtonStyle(
+//                   foregroundColor: WidgetStateProperty.resolveWith((states) {
+//                     if (states.contains(WidgetState.hovered)) {
+//                       return const Color(0xFFD97706);
+//                     }
+//                     return const Color(0xFF92400E);
+//                   }),
+//                   overlayColor: const WidgetStatePropertyAll(
+//                     Colors.transparent,
+//                   ),
+//                 ),
+//                 icon: const Icon(Icons.arrow_back, size: 20),
+//               ),
+//               const SizedBox(width: 5),
+//             ],
+//           ),
+//         ),
+//       ],
+//     );
+//   }
+// }
 
 class _WelcomeTitle extends StatelessWidget {
   const _WelcomeTitle();
@@ -181,6 +185,7 @@ class _MascotHero extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
+      width: double.infinity,
       height: 128,
       child: Stack(
         clipBehavior: Clip.none,
@@ -196,6 +201,42 @@ class _MascotHero extends StatelessWidget {
               border: Border.all(color: const Color(0xFFF4D998)),
             ),
             child: const NomNomMascot(size: 92),
+          ),
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3D6),
+                  border: Border.all(color: const Color(0xFFF4CF7D)),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.auto_awesome_rounded,
+                      color: Color(0xFFF0A523),
+                      size: 15,
+                    ),
+                    const SizedBox(width: 5),
+                    Text(
+                      'Welcome back to Nom Nom!',
+                      style: AppTheme.mascotGreeting.copyWith(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -239,13 +280,18 @@ class _LoginForm extends StatelessWidget {
                 fontFamily: AppTheme.poppinsFont,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
                 color: Color(0xFF475569),
               ),
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 8),
           TextFormField(
             controller: emailController,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+            ),
             keyboardType: TextInputType.emailAddress,
             textInputAction: TextInputAction.next,
             autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -273,13 +319,18 @@ class _LoginForm extends StatelessWidget {
                 fontFamily: AppTheme.poppinsFont,
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
                 color: Color(0xFF475569),
               ),
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 8),
           TextFormField(
             controller: passwordController,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+            ),
             obscureText: isPasswordObscured,
             textInputAction: TextInputAction.done,
             onFieldSubmitted: (_) => onLogin(),
@@ -294,9 +345,20 @@ class _LoginForm extends StatelessWidget {
               hintText: 'Enter your password',
               prefixIcon: Icons.lock_outline,
               suffixIcon: IconButton(
-                tooltip: isPasswordObscured ? 'Show password' : 'Hide password',
                 onPressed: onTogglePasswordVisibility,
+                style: ButtonStyle(
+                  foregroundColor: WidgetStateColor.resolveWith((states) {
+                    if (states.contains(WidgetState.hovered)) {
+                      return const Color(0xFF616161);
+                    }
+                    return const Color(0xFF9E9E9E);
+                  }),
+                  overlayColor: const WidgetStatePropertyAll(
+                    Colors.transparent,
+                  ),
+                ),
                 icon: Icon(
+                  size: 18,
                   isPasswordObscured
                       ? Icons.visibility_outlined
                       : Icons.visibility_off_outlined,
@@ -323,16 +385,33 @@ class _LoginForm extends StatelessWidget {
               ),
               const Spacer(),
               TextButton(
-                onPressed: () {},
-                style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.brown,
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const ForgotPasswordScreen(),
+                    ),
+                  );
+                },
+                style: ButtonStyle(
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.hovered)) {
+                      return const Color(0xFFA85519);
+                    }
+                    return AppTheme.brown;
+                  }),
+                  overlayColor: const WidgetStatePropertyAll(
+                    Colors.transparent,
+                  ),
+                  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+                  minimumSize: const WidgetStatePropertyAll(Size.zero),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                  textStyle: const WidgetStatePropertyAll(
+                    TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                    ),
                   ),
                 ),
                 child: const Text('Forgot password?'),
@@ -342,7 +421,7 @@ class _LoginForm extends StatelessWidget {
           const SizedBox(height: 18),
           SizedBox(
             width: double.infinity,
-            height: 52,
+            height: 48,
             child: FilledButton(
               onPressed: onLogin,
               style: FilledButton.styleFrom(
@@ -351,18 +430,14 @@ class _LoginForm extends StatelessWidget {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(22),
                 ),
-                textStyle: const TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
+                textStyle: AppTheme.primaryButtonLabel,
               ),
               child: const Text('Login'),
             ),
           ),
-          const SizedBox(height: 24),
-          Wrap(
-            alignment: WrapAlignment.center,
+          const SizedBox(height: 12),
+          Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
                 'New to Nom Nom? ',
@@ -373,16 +448,31 @@ class _LoginForm extends StatelessWidget {
                 ),
               ),
               TextButton(
-                onPressed: () {},
-                style: TextButton.styleFrom(
-                  foregroundColor: AppTheme.brown,
-                  padding: EdgeInsets.zero,
-                  minimumSize: Size.zero,
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SignupScreen()),
+                  );
+                },
+                style: ButtonStyle(
+                  foregroundColor: WidgetStateProperty.resolveWith((states) {
+                    if (states.contains(WidgetState.hovered)) {
+                      return const Color(0xFFA85519);
+                    }
+                    return AppTheme.brown;
+                  }),
+                  overlayColor: const WidgetStatePropertyAll(
+                    Colors.transparent,
+                  ),
+                  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+                  minimumSize: const WidgetStatePropertyAll(Size.zero),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  textStyle: const TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                  textStyle: const WidgetStatePropertyAll(
+                    TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.3,
+                    ),
                   ),
                 ),
                 child: const Text('Create an account'),
@@ -415,7 +505,7 @@ class _LoginForm extends StatelessWidget {
       suffixIcon: suffixIcon,
       filled: true,
       fillColor: AppTheme.background,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       border: border,
       enabledBorder: border,
       focusedBorder: border.copyWith(
