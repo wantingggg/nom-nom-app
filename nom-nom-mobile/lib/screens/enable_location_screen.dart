@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
+import 'budget_screen.dart';
 
 class EnableLocationScreen extends StatefulWidget {
   const EnableLocationScreen({super.key});
@@ -10,19 +11,9 @@ class EnableLocationScreen extends StatefulWidget {
 }
 
 class _EnableLocationScreenState extends State<EnableLocationScreen> {
-  void _enableLocation() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Location permission will be connected next.'),
-      ),
-    );
-  }
-
-  void _skipLocation() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('You can enable location later from your profile.'),
-      ),
+  void _continueToBudget() {
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const BudgetScreen()),
     );
   }
 
@@ -47,7 +38,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                   TextButton(
-                    onPressed: _skipLocation,
+                    onPressed: _continueToBudget,
                     style: TextButton.styleFrom(
                       foregroundColor: AppTheme.brown,
                       textStyle: AppTheme.secondaryButtonLabel,
@@ -73,7 +64,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _enableLocation,
+                  onPressed: _continueToBudget,
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,

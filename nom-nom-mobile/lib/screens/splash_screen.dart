@@ -15,13 +15,16 @@ class SplashScreen extends StatefulWidget {
 class _SplashScreenState extends State<SplashScreen> {
   static const _moods = [
     _Mood(id: 'halal', label: 'Halal Certified', emoji: '🛡️'),
-    _Mood(id: 'malay', label: 'Malay', emoji: '🍛'),
+    _Mood(id: 'local_food', label: 'Local Food', emoji: '🇲🇾'),
     _Mood(id: 'chinese', label: 'Chinese', emoji: '🥡'),
-    _Mood(id: 'mamak', label: 'Mamak', emoji: '🫓'),
-    _Mood(id: 'cafe & dessert', label: 'Cafe & Dessert', emoji: '🍰'),
+    _Mood(id: 'indian', label: 'Indian', emoji: '🍛'),
+    _Mood(id: 'japanese', label: 'Japanese', emoji: '🍣'),
+    _Mood(id: 'korean', label: 'Korean', emoji: '🍲'),
+    _Mood(id: 'thai', label: 'Thai', emoji: '🍜'),
+    _Mood(id: 'cafe_dessert', label: 'Cafe & Dessert', emoji: '🍰'),
   ];
 
-  final Set<String> _selectedMoodIds = {'halal', 'chinese'};
+  final Set<String> _selectedMoodIds = {'halal', 'japanese'};
 
   void _toggleMood(String id) {
     setState(() {

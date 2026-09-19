@@ -44,3 +44,31 @@ class NomNomLocationMascot extends StatelessWidget {
     );
   }
 }
+
+class NomNomBudgetMascot extends StatelessWidget {
+  const NomNomBudgetMascot({super.key, this.width = 260});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_budget_mascot.svg',
+      width: width,
+    );
+  }
+}
+
+class NomNomDistanceMascot extends StatelessWidget {
+  const NomNomDistanceMascot({super.key, this.width = 260});
+
+  final double width;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_distance_mascot.svg',
+      width: width,
+    );
+  }
+}
