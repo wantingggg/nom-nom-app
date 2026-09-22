@@ -13,9 +13,9 @@ class BudgetScreen extends StatefulWidget {
 class _BudgetScreenState extends State<BudgetScreen> {
   double _budget = 25;
 
-  void _continueToDistance() {
+  void _continueToDistance(double? budget) {
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const DistanceScreen()),
+      MaterialPageRoute(builder: (_) => DistanceScreen(budget: budget)),
     );
   }
 
@@ -40,7 +40,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                   TextButton(
-                    onPressed: _continueToDistance,
+                    onPressed: () => _continueToDistance(null),
                     style: TextButton.styleFrom(
                       foregroundColor: AppTheme.brown,
                       textStyle: AppTheme.secondaryButtonLabel,
@@ -134,7 +134,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _continueToDistance,
+                  onPressed: () => _continueToDistance(_budget),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,

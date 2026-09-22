@@ -1,9 +1,13 @@
 import 'package:flutter/material.dart';
+import '../services/user_profile_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
+import 'profile_preferences_screen.dart';
 
 class DistanceScreen extends StatefulWidget {
-  const DistanceScreen({super.key});
+  const DistanceScreen({super.key, required this.budget});
+
+  final double? budget;
 
   @override
   State<DistanceScreen> createState() => _DistanceScreenState();
@@ -11,19 +15,36 @@ class DistanceScreen extends StatefulWidget {
 
 class _DistanceScreenState extends State<DistanceScreen> {
   double _distanceKm = 3;
+  bool _isSaving = false;
 
-  void _setDistance() {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('You set a distance.')));
-  }
+  Future<void> _savePreferences(double? distanceKm) async {
+    setState(() => _isSaving = true);
 
-  void _skipDistance() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('You can set the distance later from your profile.'),
-      ),
-    );
+    try {
+      await UserProfileService().saveOnboardingPreferences(
+        budgetPerPerson: widget.budget,
+        preferredDistanceKm: distanceKm,
+      );
+
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => const ProfilePreferencesScreen(),
+        ),
+        (route) => false,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save preferences. Please try again.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isSaving = false);
+      }
+    }
   }
 
   @override
@@ -47,7 +68,9 @@ class _DistanceScreenState extends State<DistanceScreen> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                   TextButton(
-                    onPressed: _skipDistance,
+                    onPressed: _isSaving
+                        ? null
+                        : () => _savePreferences(null),
                     style: TextButton.styleFrom(
                       foregroundColor: AppTheme.brown,
                       textStyle: AppTheme.secondaryButtonLabel,
@@ -141,7 +164,9 @@ class _DistanceScreenState extends State<DistanceScreen> {
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _setDistance,
+                  onPressed: _isSaving
+                      ? null
+                      : () => _savePreferences(_distanceKm),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
@@ -150,7 +175,7 @@ class _DistanceScreenState extends State<DistanceScreen> {
                     ),
                     textStyle: AppTheme.primaryButtonLabel,
                   ),
-                  child: const Text('Set Distance'),
+                  child: Text(_isSaving ? 'Saving...' : 'Set Distance'),
                 ),
               ),
               const SizedBox(height: 12),
