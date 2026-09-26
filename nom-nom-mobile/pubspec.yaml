@@ -39,6 +39,7 @@ dependencies:
   firebase_auth: ^6.0.0
   cloud_firestore: ^6.0.0
   flutter_svg: ^2.3.0
+  google_fonts: ^8.2.1
 
 dev_dependencies:
   flutter_test:

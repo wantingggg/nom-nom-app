@@ -111,7 +111,6 @@ class _SplashScreenState extends State<SplashScreen> {
                       MaterialPageRoute(builder: (_) => const SignupScreen()),
                     );
                   },
-                  child: const Text('Create an account'),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
@@ -121,6 +120,7 @@ class _SplashScreenState extends State<SplashScreen> {
                     ),
                     textStyle: AppTheme.primaryButtonLabel,
                   ),
+                  child: const Text('Create an account'),
                 ),
               ),
 

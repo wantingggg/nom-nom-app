@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/user_profile_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
-import 'profile_preferences_screen.dart';
+import 'profile/profile_preferences_screen.dart';
 
 class DistanceScreen extends StatefulWidget {
   const DistanceScreen({super.key, required this.budget});
