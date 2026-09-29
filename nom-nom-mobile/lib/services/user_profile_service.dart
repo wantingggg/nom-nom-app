@@ -58,12 +58,14 @@ class UserProfileService {
   Future<void> saveLocationPreferences({
     required bool useCurrentLocation,
     String? baseArea,
+    GeoPoint? currentLocation,
   }) async {
     final user = _currentUserOrThrow();
 
     await _firestore.collection('users').doc(user.uid).set({
       'useCurrentLocation': useCurrentLocation,
       'baseArea': useCurrentLocation ? null : baseArea,
+      'currentLocation': useCurrentLocation ? currentLocation : null,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }

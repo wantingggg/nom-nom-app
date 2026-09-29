@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import '../services/location_service.dart';
+import '../services/user_profile_service.dart';
 import '../widgets/nom_nom_mascot.dart';
 import 'budget_screen.dart';
 
@@ -11,10 +14,55 @@ class EnableLocationScreen extends StatefulWidget {
 }
 
 class _EnableLocationScreenState extends State<EnableLocationScreen> {
+  bool _isRequestingLocation = false;
+
   void _continueToBudget() {
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const BudgetScreen()),
-    );
+    Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const BudgetScreen()));
+  }
+
+  Future<void> _enableLocation() async {
+    setState(() => _isRequestingLocation = true);
+
+    try {
+      final position = await LocationService().requestCurrentPosition();
+
+      await UserProfileService().saveLocationPreferences(
+        useCurrentLocation: true,
+        currentLocation: GeoPoint(position.latitude, position.longitude),
+      );
+
+      if (!mounted) return;
+      _continueToBudget();
+    } catch (error) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
+    } finally {
+      if (mounted) {
+        setState(() => _isRequestingLocation = false);
+      }
+    }
+  }
+
+  Future<void> _skipLocation() async {
+    setState(() => _isRequestingLocation = true);
+
+    try {
+      await UserProfileService().saveLocationPreferences(
+        useCurrentLocation: false,
+      );
+
+      if (!mounted) return;
+      _continueToBudget();
+    } finally {
+      if (mounted) {
+        setState(() => _isRequestingLocation = false);
+      }
+    }
   }
 
   @override
@@ -38,7 +86,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                   TextButton(
-                    onPressed: _continueToBudget,
+                    onPressed: _isRequestingLocation ? null : _skipLocation,
                     style: TextButton.styleFrom(
                       foregroundColor: AppTheme.brown,
                       textStyle: AppTheme.secondaryButtonLabel,
@@ -64,7 +112,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _continueToBudget,
+                  onPressed: _isRequestingLocation ? null : _enableLocation,
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
@@ -73,7 +121,11 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                     ),
                     textStyle: AppTheme.primaryButtonLabel,
                   ),
-                  child: const Text('Enable location'),
+                  child: Text(
+                    _isRequestingLocation
+                        ? 'Finding your location...'
+                        : 'Enable location',
+                  ),
                 ),
               ),
               const SizedBox(height: 12),
