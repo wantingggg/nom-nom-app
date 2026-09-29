@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:dropdown_button2/dropdown_button2.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
@@ -21,6 +22,7 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
 
   bool _useCurrentLocation = false;
   String _baseArea = 'Sunway';
+  final ValueNotifier<String?> _baseAreaNotifier = ValueNotifier('Sunway');
   bool _isLoadingPreferences = true;
   bool _isSaving = false;
 
@@ -50,6 +52,13 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
       _baseArea = baseArea;
       _isLoadingPreferences = false;
     });
+    _baseAreaNotifier.value = baseArea;
+  }
+
+  @override
+  void dispose() {
+    _baseAreaNotifier.dispose();
+    super.dispose();
   }
 
   Future<void> _saveChanges() async {
@@ -127,7 +136,7 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
                 style: AppTheme.splashDescription,
               ),
               const SizedBox(height: 24),
-              const Center(child: NomNomLocationMascot(width: 240)),
+              const Center(child: NomNomLocationMascot(width: 200)),
               const SizedBox(height: 28),
               Row(
                 children: [
@@ -161,7 +170,7 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
               Text(
                 'Choose a base area below for your recommendations.',
                 style: AppTheme.splashDescription,
@@ -181,53 +190,72 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
                 'Explore an area you know - or somewhere new.',
                 style: AppTheme.splashDescription,
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 12),
               const Text(
                 'Area',
                 style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
-                  fontSize: 13,
+                  fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: Color(0xFF475569),
+                  color: AppTheme.mutedText,
                 ),
               ),
               const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                key: ValueKey(_baseArea),
-                initialValue: _baseArea,
+              DropdownButtonFormField2<String>(
+                valueListenable: _baseAreaNotifier,
                 isExpanded: true,
                 onChanged: _useCurrentLocation
                     ? null
                     : (value) {
-                        if (value != null) {
-                          setState(() => _baseArea = value);
-                        }
+                        if (value == null) return;
+                        setState(() => _baseArea = value);
+                        _baseAreaNotifier.value = value;
                       },
                 items: _areas
                     .map(
                       (area) =>
-                          DropdownMenuItem(value: area, child: Text(area)),
+                          DropdownItem<String>(value: area, child: Text(area)),
                     )
                     .toList(),
-                style: const TextStyle(
+                style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
-                  fontSize: 16,
+                  fontSize: 14,
+                  color: _useCurrentLocation
+                      ? const Color(0xFF999999)
+                      : AppTheme.darkText,
                   fontWeight: FontWeight.w600,
-                  color: AppTheme.darkText,
+                  letterSpacing: 0.3,
                 ),
                 decoration: InputDecoration(
+                  enabled: !_useCurrentLocation,
                   filled: true,
                   fillColor: _useCurrentLocation
-                      ? const Color(0xFFF3F4F6)
+                      ? const Color(0xFFE0E0E0)
                       : AppTheme.background,
                   contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
+                    horizontal: 0,
+                    vertical: 12,
                   ),
                   border: _areaBorder(),
-                  enabledBorder: _areaBorder(),
+                  enabledBorder: _areaBorder(color: const Color(0xFFF4D998)),
                   disabledBorder: _areaBorder(color: const Color(0xFFE2E8F0)),
-                  focusedBorder: _areaBorder(color: AppTheme.brown, width: 1.5),
+                  focusedBorder: _areaBorder(color: AppTheme.brown),
+                ),
+                iconStyleData: IconStyleData(
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                  iconEnabledColor: AppTheme.darkText,
+                  iconDisabledColor: const Color(0xFF9CA3AF),
+                ),
+                dropdownStyleData: DropdownStyleData(
+                  maxHeight: 300,
+                  anchoredMinHeight: 1,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                ),
+                menuItemStyleData: const MenuItemStyleData(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
                 ),
               ),
               const SizedBox(height: 36),
@@ -256,11 +284,10 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
 
   OutlineInputBorder _areaBorder({
     Color color = const Color(0xFFF4D998),
-    double width = 1,
   }) {
     return OutlineInputBorder(
       borderRadius: BorderRadius.circular(20),
-      borderSide: BorderSide(color: color, width: width),
+      borderSide: BorderSide(color: color),
     );
   }
 }

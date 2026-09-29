@@ -10,7 +10,6 @@ import '../../widgets/nom_nom_mascot.dart';
 import '../splash_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 
-
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
     color: Colors.white,
@@ -86,28 +85,42 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                 style: AppTheme.splashDescription,
               ),
               const SizedBox(height: 24),
-              _ProfileCard(username: username, email: email),
-              const _SectionLabel(title: 'Account'),
-              _MenuGroup(
-                children: [
-                  _ProfileMenuItem(
-                    icon: Icons.person_outline_rounded,
-                    title: 'Personal Information',
-                    subtitle: 'Name and email',
-                    onTap: () async {
-                      final didSave = await Navigator.of(context).push<bool>(
-                        MaterialPageRoute(
-                          builder: (_) => const PersonalInformationScreen(),
-                        ),
-                      );
+              _ProfileCard(
+                username: username,
+                email: email,
+                onEdit: () async {
+                  final didSave = await Navigator.of(context).push<bool>(
+                    MaterialPageRoute(
+                      builder: (_) => const PersonalInformationScreen(),
+                    ),
+                  );
 
-                      if (didSave == true && mounted) {
-                        setState(() {});
-                      }
-                    },
-                  ),
-                ],
+                  if (didSave == true && mounted) {
+                    setState(() {});
+                  }
+                },
               ),
+              // const _SectionLabel(title: 'Account'),
+              // _MenuGroup(
+              //   children: [
+              //     _ProfileMenuItem(
+              //       icon: Icons.person_outline_rounded,
+              //       title: 'Personal Information',
+              //       subtitle: 'Name and email',
+              //       onTap: () async {
+              //         final didSave = await Navigator.of(context).push<bool>(
+              //           MaterialPageRoute(
+              //             builder: (_) => const PersonalInformationScreen(),
+              //           ),
+              //         );
+
+              //         if (didSave == true && mounted) {
+              //           setState(() {});
+              //         }
+              //       },
+              //     ),
+              //   ],
+              // ),
               const _SectionLabel(title: 'Your recommendations'),
               _MenuGroup(
                 children: [
@@ -175,7 +188,9 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                   style: TextButton.styleFrom(
                     foregroundColor: const Color(0xFFA65550),
                     minimumSize: const Size(48, 44),
-                    textStyle: AppTheme.secondaryButtonLabel,
+                    textStyle: AppTheme.secondaryButtonLabel.copyWith(
+                      letterSpacing: 0.3,
+                    ),
                   ),
                   child: const Text('Delete Account'),
                 ),
@@ -193,10 +208,15 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
 }
 
 class _ProfileCard extends StatelessWidget {
-  const _ProfileCard({required this.username, required this.email});
+  const _ProfileCard({
+    required this.username,
+    required this.email,
+    required this.onEdit,
+  });
 
   final String username;
   final String email;
+  final Future<void> Function() onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -251,6 +271,13 @@ class _ProfileCard extends StatelessWidget {
                 ),
               ],
             ),
+          ),
+          IconButton(
+            onPressed: () {
+              onEdit();
+            },
+            style: IconButton.styleFrom(foregroundColor: AppTheme.brown),
+            icon: const Icon(Icons.edit_outlined),
           ),
         ],
       ),
