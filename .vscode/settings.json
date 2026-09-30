@@ -1,0 +1,13 @@
+{"dart.analysisExcludedFolders": [
+  "nom-nom-mobile/build",
+  "nom-nom-mobile/.dart_tool"
+],
+"files.exclude": {
+  "**/build": true,
+  "**/.dart_tool": true
+},
+"search.exclude": {
+  "**/build": true,
+  "**/.dart_tool": true
+}
+}
