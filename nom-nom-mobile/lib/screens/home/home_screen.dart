@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../profile/profile_preferences_screen.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 
@@ -13,6 +15,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isRestaurantSelected = false;
   String _selectedFilter = 'All Bites';
 
+  static const _sunway = LatLng(3.0738, 101.6067);
+
   static const _filters = [
     _HomeFilter('Strict Halal', Icons.verified_user_outlined),
     _HomeFilter('All Bites', Icons.auto_awesome_rounded),
@@ -26,15 +30,26 @@ class _HomeScreenState extends State<HomeScreen> {
       backgroundColor: AppTheme.background,
       body: Stack(
         children: [
-          // Later, replace this placeholder with GoogleMap.
           Positioned.fill(
-            child: Container(
-              color: const Color(0xFFE9E5DB),
-              alignment: Alignment.center,
-              child: const Text(
-                'Map will appear here',
-                style: AppTheme.splashDescription,
+            child: GoogleMap(
+              initialCameraPosition: const CameraPosition(
+                target: _sunway,
+                zoom: 14.5,
               ),
+              myLocationEnabled: true,
+              myLocationButtonEnabled: true,
+              zoomControlsEnabled: false,
+              mapToolbarEnabled: false,
+              markers: {
+                Marker(
+                  markerId: const MarkerId('sakura-dining'),
+                  position: _sunway,
+                  infoWindow: const InfoWindow(title: 'Sakura Dining'),
+                  onTap: () {
+                    setState(() => _isRestaurantSelected = true);
+                  },
+                ),
+              },
             ),
           ),
 
@@ -144,29 +159,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Mock restaurant marker.
-          Positioned(
-            top: 290,
-            left: 180,
-            child: GestureDetector(
-              onTap: () {
-                setState(() => _isRestaurantSelected = true);
-              },
-              child: Container(
-                width: 58,
-                height: 58,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFA500),
-                  shape: BoxShape.circle,
-                  border: Border.all(color: AppTheme.brown, width: 3),
-                ),
-                child: const Text('🍣', style: TextStyle(fontSize: 28)),
-              ),
-            ),
-          ),
-
-          // Only show after a marker is selected.
           if (_isRestaurantSelected)
             Positioned(
               left: 16,
@@ -183,7 +175,13 @@ class _HomeScreenState extends State<HomeScreen> {
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: 0,
         onSelected: (index) {
-          // We will link Directory, AI Assistant, Favourites, and Profile later.
+          if (index == 4) {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const ProfilePreferencesScreen(),
+              ),
+            );
+          }
         },
       ),
     );
@@ -277,7 +275,6 @@ class _RestaurantPreviewCard extends StatelessWidget {
             height: 48,
             child: FilledButton(
               onPressed: () {
-                // Later: open RestaurantDetailsScreen.
               },
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,

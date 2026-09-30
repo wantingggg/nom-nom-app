@@ -201,7 +201,15 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
       ),
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: 4,
-        onSelected: _handleNavigationSelected,
+        onSelected: (index) {
+          if (index == 0) {
+            Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const ProfilePreferencesScreen(),
+              ),
+            );
+          }
+        },
       ),
     );
   }
