@@ -42,6 +42,11 @@ class UserProfileService {
     return snapshot.data() ?? {};
   }
 
+  Future<bool> hasCompletedOnboarding() async {
+    final profile = await getCurrentUserProfile();
+    return profile['onboardingCompleted'] == true;
+  }
+
   Future<void> saveBudgetAndDistancePreferences({
     required double budgetPerPerson,
     required double preferredDistanceKm,
@@ -66,6 +71,15 @@ class UserProfileService {
       'useCurrentLocation': useCurrentLocation,
       'baseArea': useCurrentLocation ? null : baseArea,
       'currentLocation': useCurrentLocation ? currentLocation : null,
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true));
+  }
+
+  Future<void> saveSelectedArea(String area) async {
+    final user = _currentUserOrThrow();
+
+    await _firestore.collection('users').doc(user.uid).set({
+      'selectedArea': area,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }

@@ -1,8 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../config/google_maps_config.dart';
+import '../../models/malaysian_area.dart';
 import '../profile/profile_preferences_screen.dart';
+import 'location_picker_screen.dart';
+import '../../services/location_service.dart';
+import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/nom_nom_mascot.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -14,31 +21,260 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   bool _isRestaurantSelected = false;
   String _selectedFilter = 'All Bites';
+  GoogleMapController? _mapController;
+  LatLng _cameraTarget = _sunway;
+  bool _hasDeviceLocation = false;
+  bool _hasManualArea = false;
+  String _areaName = 'Bandar Sunway';
+  bool _isRefineOpen = false;
+  bool _isLoadingRefinePreferences = false;
+  bool _hasLoadedRefinePreferences = false;
+  String _cuisineId = 'all';
+  String _budgetOption = 'any';
+  String _ratingOption = 'any';
+  String _distanceOption = 'any';
+  bool _strictHalal = false;
 
   static const _sunway = LatLng(3.0738, 101.6067);
 
   static const _filters = [
-    _HomeFilter('Strict Halal', Icons.verified_user_outlined),
-    _HomeFilter('All Bites', Icons.auto_awesome_rounded),
-    _HomeFilter('Halal Certified', Icons.verified_user_outlined),
-    _HomeFilter('Local Food', Icons.ramen_dining_outlined),
+    _HomeFilter('All Bites', '✨'),
+    _HomeFilter('Halal Certified', '🛡️'),
+    _HomeFilter('Local', '🍲'),
+    _HomeFilter('Japanese', '🍣'),
+    _HomeFilter('Desserts', '🍰'),
+    _HomeFilter('Cafe', '☕'),
+  ];
+
+  static const _cuisineOptions = [
+    _RefineOption('all', 'All Bites', '✨'),
+    _RefineOption('local_food', 'Local', '🍲'),
+    _RefineOption('chinese', 'Chinese', '🥡'),
+    _RefineOption('indian', 'Indian', '🍛'),
+    _RefineOption('japanese', 'Japanese', '🍣'),
+    _RefineOption('korean', 'Korean', '🍲'),
+    _RefineOption('thai', 'Thai', '🍜'),
+    _RefineOption('western', 'Western', '🍔'),
+    _RefineOption('indonesian', 'Indonesian', '🍢'),
+    _RefineOption('vietnamese', 'Vietnamese', '🍜'),
+    _RefineOption('italian', 'Italian', '🍝'),
+    _RefineOption('mexican', 'Mexican', '🌮'),
+    _RefineOption('middle_eastern', 'Middle Eastern', '🧆'),
+    _RefineOption('cafe_dessert', 'Cafe & Dessert', '🍰'),
   ];
 
   @override
+  void initState() {
+    super.initState();
+    _loadSavedArea();
+    _moveToCurrentLocation();
+  }
+
+  Future<void> _loadSavedArea() async {
+    try {
+      final profile = await UserProfileService().getCurrentUserProfile();
+      final savedArea = profile['selectedArea'] as String?;
+      final area = savedArea == null ? null : findMalaysianArea(savedArea);
+
+      if (!mounted || area == null) return;
+
+      setState(() {
+        _hasManualArea = true;
+        _areaName = area.name;
+        _cameraTarget = area.location;
+      });
+      _animateTo(area.location);
+    } catch (_) {
+      // The current device location remains the fallback if profile loading fails.
+    }
+  }
+
+  Future<void> _moveToCurrentLocation() async {
+    try {
+      final position = await LocationService().requestCurrentPosition();
+      final location = LatLng(position.latitude, position.longitude);
+      final locality = await LocationService().getLocality(position);
+
+      if (!mounted) return;
+
+      setState(() {
+        _hasDeviceLocation = true;
+        if (!_hasManualArea) {
+          _cameraTarget = location;
+          _areaName = locality ?? _areaName;
+        }
+      });
+      if (!_hasManualArea) _animateTo(location);
+    } catch (_) {}
+  }
+
+  void _animateTo(LatLng location) {
+    _mapController?.animateCamera(CameraUpdate.newLatLngZoom(location, 15.5));
+  }
+
+  Future<void> _openLocationPicker() async {
+    final area = await Navigator.of(context).push<MalaysianArea>(
+      MaterialPageRoute(
+        builder: (_) => LocationPickerScreen(selectedArea: _areaName),
+      ),
+    );
+
+    if (!mounted || area == null) return;
+
+    setState(() {
+      _hasManualArea = true;
+      _areaName = area.name;
+      _cameraTarget = area.location;
+    });
+    _animateTo(area.location);
+
+    try {
+      await UserProfileService().saveSelectedArea(area.name);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Unable to save the selected area.')),
+      );
+    }
+  }
+
+  Future<void> _toggleRefineFilter() async {
+    if (_isRefineOpen) {
+      setState(() => _isRefineOpen = false);
+      return;
+    }
+
+    setState(() => _isRefineOpen = true);
+
+    if (_hasLoadedRefinePreferences) return;
+
+    setState(() => _isLoadingRefinePreferences = true);
+
+    try {
+      final profile = await UserProfileService().getCurrentUserProfile();
+      final savedCuisines = profile['cuisinePreferences'];
+      final savedBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
+      final savedDistance = (profile['preferredDistanceKm'] as num?)
+          ?.toDouble();
+      final savedHalal = profile['halalRequired'] as bool? ?? false;
+      final savedCuisineIds = savedCuisines is List
+          ? List<String>.from(savedCuisines)
+          : const <String>[];
+      final firstKnownCuisine = savedCuisineIds.firstWhere(
+        (id) => _cuisineOptions.any((option) => option.value == id),
+        orElse: () => 'all',
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _cuisineId = firstKnownCuisine;
+        _budgetOption = savedBudget == null
+            ? 'any'
+            : 'budget:${savedBudget.round()}';
+        _distanceOption = savedDistance == null
+            ? 'any'
+            : 'distance:${savedDistance.round()}';
+        _strictHalal = savedHalal;
+        _hasLoadedRefinePreferences = true;
+      });
+    } catch (_) {
+      // Filters remain usable with their neutral defaults offline.
+    } finally {
+      if (mounted) {
+        setState(() => _isLoadingRefinePreferences = false);
+      }
+    }
+  }
+
+  void _resetRefineFilters() {
+    setState(() {
+      _cuisineId = 'all';
+      _budgetOption = 'any';
+      _ratingOption = 'any';
+      _distanceOption = 'any';
+      _strictHalal = false;
+    });
+  }
+
+  void _applyRefineFilters() {
+    final cuisine = _cuisineOptions.firstWhere(
+      (option) => option.value == _cuisineId,
+    );
+    final matchingHomeFilter = _filters.where(
+      (filter) => filter.label == cuisine.label,
+    );
+
+    setState(() {
+      _selectedFilter = matchingHomeFilter.isEmpty
+          ? 'All Bites'
+          : matchingHomeFilter.first.label;
+      _isRefineOpen = false;
+    });
+
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Bite filters applied.')));
+  }
+
+  List<_RefineOption> get _budgetOptions {
+    const commonAmounts = [10, 15, 25, 40, 60, 100];
+    final selectedAmount = _optionAmount(_budgetOption);
+    final amounts = <int>{...commonAmounts, ?selectedAmount}.toList()..sort();
+
+    return [
+      const _RefineOption('any', 'Any Price', '💵'),
+      ...amounts.map(
+        (amount) => _RefineOption('budget:$amount', 'Up to RM $amount', '💵'),
+      ),
+    ];
+  }
+
+  List<_RefineOption> get _distanceOptions {
+    const commonDistances = [1, 3, 5, 10, 15];
+    final selectedDistance = _optionAmount(_distanceOption);
+    final distances = <int>{...commonDistances, ?selectedDistance}.toList()
+      ..sort();
+
+    return [
+      const _RefineOption('any', 'Any Distance', '📍'),
+      ...distances.map(
+        (distance) =>
+            _RefineOption('distance:$distance', 'Within $distance km', '📍'),
+      ),
+    ];
+  }
+
+  int? _optionAmount(String option) {
+    final parts = option.split(':');
+    return parts.length == 2 ? int.tryParse(parts.last) : null;
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final topInset = MediaQuery.paddingOf(context).top;
+
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: Stack(
         children: [
           Positioned.fill(
             child: GoogleMap(
-              initialCameraPosition: const CameraPosition(
-                target: _sunway,
+              mapId: GoogleMapsConfig.activeMapId,
+              initialCameraPosition: CameraPosition(
+                target: _cameraTarget,
                 zoom: 14.5,
               ),
+              onMapCreated: (controller) {
+                _mapController = controller;
+                if (_hasDeviceLocation) {
+                  _animateTo(_cameraTarget);
+                }
+              },
               myLocationEnabled: true,
-              myLocationButtonEnabled: true,
+              myLocationButtonEnabled: false,
               zoomControlsEnabled: false,
+              webCameraControlEnabled: false,
               mapToolbarEnabled: false,
               markers: {
                 Marker(
@@ -54,110 +290,250 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
 
           Positioned(
-            top: MediaQuery.paddingOf(context).top + 12,
-            left: 16,
+            top: 0,
+            left: 0,
             right: 0,
-            child: Column(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(right: 16),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          decoration: InputDecoration(
-                            hintText: 'Search now...',
-                            hintStyle: const TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 13,
-                              color: Color(0xFF8FA4C5),
+            child: Container(
+              height: topInset + 56,
+              padding: EdgeInsets.fromLTRB(16, topInset, 16, 0),
+              color: AppTheme.background,
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 5,
+                    child: Row(
+                      children: [
+                        const NomNomProfileMascot(size: 28),
+                        const SizedBox(width: 5),
+                        Expanded(
+                          child: Text(
+                            'Nom Nom',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.brandName.copyWith(fontSize: 22),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    flex: 6,
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        Flexible(
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              padding: EdgeInsets.all(8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
-                            prefixIcon: const Icon(
-                              Icons.search_rounded,
-                              color: AppTheme.brown,
+                            onPressed: _openLocationPicker,
+                            icon: const Icon(
+                              Icons.location_on_rounded,
+                              color: Color(0xFFE53935),
+                              size: 23,
                             ),
-                            filled: true,
-                            fillColor: Colors.white,
-                            contentPadding: EdgeInsets.zero,
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: const BorderSide(
-                                color: Color(0xFFF4D998),
-                              ),
-                            ),
-                            focusedBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(22),
-                              borderSide: const BorderSide(
-                                color: AppTheme.brown,
-                                width: 1.5,
+                            label: Text(
+                              _areaName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.splashDescription.copyWith(
+                                fontSize: 14,
+                                color: AppTheme.mutedText,
+                                fontWeight: FontWeight.w500,
+                                letterSpacing: 0.3,
                               ),
                             ),
                           ),
                         ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          Positioned(
+            top: topInset + 68,
+            left: 16,
+            right: 16,
+            child: Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 44,
+                    child: TextField(
+                      textAlignVertical: TextAlignVertical.center,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 12,
+                        color: AppTheme.darkText,
                       ),
-                      const SizedBox(width: 10),
-                      _RoundActionButton(
-                        icon: Icons.tune_rounded,
-                        onTap: () {},
+                      decoration: InputDecoration(
+                        hintText: 'What are you craving?',
+                        hintStyle: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 14,
+                          color: Color(0xFF8FA4C5),
+                        ),
+                        isDense: true,
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: const EdgeInsets.only(right: 14),
+                        prefixIcon: const Padding(
+                          padding: EdgeInsets.only(left: 14, right: 0),
+                          child: Icon(
+                            Icons.search_rounded,
+                            size: 18,
+                            color: AppTheme.brown,
+                          ),
+                        ),
+                        prefixIconConstraints: const BoxConstraints(
+                          minWidth: 38,
+                          minHeight: 44,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: const BorderSide(
+                            color: Color(0xFFF4D998),
+                          ),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: const BorderSide(
+                            color: AppTheme.brown,
+                            width: 1.5,
+                          ),
+                        ),
                       ),
-                      const SizedBox(width: 10),
-                      _RoundActionButton(
-                        icon: Icons.group_outlined,
-                        backgroundColor: const Color(0xFFFFE5EC),
-                        iconColor: const Color(0xFFBE185D),
-                        onTap: () {},
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  height: 42,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.only(right: 16),
-                    itemCount: _filters.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 10),
-                    itemBuilder: (context, index) {
-                      final filter = _filters[index];
-                      final isSelected = filter.label == _selectedFilter;
-
-                      return ChoiceChip(
-                        selected: isSelected,
-                        onSelected: (_) {
-                          setState(() => _selectedFilter = filter.label);
-                        },
-                        avatar: Icon(
-                          filter.icon,
-                          size: 17,
-                          color: isSelected
-                              ? const Color(0xFFFFD25A)
-                              : AppTheme.brown,
-                        ),
-                        label: Text(filter.label),
-                        labelStyle: TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: isSelected ? Colors.white : AppTheme.mutedText,
-                        ),
-                        backgroundColor: Colors.white,
-                        selectedColor: AppTheme.brown,
-                        side: BorderSide(
-                          color: isSelected
-                              ? AppTheme.brown
-                              : const Color(0xFFE2E8F0),
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(22),
-                        ),
-                      );
-                    },
-                  ),
+                const SizedBox(width: 8),
+                _RoundActionButton(
+                  icon: Icons.tune_rounded,
+                  size: 44,
+                  iconSize: 18,
+                  cornerRadius: 16,
+                  backgroundColor: _isRefineOpen
+                      ? AppTheme.brown
+                      : Colors.white,
+                  iconColor: _isRefineOpen ? Colors.white : AppTheme.brown,
+                  onTap: _toggleRefineFilter,
+                ),
+                const SizedBox(width: 8),
+                _RoundActionButton(
+                  icon: Icons.people_alt_outlined,
+                  size: 44,
+                  iconSize: 18,
+                  cornerRadius: 16,
+                  backgroundColor: const Color(0xFFFFE5EC),
+                  iconColor: const Color(0xFFBE185D),
+                  borderColor: const Color(0xFFFBCFE8),
+                  onTap: () {},
                 ),
               ],
             ),
           ),
+
+          if (!_isRefineOpen)
+            Positioned(
+              top: topInset + 120,
+              left: 16,
+              right: 0,
+              child: SizedBox(
+                height: 44,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.only(right: 16),
+                  itemCount: _filters.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 6),
+                  itemBuilder: (context, index) {
+                    final filter = _filters[index];
+                    final isSelected = filter.label == _selectedFilter;
+
+                    return ChoiceChip(
+                      selected: isSelected,
+                      showCheckmark: false,
+                      onSelected: (_) {
+                        setState(() => _selectedFilter = filter.label);
+                      },
+                      label: Text('${filter.emoji} ${filter.label}'),
+                      labelStyle: TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 12,
+                        letterSpacing: 0.3,
+                        color: isSelected ? Colors.white : AppTheme.mutedText,
+                      ),
+                      labelPadding: const EdgeInsets.symmetric(horizontal: 0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 4,
+                      ),
+                      backgroundColor: Colors.white,
+                      selectedColor: AppTheme.brown,
+                      surfaceTintColor: Colors.transparent,
+                      side: BorderSide(
+                        color: isSelected
+                            ? AppTheme.brown
+                            : const Color(0xFFE2E8F0),
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                      chipAnimationStyle: ChipAnimationStyle(
+                        selectAnimation: AnimationStyle(
+                          duration: Duration.zero,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+
+          if (_isRefineOpen)
+            Positioned(
+              top: topInset + 120,
+              left: 16,
+              right: 16,
+              child: _RefineBitesPanel(
+                isLoading: _isLoadingRefinePreferences,
+                cuisineId: _cuisineId,
+                budgetOption: _budgetOption,
+                ratingOption: _ratingOption,
+                distanceOption: _distanceOption,
+                strictHalal: _strictHalal,
+                cuisineOptions: _cuisineOptions,
+                budgetOptions: _budgetOptions,
+                distanceOptions: _distanceOptions,
+                onCuisineChanged: (value) => setState(() => _cuisineId = value),
+                onBudgetChanged: (value) =>
+                    setState(() => _budgetOption = value),
+                onRatingChanged: (value) =>
+                    setState(() => _ratingOption = value),
+                onDistanceChanged: (value) =>
+                    setState(() => _distanceOption = value),
+                onStrictHalalChanged: (value) =>
+                    setState(() => _strictHalal = value),
+                onReset: _resetRefineFilters,
+                onApply: _applyRefineFilters,
+              ),
+            ),
+
+          if (!_isRestaurantSelected)
+            Positioned(
+              right: 20,
+              bottom: 20,
+              child: _RoundActionButton(
+                icon: Icons.my_location_rounded,
+                size: 56,
+                onTap: _moveToCurrentLocation,
+              ),
+            ),
 
           if (_isRestaurantSelected)
             Positioned(
@@ -189,10 +565,425 @@ class _HomeScreenState extends State<HomeScreen> {
 }
 
 class _HomeFilter {
-  const _HomeFilter(this.label, this.icon);
+  const _HomeFilter(this.label, this.emoji);
 
   final String label;
-  final IconData icon;
+  final String emoji;
+}
+
+class _RefineOption {
+  const _RefineOption(this.value, this.label, this.emoji);
+
+  final String value;
+  final String label;
+  final String emoji;
+}
+
+const double _refineFieldHeight = 44;
+
+class _RefineBitesPanel extends StatelessWidget {
+  const _RefineBitesPanel({
+    required this.isLoading,
+    required this.cuisineId,
+    required this.budgetOption,
+    required this.ratingOption,
+    required this.distanceOption,
+    required this.strictHalal,
+    required this.cuisineOptions,
+    required this.budgetOptions,
+    required this.distanceOptions,
+    required this.onCuisineChanged,
+    required this.onBudgetChanged,
+    required this.onRatingChanged,
+    required this.onDistanceChanged,
+    required this.onStrictHalalChanged,
+    required this.onReset,
+    required this.onApply,
+  });
+
+  final bool isLoading;
+  final String cuisineId;
+  final String budgetOption;
+  final String ratingOption;
+  final String distanceOption;
+  final bool strictHalal;
+  final List<_RefineOption> cuisineOptions;
+  final List<_RefineOption> budgetOptions;
+  final List<_RefineOption> distanceOptions;
+  final ValueChanged<String> onCuisineChanged;
+  final ValueChanged<String> onBudgetChanged;
+  final ValueChanged<String> onRatingChanged;
+  final ValueChanged<String> onDistanceChanged;
+  final ValueChanged<bool> onStrictHalalChanged;
+  final VoidCallback onReset;
+  final VoidCallback onApply;
+
+  static const _ratingOptions = [
+    _RefineOption('any', 'Any Rating', '⭐'),
+    _RefineOption('4', '4.0 and above', '⭐'),
+    _RefineOption('4.5', '4.5 and above', '⭐'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: const Color(0xFFF4D998)),
+        ),
+        child: isLoading
+            ? const SizedBox(
+                height: 180,
+                child: Center(
+                  child: SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(
+                      color: AppTheme.brown,
+                      strokeWidth: 2.5,
+                    ),
+                  ),
+                ),
+              )
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.tune_rounded,
+                        color: AppTheme.brown,
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Refine Your Bites',
+                          style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.3,
+                            color: AppTheme.darkText,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: onReset,
+                        style: TextButton.styleFrom(
+                          foregroundColor: const Color(0xFFFF2D6F),
+                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          'RESET',
+                          style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 10),
+                    child: Divider(height: 1, color: Color(0xFFF3E4B6)),
+                  ),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _RefineDropdownField(
+                          label: 'CUISINE',
+                          value: cuisineId,
+                          options: cuisineOptions,
+                          onChanged: onCuisineChanged,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _RefineDropdownField(
+                          label: 'BUDGET',
+                          value: budgetOption,
+                          options: budgetOptions,
+                          onChanged: onBudgetChanged,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _RefineDropdownField(
+                          label: 'RATING',
+                          value: ratingOption,
+                          options: _ratingOptions,
+                          onChanged: onRatingChanged,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _RefineDropdownField(
+                          label: 'DISTANCE',
+                          value: distanceOption,
+                          options: distanceOptions,
+                          onChanged: onDistanceChanged,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  _StrictHalalField(
+                    enabled: strictHalal,
+                    onChanged: onStrictHalalChanged,
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 40,
+                    child: FilledButton(
+                      onPressed: onApply,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.brown,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        textStyle: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      child: Text('Apply Filters', style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13)),
+                    ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+}
+
+class _RefineDropdownField extends StatefulWidget {
+  const _RefineDropdownField({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String value;
+  final List<_RefineOption> options;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_RefineDropdownField> createState() => _RefineDropdownFieldState();
+}
+
+class _RefineDropdownFieldState extends State<_RefineDropdownField> {
+  late final ValueNotifier<String?> _selectedValue;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedValue = ValueNotifier(widget.value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _RefineDropdownField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      _selectedValue.value = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _selectedValue.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.label,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF64748B),
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 5),
+        SizedBox(
+          height: _refineFieldHeight,
+          child: DropdownButtonFormField2<String>(
+            valueListenable: _selectedValue,
+            isExpanded: true,
+            selectedItemBuilder: (context) => widget.options
+                .map(
+                  (option) => Row(
+                    children: [
+                      Text(option.emoji, style: const TextStyle(fontSize: 14)),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          option.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+                .toList(),
+            items: widget.options
+                .map(
+                  (option) => DropdownItem<String>(
+                    value: option.value,
+                    child: Row(
+                      children: [
+                        Text(
+                          option.emoji,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            option.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: (newValue) {
+              if (newValue == null) return;
+              _selectedValue.value = newValue;
+              widget.onChanged(newValue);
+            },
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: Color(0xFF475569),
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.only(right: 0),
+              border: _fieldBorder(),
+              enabledBorder: _fieldBorder(),
+              focusedBorder: _fieldBorder(color: AppTheme.brown, width: 1.5),
+            ),
+            buttonStyleData: const FormFieldButtonStyleData(
+              height: _refineFieldHeight,
+              padding: EdgeInsets.only(right: 8),
+            ),
+            iconStyleData: const IconStyleData(
+              icon: Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              iconEnabledColor: AppTheme.darkText,
+            ),
+            dropdownStyleData: DropdownStyleData(
+              maxHeight: 300,
+              anchoredMinHeight: 1,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+            menuItemStyleData: const MenuItemStyleData(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  OutlineInputBorder _fieldBorder({
+    Color color = const Color(0xFFF4D998),
+    double width = 1,
+  }) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(20),
+      borderSide: BorderSide(color: color, width: width),
+    );
+  }
+}
+
+class _StrictHalalField extends StatelessWidget {
+  const _StrictHalalField({required this.enabled, required this.onChanged});
+
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () => onChanged(!enabled),
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        height: _refineFieldHeight,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: enabled ? const Color(0xFFFFF7E6) : Colors.white,
+          border: Border.all(
+            color: enabled ? AppTheme.brown : const Color(0xFFF4D998),
+          ),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          children: [
+            const Text('🕌', style: TextStyle(fontSize: 16)),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Require Strict Halal Certification',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            ),
+            Transform.scale(
+              scale: 0.78,
+              child: Switch.adaptive(
+                value: enabled,
+                onChanged: onChanged,
+                activeTrackColor: AppTheme.brown,
+                activeThumbColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _RoundActionButton extends StatelessWidget {
@@ -201,25 +992,43 @@ class _RoundActionButton extends StatelessWidget {
     required this.onTap,
     this.backgroundColor = Colors.white,
     this.iconColor = AppTheme.brown,
+    this.borderColor = const Color(0xFFF4D998),
+    this.size = 48,
+    this.iconSize = 24,
+    this.cornerRadius,
   });
 
   final IconData icon;
   final VoidCallback onTap;
   final Color backgroundColor;
   final Color iconColor;
+  final Color borderColor;
+  final double size;
+  final double iconSize;
+  final double? cornerRadius;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: backgroundColor,
-      shape: const CircleBorder(),
-      child: InkWell(
-        onTap: onTap,
-        customBorder: const CircleBorder(),
-        child: SizedBox(
-          width: 48,
-          height: 48,
-          child: Icon(icon, color: iconColor),
+    final ShapeBorder shape = cornerRadius == null
+        ? CircleBorder(side: BorderSide(color: borderColor))
+        : RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(cornerRadius!),
+            side: BorderSide(color: borderColor),
+          );
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Material(
+        color: backgroundColor,
+        shape: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: shape,
+          child: Center(
+            child: Icon(icon, size: iconSize, color: iconColor),
+          ),
         ),
       ),
     );
@@ -274,8 +1083,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
             width: double.infinity,
             height: 48,
             child: FilledButton(
-              onPressed: () {
-              },
+              onPressed: () {},
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,
                 foregroundColor: Colors.white,

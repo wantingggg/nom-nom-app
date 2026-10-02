@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../services/auth_service.dart';
+import '../../services/location_service.dart';
+import '../../services/user_profile_service.dart';
 import '../enable_location_screen.dart';
+import '../home/home_screen.dart';
 import 'forgot_password_screen.dart';
 import 'signup_screen.dart';
 
@@ -51,8 +54,24 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
+      final profile = await UserProfileService().getCurrentUserProfile();
+      final hasCompletedOnboarding = profile['onboardingCompleted'] == true;
+      final usesCurrentLocation = profile['useCurrentLocation'] == true;
+      final hasCurrentLocationAccess = await LocationService()
+          .hasCurrentLocationAccess();
+      final shouldShowLocationScreen =
+          !hasCompletedOnboarding ||
+          !usesCurrentLocation ||
+          !hasCurrentLocationAccess;
+
+      if (!mounted) return;
+
       Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const EnableLocationScreen()),
+        MaterialPageRoute(
+          builder: (_) => shouldShowLocationScreen
+              ? EnableLocationScreen(isOnboarding: !hasCompletedOnboarding)
+              : const HomeScreen(),
+        ),
       );
     } on AuthException catch (error) {
       if (!mounted) return;

@@ -9,6 +9,7 @@ import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../splash_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
+import '../home/home_screen.dart';
 
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
@@ -100,27 +101,6 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                   }
                 },
               ),
-              // const _SectionLabel(title: 'Account'),
-              // _MenuGroup(
-              //   children: [
-              //     _ProfileMenuItem(
-              //       icon: Icons.person_outline_rounded,
-              //       title: 'Personal Information',
-              //       subtitle: 'Name and email',
-              //       onTap: () async {
-              //         final didSave = await Navigator.of(context).push<bool>(
-              //           MaterialPageRoute(
-              //             builder: (_) => const PersonalInformationScreen(),
-              //           ),
-              //         );
-
-              //         if (didSave == true && mounted) {
-              //           setState(() {});
-              //         }
-              //       },
-              //     ),
-              //   ],
-              // ),
               const _SectionLabel(title: 'Your recommendations'),
               _MenuGroup(
                 children: [
@@ -205,7 +185,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
           if (index == 0) {
             Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => const ProfilePreferencesScreen(),
+                builder: (_) => const HomeScreen(),
               ),
             );
           }

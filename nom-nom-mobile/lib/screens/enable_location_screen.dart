@@ -5,9 +5,12 @@ import '../services/location_service.dart';
 import '../services/user_profile_service.dart';
 import '../widgets/nom_nom_mascot.dart';
 import 'budget_screen.dart';
+import 'home/home_screen.dart';
 
 class EnableLocationScreen extends StatefulWidget {
-  const EnableLocationScreen({super.key});
+  const EnableLocationScreen({super.key, this.isOnboarding = true});
+
+  final bool isOnboarding;
 
   @override
   State<EnableLocationScreen> createState() => _EnableLocationScreenState();
@@ -16,10 +19,18 @@ class EnableLocationScreen extends StatefulWidget {
 class _EnableLocationScreenState extends State<EnableLocationScreen> {
   bool _isRequestingLocation = false;
 
-  void _continueToBudget() {
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => const BudgetScreen()));
+  void _continueAfterLocation() {
+    if (widget.isOnboarding) {
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => const BudgetScreen()));
+      return;
+    }
+
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const HomeScreen()),
+      (route) => false,
+    );
   }
 
   Future<void> _enableLocation() async {
@@ -34,7 +45,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
       );
 
       if (!mounted) return;
-      _continueToBudget();
+      _continueAfterLocation();
     } catch (error) {
       if (!mounted) return;
 
@@ -57,7 +68,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
       );
 
       if (!mounted) return;
-      _continueToBudget();
+      _continueAfterLocation();
     } finally {
       if (mounted) {
         setState(() => _isRequestingLocation = false);
