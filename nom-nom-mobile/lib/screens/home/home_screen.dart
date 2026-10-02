@@ -23,7 +23,6 @@ class _HomeScreenState extends State<HomeScreen> {
   String _selectedFilter = 'All Bites';
   GoogleMapController? _mapController;
   LatLng _cameraTarget = _sunway;
-  bool _hasDeviceLocation = false;
   bool _hasManualArea = false;
   String _areaName = 'Bandar Sunway';
   bool _isRefineOpen = false;
@@ -66,17 +65,37 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _loadSavedArea();
-    _moveToCurrentLocation();
+    _initializeMapLocation();
   }
 
-  Future<void> _loadSavedArea() async {
+  Future<void> _initializeMapLocation() async {
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
-      final savedArea = profile['selectedArea'] as String?;
-      final area = savedArea == null ? null : findMalaysianArea(savedArea);
+      final useCurrentLocation = profile['useCurrentLocation'] == true;
 
-      if (!mounted || area == null) return;
+      if (useCurrentLocation) {
+        if (mounted) {
+          setState(() => _hasManualArea = false);
+        }
+        await _moveToCurrentLocation(force: true);
+        return;
+      }
+
+      final savedArea =
+          profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
+      final normalizedArea = savedArea == 'Sunway'
+          ? 'Bandar Sunway'
+          : savedArea;
+      final area = normalizedArea == null
+          ? null
+          : findMalaysianArea(normalizedArea);
+
+      if (!mounted) return;
+
+      if (area == null) {
+        await _moveToCurrentLocation(force: true);
+        return;
+      }
 
       setState(() {
         _hasManualArea = true;
@@ -85,11 +104,14 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       _animateTo(area.location);
     } catch (_) {
-      // The current device location remains the fallback if profile loading fails.
+      await _moveToCurrentLocation(force: true);
     }
   }
 
-  Future<void> _moveToCurrentLocation() async {
+  Future<void> _moveToCurrentLocation({
+    bool force = false,
+    bool saveAsPreference = false,
+  }) async {
     try {
       final position = await LocationService().requestCurrentPosition();
       final location = LatLng(position.latitude, position.longitude);
@@ -98,13 +120,19 @@ class _HomeScreenState extends State<HomeScreen> {
       if (!mounted) return;
 
       setState(() {
-        _hasDeviceLocation = true;
-        if (!_hasManualArea) {
+        if (force || !_hasManualArea) {
+          _hasManualArea = false;
           _cameraTarget = location;
           _areaName = locality ?? _areaName;
         }
       });
-      if (!_hasManualArea) _animateTo(location);
+      if (force || !_hasManualArea) _animateTo(location);
+
+      if (saveAsPreference) {
+        await UserProfileService().saveLocationPreferences(
+          useCurrentLocation: true,
+        );
+      }
     } catch (_) {}
   }
 
@@ -267,9 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               onMapCreated: (controller) {
                 _mapController = controller;
-                if (_hasDeviceLocation) {
-                  _animateTo(_cameraTarget);
-                }
+                _animateTo(_cameraTarget);
               },
               myLocationEnabled: true,
               myLocationButtonEnabled: false,
@@ -531,7 +557,8 @@ class _HomeScreenState extends State<HomeScreen> {
               child: _RoundActionButton(
                 icon: Icons.my_location_rounded,
                 size: 56,
-                onTap: _moveToCurrentLocation,
+                onTap: () =>
+                    _moveToCurrentLocation(force: true, saveAsPreference: true),
               ),
             ),
 
@@ -550,13 +577,14 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: 0,
-        onSelected: (index) {
+        onSelected: (index) async {
           if (index == 4) {
-            Navigator.of(context).push(
+            await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => const ProfilePreferencesScreen(),
               ),
             );
+            if (mounted) await _initializeMapLocation();
           }
         },
       ),
@@ -764,7 +792,12 @@ class _RefineBitesPanel extends StatelessWidget {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
-                      child: Text('Apply Filters', style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13)),
+                      child: Text(
+                        'Apply Filters',
+                        style: AppTheme.primaryButtonLabel.copyWith(
+                          fontSize: 13,
+                        ),
+                      ),
                     ),
                   ),
                 ],

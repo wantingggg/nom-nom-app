@@ -80,6 +80,8 @@ class UserProfileService {
 
     await _firestore.collection('users').doc(user.uid).set({
       'selectedArea': area,
+      'baseArea': area,
+      'useCurrentLocation': false,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }
