@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../config/google_maps_config.dart';
 import '../../models/malaysian_area.dart';
+import '../../models/restaurant.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
+import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
@@ -19,10 +22,14 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  bool _isRestaurantSelected = false;
   String _selectedFilter = 'All Bites';
   GoogleMapController? _mapController;
   LatLng _cameraTarget = _sunway;
+  final RestaurantService _restaurantService = RestaurantService();
+  List<Restaurant> _restaurants = const [];
+  Restaurant? _selectedRestaurant;
+  bool _isLoadingRestaurants = false;
+  int _restaurantRequestId = 0;
   bool _hasManualArea = false;
   String _areaName = 'Bandar Sunway';
   bool _isRefineOpen = false;
@@ -103,6 +110,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _cameraTarget = area.location;
       });
       _animateTo(area.location);
+      await _loadNearbyRestaurants(center: area.location);
     } catch (_) {
       await _moveToCurrentLocation(force: true);
     }
@@ -116,17 +124,21 @@ class _HomeScreenState extends State<HomeScreen> {
       final position = await LocationService().requestCurrentPosition();
       final location = LatLng(position.latitude, position.longitude);
       final locality = await LocationService().getLocality(position);
+      final shouldUpdateLocation = force || !_hasManualArea;
 
       if (!mounted) return;
 
       setState(() {
-        if (force || !_hasManualArea) {
+        if (shouldUpdateLocation) {
           _hasManualArea = false;
           _cameraTarget = location;
           _areaName = locality ?? _areaName;
         }
       });
-      if (force || !_hasManualArea) _animateTo(location);
+      if (shouldUpdateLocation) {
+        _animateTo(location);
+        await _loadNearbyRestaurants(center: location);
+      }
 
       if (saveAsPreference) {
         await UserProfileService().saveLocationPreferences(
@@ -155,6 +167,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _cameraTarget = area.location;
     });
     _animateTo(area.location);
+    await _loadNearbyRestaurants(center: area.location);
 
     try {
       await UserProfileService().saveSelectedArea(area.name);
@@ -243,6 +256,73 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('Bite filters applied.')));
+    _loadNearbyRestaurants();
+  }
+
+  Future<void> _loadNearbyRestaurants({LatLng? center}) async {
+    final requestId = ++_restaurantRequestId;
+    final searchCenter = center ?? _cameraTarget;
+    final distanceKm = _optionAmount(_distanceOption)?.toDouble() ?? 5;
+
+    if (mounted) {
+      setState(() {
+        _isLoadingRestaurants = true;
+        _selectedRestaurant = null;
+      });
+    }
+
+    try {
+      final restaurants = await _restaurantService.findNearby(
+        latitude: searchCenter.latitude,
+        longitude: searchCenter.longitude,
+        radiusMeters: distanceKm * 1000,
+      );
+
+      if (!mounted || requestId != _restaurantRequestId) return;
+
+      setState(() {
+        _restaurants = restaurants;
+        _isLoadingRestaurants = false;
+      });
+    } on RestaurantServiceException catch (error) {
+      if (!mounted || requestId != _restaurantRequestId) return;
+
+      setState(() {
+        _restaurants = const [];
+        _isLoadingRestaurants = false;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
+  Set<Marker> get _restaurantMarkers {
+    return _restaurants
+        .map(
+          (restaurant) => Marker(
+            markerId: MarkerId(restaurant.id),
+            position: LatLng(restaurant.latitude, restaurant.longitude),
+            infoWindow: InfoWindow(
+              title: restaurant.name,
+              snippet: restaurant.rating == null
+                  ? restaurant.address
+                  : '⭐ ${restaurant.rating!.toStringAsFixed(1)}',
+            ),
+            onTap: () => setState(() => _selectedRestaurant = restaurant),
+          ),
+        )
+        .toSet();
+  }
+
+  double _distanceFromSearchCenter(Restaurant restaurant) {
+    return Geolocator.distanceBetween(
+          _cameraTarget.latitude,
+          _cameraTarget.longitude,
+          restaurant.latitude,
+          restaurant.longitude,
+        ) /
+        1000;
   }
 
   List<_RefineOption> get _budgetOptions {
@@ -297,21 +377,17 @@ class _HomeScreenState extends State<HomeScreen> {
                 _mapController = controller;
                 _animateTo(_cameraTarget);
               },
+              onTap: (_) {
+                if (_selectedRestaurant != null) {
+                  setState(() => _selectedRestaurant = null);
+                }
+              },
               myLocationEnabled: true,
               myLocationButtonEnabled: false,
               zoomControlsEnabled: false,
               webCameraControlEnabled: false,
               mapToolbarEnabled: false,
-              markers: {
-                Marker(
-                  markerId: const MarkerId('sakura-dining'),
-                  position: _sunway,
-                  infoWindow: const InfoWindow(title: 'Sakura Dining'),
-                  onTap: () {
-                    setState(() => _isRestaurantSelected = true);
-                  },
-                ),
-              },
+              markers: _restaurantMarkers,
             ),
           ),
 
@@ -550,7 +626,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-          if (!_isRestaurantSelected)
+          if (_selectedRestaurant == null)
             Positioned(
               right: 20,
               bottom: 20,
@@ -562,15 +638,28 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
-          if (_isRestaurantSelected)
+          if (_isLoadingRestaurants)
+            const Positioned(
+              right: 38,
+              bottom: 88,
+              child: SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  color: AppTheme.brown,
+                  strokeWidth: 2.5,
+                ),
+              ),
+            ),
+
+          if (_selectedRestaurant != null)
             Positioned(
               left: 16,
               right: 16,
               bottom: 16,
               child: _RestaurantPreviewCard(
-                onClose: () {
-                  setState(() => _isRestaurantSelected = false);
-                },
+                restaurant: _selectedRestaurant!,
+                distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
               ),
             ),
         ],
@@ -1069,59 +1158,235 @@ class _RoundActionButton extends StatelessWidget {
 }
 
 class _RestaurantPreviewCard extends StatelessWidget {
-  const _RestaurantPreviewCard({required this.onClose});
+  const _RestaurantPreviewCard({
+    required this.restaurant,
+    required this.distanceKm,
+  });
 
-  final VoidCallback onClose;
+  final Restaurant restaurant;
+  final double distanceKm;
+
+  String get _typeLabel {
+    final value = restaurant.primaryType;
+    if (value == null || value.isEmpty) return 'Restaurant';
+
+    return value
+        .split('_')
+        .map(
+          (word) => word.isEmpty
+              ? word
+              : '${word[0].toUpperCase()}${word.substring(1)}',
+        )
+        .join(' ');
+  }
+
+  String get _foodEmoji {
+    final type = restaurant.primaryType ?? '';
+    if (type.contains('cafe') || type.contains('coffee')) return '☕';
+    if (type.contains('dessert') || type.contains('bakery')) return '🍰';
+    if (type.contains('japanese') || type.contains('sushi')) return '🍣';
+    if (type.contains('pizza') || type.contains('italian')) return '🍕';
+    if (type.contains('indian')) return '🍛';
+    if (type.contains('chinese')) return '🥡';
+    if (type.contains('burger') || type.contains('american')) return '🍔';
+    return '🍽️';
+  }
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: const Color(0xFFE8E5E0)),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: const Color(0xFFF3E4B6)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x260F172A),
+            blurRadius: 18,
+            offset: Offset(0, 8),
+          ),
+        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Expanded(
-                child: Text(
-                  'Sakura Dining',
-                  style: TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.darkText,
+              Container(
+                width: 88,
+                height: 88,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3D4),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFF4D998)),
+                ),
+                child: Text(_foodEmoji, style: const TextStyle(fontSize: 38)),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 9,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFF4D998)),
+                      ),
+                      child: const Text(
+                        'Popular nearby',
+                        style: TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.brown,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      restaurant.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.darkText,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Wrap(
+                      spacing: 7,
+                      runSpacing: 2,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '⭐ ${restaurant.rating?.toStringAsFixed(1) ?? 'N/A'} '
+                          '(${restaurant.userRatingCount})',
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFFF59E0B),
+                          ),
+                        ),
+                        Text(
+                          restaurant.priceLabel,
+                          style: AppTheme.splashDescription.copyWith(
+                            fontSize: 11,
+                          ),
+                        ),
+                        Text(
+                          '⌁ ${distanceKm.toStringAsFixed(1)} km',
+                          style: AppTheme.splashDescription.copyWith(
+                            fontSize: 11,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      _typeLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.splashDescription.copyWith(
+                        fontSize: 11,
+                        color: const Color(0xFF94A3B8),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              SizedBox(
+                width: 32,
+                height: 32,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  onPressed: () {},
+                  tooltip: 'Add to favourites',
+                  icon: const Icon(
+                    Icons.favorite_border_rounded,
+                    size: 20,
+                    color: Color(0xFF8FA4C5),
                   ),
                 ),
               ),
-              IconButton(
-                onPressed: onClose,
-                icon: const Icon(Icons.close_rounded),
-              ),
             ],
           ),
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              '4.8 (1240)  •  Avg RM38  •  1.2 km',
-              style: AppTheme.splashDescription,
+          if (restaurant.address.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                restaurant.address,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppTheme.splashDescription.copyWith(
+                  fontSize: 11,
+                  color: const Color(0xFF94A3B8),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFFFCF2),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFF4D998)),
+            ),
+            child: Row(
+              children: [
+                const NomNomProfileMascot(size: 26),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    'Nom Nom says: Explore this nearby $_typeLabel option.',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 11,
+                      fontStyle: FontStyle.italic,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF78350F),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           SizedBox(
             width: double.infinity,
-            height: 48,
+            height: 44,
             child: FilledButton(
               onPressed: () {},
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,
                 foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
               ),
-              child: const Text('View Restaurant Details'),
+              child: const Text(
+                'View Restaurant Details',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
           ),
         ],

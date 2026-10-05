@@ -1,0 +1,53 @@
+import 'package:cloud_functions/cloud_functions.dart';
+import '../models/restaurant.dart';
+
+class RestaurantServiceException implements Exception {
+  const RestaurantServiceException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class RestaurantService {
+  RestaurantService({FirebaseFunctions? functions})
+    : _functions =
+          functions ?? FirebaseFunctions.instanceFor(region: 'asia-southeast1');
+
+  final FirebaseFunctions _functions;
+
+  Future<List<Restaurant>> findNearby({
+    required double latitude,
+    required double longitude,
+    required double radiusMeters,
+    int maxResults = 20,
+  }) async {
+    try {
+      final callable = _functions.httpsCallable('nearbyRestaurants');
+      final result = await callable.call<Map<String, dynamic>>({
+        'latitude': latitude,
+        'longitude': longitude,
+        'radiusMeters': radiusMeters,
+        'maxResults': maxResults,
+      });
+      final rawRestaurants = result.data['restaurants'];
+
+      if (rawRestaurants is! List) return const [];
+
+      return rawRestaurants
+          .whereType<Map>()
+          .map((item) => Restaurant.fromMap(Map<String, dynamic>.from(item)))
+          .where((restaurant) => restaurant.id.isNotEmpty)
+          .toList(growable: false);
+    } on FirebaseFunctionsException catch (error) {
+      throw RestaurantServiceException(
+        error.message ?? 'Unable to load nearby restaurants.',
+      );
+    } catch (_) {
+      throw const RestaurantServiceException(
+        'Unable to load nearby restaurants. Check your connection.',
+      );
+    }
+  }
+}
