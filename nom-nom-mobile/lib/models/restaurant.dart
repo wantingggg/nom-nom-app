@@ -9,7 +9,9 @@ class Restaurant {
     required this.types,
     this.rating,
     this.priceLevel,
+    this.priceRange,
     this.photoName,
+    this.photoAttribution,
     this.primaryType,
   });
 
@@ -21,7 +23,9 @@ class Restaurant {
   final double? rating;
   final int userRatingCount;
   final String? priceLevel;
+  final RestaurantPriceRange? priceRange;
   final String? photoName;
+  final String? photoAttribution;
   final String? primaryType;
   final List<String> types;
 
@@ -35,26 +39,97 @@ class Restaurant {
       rating: (map['rating'] as num?)?.toDouble(),
       userRatingCount: (map['userRatingCount'] as num?)?.toInt() ?? 0,
       priceLevel: map['priceLevel'] as String?,
+      priceRange: RestaurantPriceRange.fromMap(map['priceRange']),
       photoName: map['photoName'] as String?,
+      photoAttribution: map['photoAttribution'] as String?,
       primaryType: map['primaryType'] as String?,
       types: (map['types'] as List?)?.whereType<String>().toList() ?? const [],
     );
   }
 
   String get priceLabel {
+    final rangeLabel = priceRange?.label;
+    if (rangeLabel != null) return rangeLabel;
+
     switch (priceLevel) {
       case 'PRICE_LEVEL_FREE':
         return 'Free';
       case 'PRICE_LEVEL_INEXPENSIVE':
-        return r'$';
+        return 'RM · Budget';
       case 'PRICE_LEVEL_MODERATE':
-        return r'$$';
+        return 'RM RM · Moderate';
       case 'PRICE_LEVEL_EXPENSIVE':
-        return r'$$$';
+        return 'RM RM RM · Expensive';
       case 'PRICE_LEVEL_VERY_EXPENSIVE':
-        return r'$$$$';
+        return 'RM RM RM RM · Premium';
       default:
-        return 'Price unavailable';
+        return 'Price not provided';
     }
   }
+}
+
+class RestaurantPriceRange {
+  const RestaurantPriceRange({
+    required this.currencyCode,
+    this.start,
+    this.end,
+  });
+
+  final String currencyCode;
+  final double? start;
+  final double? end;
+
+  static RestaurantPriceRange? fromMap(Object? value) {
+    if (value is! Map) return null;
+    final map = Map<String, dynamic>.from(value);
+    final startMoney = _moneyFromMap(map['startPrice']);
+    final endMoney = _moneyFromMap(map['endPrice']);
+    if (startMoney == null && endMoney == null) return null;
+
+    return RestaurantPriceRange(
+      currencyCode: startMoney?.currencyCode ?? endMoney?.currencyCode ?? 'MYR',
+      start: startMoney?.amount,
+      end: endMoney?.amount,
+    );
+  }
+
+  String? get label {
+    if (start == null && end == null) return null;
+    final currency = currencyCode == 'MYR' ? 'RM' : currencyCode;
+
+    if (start != null && end != null) {
+      return '$currency ${_formatAmount(start!)}–${_formatAmount(end!)}';
+    }
+    if (start != null) return 'From $currency ${_formatAmount(start!)}';
+    return 'Below $currency ${_formatAmount(end!)}';
+  }
+
+  static _RestaurantMoney? _moneyFromMap(Object? value) {
+    if (value is! Map) return null;
+    final map = Map<String, dynamic>.from(value);
+    final rawUnits = map['units'];
+    final units = rawUnits is num
+        ? rawUnits.toDouble()
+        : double.tryParse(rawUnits?.toString() ?? '');
+    if (units == null) return null;
+
+    final nanos = (map['nanos'] as num?)?.toDouble() ?? 0;
+    return _RestaurantMoney(
+      currencyCode: map['currencyCode'] as String? ?? 'MYR',
+      amount: units + nanos / 1000000000,
+    );
+  }
+
+  static String _formatAmount(double amount) {
+    return amount == amount.roundToDouble()
+        ? amount.toStringAsFixed(0)
+        : amount.toStringAsFixed(2);
+  }
+}
+
+class _RestaurantMoney {
+  const _RestaurantMoney({required this.currencyCode, required this.amount});
+
+  final String currencyCode;
+  final double amount;
 }

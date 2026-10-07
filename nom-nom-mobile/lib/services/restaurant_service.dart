@@ -50,4 +50,22 @@ class RestaurantService {
       );
     }
   }
+
+  Future<String?> getPhotoUrl(String photoName) async {
+    try {
+      final callable = _functions.httpsCallable('restaurantPhotoUrl');
+      final result = await callable.call<Map<String, dynamic>>({
+        'photoName': photoName,
+      });
+      return result.data['photoUrl'] as String?;
+    } on FirebaseFunctionsException catch (error) {
+      throw RestaurantServiceException(
+        error.message ?? 'Unable to load the restaurant photo.',
+      );
+    } catch (_) {
+      throw const RestaurantServiceException(
+        'Unable to load the restaurant photo. Check your connection.',
+      );
+    }
+  }
 }

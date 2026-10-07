@@ -14,6 +14,7 @@ const nearbyFieldMask = [
   "places.rating",
   "places.userRatingCount",
   "places.priceLevel",
+  "places.priceRange",
   "places.photos",
   "places.primaryType",
   "places.types",
@@ -26,6 +27,10 @@ interface NearbySearchInput {
   maxResults?: unknown;
 }
 
+interface PhotoUrlInput {
+  photoName?: unknown;
+}
+
 interface GooglePlace {
   id?: string;
   displayName?: {text?: string};
@@ -34,9 +39,22 @@ interface GooglePlace {
   rating?: number;
   userRatingCount?: number;
   priceLevel?: string;
-  photos?: Array<{name?: string}>;
+  priceRange?: {
+    startPrice?: GoogleMoney;
+    endPrice?: GoogleMoney;
+  };
+  photos?: Array<{
+    name?: string;
+    authorAttributions?: Array<{displayName?: string}>;
+  }>;
   primaryType?: string;
   types?: string[];
+}
+
+interface GoogleMoney {
+  currencyCode?: string;
+  units?: string | number;
+  nanos?: number;
 }
 
 interface NearbySearchResponse {
@@ -118,9 +136,15 @@ export const nearbyRestaurants = onCall(
         "X-Goog-FieldMask": nearbyFieldMask,
       },
       body: JSON.stringify({
-        includedTypes: ["restaurant"],
+        includedTypes: [
+          "restaurant",
+          "cafe",
+          "coffee_shop",
+          "bakery",
+          "dessert_shop",
+        ],
         maxResultCount: maxResults,
-        rankPreference: "POPULARITY",
+        rankPreference: "DISTANCE",
         languageCode: "en",
         regionCode: "MY",
         locationRestriction: {
@@ -168,12 +192,69 @@ export const nearbyRestaurants = onCall(
         rating: place.rating ?? null,
         userRatingCount: place.userRatingCount ?? 0,
         priceLevel: place.priceLevel ?? null,
+        priceRange: place.priceRange ?? null,
         photoName: place.photos?.[0]?.name ?? null,
+        photoAttribution:
+          place.photos?.[0]?.authorAttributions?.[0]?.displayName ?? null,
         primaryType: place.primaryType ?? null,
         types: place.types ?? [],
       }];
     });
 
     return {restaurants};
+  },
+);
+
+export const restaurantPhotoUrl = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 10,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "You must be signed in to load restaurant photos.",
+      );
+    }
+
+    const input = (request.data ?? {}) as PhotoUrlInput;
+    if (
+      typeof input.photoName !== "string" ||
+      !/^places\/[^/]+\/photos\/[^/]+$/.test(input.photoName)
+    ) {
+      throw new HttpsError("invalid-argument", "Invalid photo resource name.");
+    }
+
+    const mediaUrl = new URL(
+      `https://places.googleapis.com/v1/${input.photoName}/media`,
+    );
+    mediaUrl.searchParams.set("maxWidthPx", "800");
+    mediaUrl.searchParams.set("maxHeightPx", "800");
+    mediaUrl.searchParams.set("skipHttpRedirect", "true");
+
+    const response = await fetch(mediaUrl, {
+      headers: {"X-Goog-Api-Key": placesApiKey.value()},
+    });
+    const body = await response.json() as {
+      photoUri?: string;
+      error?: {message?: string; status?: string};
+    };
+
+    if (!response.ok || !body.photoUri) {
+      logger.error("Places Photo request failed", {
+        status: response.status,
+        placesStatus: body.error?.status,
+        message: body.error?.message,
+      });
+      throw new HttpsError(
+        "internal",
+        "The restaurant photo could not be loaded.",
+      );
+    }
+
+    return {photoUrl: body.photoUri};
   },
 );

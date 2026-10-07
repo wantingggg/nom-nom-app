@@ -5,10 +5,13 @@ import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../config/google_maps_config.dart';
 import '../../models/malaysian_area.dart';
 import '../../models/restaurant.dart';
+import '../../models/restaurant_cuisine.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
+import '../../services/restaurant_marker_service.dart';
 import '../../services/restaurant_service.dart';
+import '../../services/user_location_marker_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
@@ -26,9 +29,17 @@ class _HomeScreenState extends State<HomeScreen> {
   GoogleMapController? _mapController;
   LatLng _cameraTarget = _sunway;
   final RestaurantService _restaurantService = RestaurantService();
+  final RestaurantMarkerService _markerService = RestaurantMarkerService();
+  final UserLocationMarkerService _userLocationMarkerService =
+      UserLocationMarkerService();
   List<Restaurant> _restaurants = const [];
+  Map<String, BitmapDescriptor> _markerIcons = const {};
+  LatLng? _currentLocation;
+  BitmapDescriptor? _currentLocationIcon;
+  LatLng? _pendingSearchTarget;
   Restaurant? _selectedRestaurant;
   bool _isLoadingRestaurants = false;
+  bool _showSearchThisArea = false;
   int _restaurantRequestId = 0;
   bool _hasManualArea = false;
   String _areaName = 'Bandar Sunway';
@@ -46,15 +57,14 @@ class _HomeScreenState extends State<HomeScreen> {
   static const _filters = [
     _HomeFilter('All Bites', '✨'),
     _HomeFilter('Halal Certified', '🛡️'),
-    _HomeFilter('Local', '🍲'),
+    _HomeFilter('Local Food', '🇲🇾'),
     _HomeFilter('Japanese', '🍣'),
-    _HomeFilter('Desserts', '🍰'),
-    _HomeFilter('Cafe', '☕'),
+    _HomeFilter('Cafe & Dessert', '🍰'),
   ];
 
   static const _cuisineOptions = [
     _RefineOption('all', 'All Bites', '✨'),
-    _RefineOption('local_food', 'Local', '🍲'),
+    _RefineOption('local_food', 'Local Food', '🇲🇾'),
     _RefineOption('chinese', 'Chinese', '🥡'),
     _RefineOption('indian', 'Indian', '🍛'),
     _RefineOption('japanese', 'Japanese', '🍣'),
@@ -111,9 +121,26 @@ class _HomeScreenState extends State<HomeScreen> {
       });
       _animateTo(area.location);
       await _loadNearbyRestaurants(center: area.location);
+      await _loadCurrentLocationMarkerIfAuthorized();
     } catch (_) {
       await _moveToCurrentLocation(force: true);
     }
+  }
+
+  Future<void> _loadCurrentLocationMarkerIfAuthorized() async {
+    final locationService = LocationService();
+    if (!await locationService.hasCurrentLocationAccess()) return;
+
+    try {
+      final position = await locationService.requestCurrentPosition();
+      final markerIcon = await _userLocationMarkerService.create();
+      if (!mounted) return;
+
+      setState(() {
+        _currentLocation = LatLng(position.latitude, position.longitude);
+        _currentLocationIcon = markerIcon;
+      });
+    } catch (_) {}
   }
 
   Future<void> _moveToCurrentLocation({
@@ -124,11 +151,14 @@ class _HomeScreenState extends State<HomeScreen> {
       final position = await LocationService().requestCurrentPosition();
       final location = LatLng(position.latitude, position.longitude);
       final locality = await LocationService().getLocality(position);
+      final markerIcon = await _userLocationMarkerService.create();
       final shouldUpdateLocation = force || !_hasManualArea;
 
       if (!mounted) return;
 
       setState(() {
+        _currentLocation = location;
+        _currentLocationIcon = markerIcon;
         if (shouldUpdateLocation) {
           _hasManualArea = false;
           _cameraTarget = location;
@@ -150,6 +180,39 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _animateTo(LatLng location) {
     _mapController?.animateCamera(CameraUpdate.newLatLngZoom(location, 15.5));
+  }
+
+  void _handleCameraMove(CameraPosition position) {
+    _pendingSearchTarget = position.target;
+  }
+
+  void _handleCameraIdle() {
+    final target = _pendingSearchTarget;
+    if (target == null || !mounted) return;
+
+    final distanceMoved = Geolocator.distanceBetween(
+      _cameraTarget.latitude,
+      _cameraTarget.longitude,
+      target.latitude,
+      target.longitude,
+    );
+    final shouldShow = distanceMoved >= 150;
+
+    if (shouldShow != _showSearchThisArea) {
+      setState(() => _showSearchThisArea = shouldShow);
+    }
+  }
+
+  Future<void> _searchThisArea() async {
+    final target = _pendingSearchTarget;
+    if (target == null || _isLoadingRestaurants) return;
+
+    setState(() {
+      _cameraTarget = target;
+      _showSearchThisArea = false;
+      _selectedRestaurant = null;
+    });
+    await _loadNearbyRestaurants(center: target);
   }
 
   Future<void> _openLocationPicker() async {
@@ -267,6 +330,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) {
       setState(() {
         _isLoadingRestaurants = true;
+        _showSearchThisArea = false;
         _selectedRestaurant = null;
       });
     }
@@ -277,11 +341,13 @@ class _HomeScreenState extends State<HomeScreen> {
         longitude: searchCenter.longitude,
         radiusMeters: distanceKm * 1000,
       );
+      final markerIcons = await _createMarkerIcons(restaurants);
 
       if (!mounted || requestId != _restaurantRequestId) return;
 
       setState(() {
         _restaurants = restaurants;
+        _markerIcons = markerIcons;
         _isLoadingRestaurants = false;
       });
     } on RestaurantServiceException catch (error) {
@@ -289,6 +355,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _restaurants = const [];
+        _markerIcons = const {};
         _isLoadingRestaurants = false;
       });
       ScaffoldMessenger.of(
@@ -298,21 +365,76 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Set<Marker> get _restaurantMarkers {
-    return _restaurants
-        .map(
-          (restaurant) => Marker(
-            markerId: MarkerId(restaurant.id),
-            position: LatLng(restaurant.latitude, restaurant.longitude),
-            infoWindow: InfoWindow(
-              title: restaurant.name,
-              snippet: restaurant.rating == null
-                  ? restaurant.address
-                  : '⭐ ${restaurant.rating!.toStringAsFixed(1)}',
-            ),
-            onTap: () => setState(() => _selectedRestaurant = restaurant),
-          ),
-        )
-        .toSet();
+    return _restaurants.map((restaurant) {
+      final isSelected = restaurant.id == _selectedRestaurant?.id;
+      final iconKey = _markerIconKey(restaurant.id, isSelected);
+
+      return Marker(
+        markerId: MarkerId(restaurant.id),
+        position: LatLng(restaurant.latitude, restaurant.longitude),
+        icon:
+            _markerIcons[iconKey] ??
+            BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueOrange),
+        anchor: const Offset(0.5, 1),
+        consumeTapEvents: true,
+        zIndexInt: isSelected ? 10 : 1,
+        onTap: () => setState(() => _selectedRestaurant = restaurant),
+      );
+    }).toSet();
+  }
+
+  Set<Marker> get _mapMarkers {
+    final markers = <Marker>{..._restaurantMarkers};
+    final location = _currentLocation;
+    final icon = _currentLocationIcon;
+
+    if (location != null && icon != null) {
+      markers.add(
+        Marker(
+          markerId: const MarkerId('current-user-location'),
+          position: location,
+          icon: icon,
+          anchor: const Offset(0.5, 1),
+          consumeTapEvents: true,
+          zIndexInt: 20,
+        ),
+      );
+    }
+
+    return markers;
+  }
+
+  Future<Map<String, BitmapDescriptor>> _createMarkerIcons(
+    List<Restaurant> restaurants,
+  ) async {
+    final icons = <String, BitmapDescriptor>{};
+
+    for (final restaurant in restaurants) {
+      final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+
+      try {
+        icons[_markerIconKey(restaurant.id, false)] = await _markerService
+            .create(
+              emoji: cuisine.emoji,
+              rating: restaurant.rating,
+              selected: false,
+            );
+        icons[_markerIconKey(restaurant.id, true)] = await _markerService
+            .create(
+              emoji: cuisine.emoji,
+              rating: restaurant.rating,
+              selected: true,
+            );
+      } catch (_) {
+        // A default orange marker remains available if bitmap creation fails.
+      }
+    }
+
+    return icons;
+  }
+
+  String _markerIconKey(String restaurantId, bool selected) {
+    return '$restaurantId:${selected ? 'selected' : 'normal'}';
   }
 
   double _distanceFromSearchCenter(Restaurant restaurant) {
@@ -382,12 +504,14 @@ class _HomeScreenState extends State<HomeScreen> {
                   setState(() => _selectedRestaurant = null);
                 }
               },
-              myLocationEnabled: true,
+              onCameraMove: _handleCameraMove,
+              onCameraIdle: _handleCameraIdle,
+              myLocationEnabled: false,
               myLocationButtonEnabled: false,
               zoomControlsEnabled: false,
               webCameraControlEnabled: false,
               mapToolbarEnabled: false,
-              markers: _restaurantMarkers,
+              markers: _mapMarkers,
             ),
           ),
 
@@ -593,6 +717,51 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     );
                   },
+                ),
+              ),
+            ),
+
+          if (_showSearchThisArea && !_isRefineOpen)
+            Positioned(
+              top: topInset + 174,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: Material(
+                  color: Colors.white,
+                  elevation: 4,
+                  shadowColor: Colors.black26,
+                  borderRadius: BorderRadius.circular(22),
+                  child: InkWell(
+                    onTap: _searchThisArea,
+                    borderRadius: BorderRadius.circular(22),
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.restaurant_rounded,
+                            size: 17,
+                            color: AppTheme.brown,
+                          ),
+                          SizedBox(width: 7),
+                          Text(
+                            'Search this area',
+                            style: TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.darkText,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1181,15 +1350,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
   }
 
   String get _foodEmoji {
-    final type = restaurant.primaryType ?? '';
-    if (type.contains('cafe') || type.contains('coffee')) return '☕';
-    if (type.contains('dessert') || type.contains('bakery')) return '🍰';
-    if (type.contains('japanese') || type.contains('sushi')) return '🍣';
-    if (type.contains('pizza') || type.contains('italian')) return '🍕';
-    if (type.contains('indian')) return '🍛';
-    if (type.contains('chinese')) return '🥡';
-    if (type.contains('burger') || type.contains('american')) return '🍔';
-    return '🍽️';
+    return RestaurantCuisineClassifier.classify(restaurant).emoji;
   }
 
   @override
@@ -1214,16 +1375,13 @@ class _RestaurantPreviewCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
+              SizedBox(
                 width: 88,
                 height: 88,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF3D4),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFF4D998)),
+                child: _RestaurantPhoto(
+                  restaurant: restaurant,
+                  fallbackEmoji: _foodEmoji,
                 ),
-                child: Text(_foodEmoji, style: const TextStyle(fontSize: 38)),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -1279,7 +1437,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          restaurant.priceLabel,
+                          '💵 ${restaurant.priceLabel}',
                           style: AppTheme.splashDescription.copyWith(
                             fontSize: 11,
                           ),
@@ -1391,6 +1549,143 @@ class _RestaurantPreviewCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _RestaurantPhoto extends StatefulWidget {
+  const _RestaurantPhoto({
+    required this.restaurant,
+    required this.fallbackEmoji,
+  });
+
+  final Restaurant restaurant;
+  final String fallbackEmoji;
+
+  @override
+  State<_RestaurantPhoto> createState() => _RestaurantPhotoState();
+}
+
+class _RestaurantPhotoState extends State<_RestaurantPhoto> {
+  final RestaurantService _restaurantService = RestaurantService();
+  late Future<String?> _photoUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _photoUrl = _loadPhotoUrl();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RestaurantPhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.restaurant.photoName != widget.restaurant.photoName) {
+      _photoUrl = _loadPhotoUrl();
+    }
+  }
+
+  Future<String?> _loadPhotoUrl() async {
+    final photoName = widget.restaurant.photoName;
+    if (photoName == null || photoName.isEmpty) return null;
+
+    try {
+      return await _restaurantService.getPhotoUrl(photoName);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(14),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFF3D4),
+          border: Border.all(color: const Color(0xFFF4D998)),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: FutureBuilder<String?>(
+          future: _photoUrl,
+          builder: (context, snapshot) {
+            final photoUrl = snapshot.data;
+            if (photoUrl == null || photoUrl.isEmpty) {
+              return _RestaurantPhotoFallback(emoji: widget.fallbackEmoji);
+            }
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                Image.network(
+                  photoUrl,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      _RestaurantPhotoFallback(emoji: widget.fallbackEmoji),
+                  loadingBuilder: (context, child, progress) => progress == null
+                      ? child
+                      : _RestaurantPhotoFallback(
+                          emoji: widget.fallbackEmoji,
+                          isLoading: true,
+                        ),
+                ),
+                if (widget.restaurant.photoAttribution case final name?)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      color: Colors.black54,
+                      child: Text(
+                        'Photo: $name',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 7,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _RestaurantPhotoFallback extends StatelessWidget {
+  const _RestaurantPhotoFallback({required this.emoji, this.isLoading = false});
+
+  final String emoji;
+  final bool isLoading;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      alignment: Alignment.center,
+      children: [
+        Text(emoji, style: const TextStyle(fontSize: 38)),
+        if (isLoading)
+          const Positioned(
+            right: 7,
+            bottom: 7,
+            child: SizedBox(
+              width: 12,
+              height: 12,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.5,
+                color: AppTheme.brown,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }
