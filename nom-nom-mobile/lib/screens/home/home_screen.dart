@@ -98,7 +98,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _initializeMapLocation() async {
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
-      _applyProfilePreferences(profile);
+      if (!_hasLoadedRefinePreferences) {
+        _applyProfilePreferences(profile);
+      }
       final useCurrentLocation = profile['useCurrentLocation'] == true;
 
       if (useCurrentLocation) {
@@ -160,7 +162,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _distanceOption = savedDistance == null
           ? 'any'
           : 'distance:${savedDistance.round()}';
-      _strictHalal = profile['halalRequired'] as bool? ?? false;
+      _strictHalal = false;
       _selectedFilter = 'All Bites';
       _hasLoadedRefinePreferences = true;
     });
@@ -332,9 +334,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _isRefineOpen = false;
     });
 
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(const SnackBar(content: Text('Bite filters applied.')));
     _loadNearbyRestaurants();
   }
 
@@ -936,14 +935,33 @@ class _HomeScreenState extends State<HomeScreen> {
         ? _activeCuisineIds.single
         : (_cuisineId == 'all' ? null : _cuisineId);
 
-    await Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => RestaurantDetailsScreen(
-          restaurant: restaurant,
-          distanceKm: _distanceFromSearchCenter(restaurant),
-          preferredCuisineId: preferredCuisineId,
-          maxBudget: _optionAmount(_budgetOption)?.toDouble(),
-          halalPreferred: _strictHalal,
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: false,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.35),
+      builder: (sheetContext) => FractionallySizedBox(
+        heightFactor: 0.92,
+        alignment: Alignment.bottomCenter,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(
+            top: Radius.circular(36),
+          ),
+          child: MediaQuery.removePadding(
+            context: sheetContext,
+            removeTop: true,
+            child: SafeArea(
+              top: false,
+              child: RestaurantDetailsScreen(
+                restaurant: restaurant,
+                distanceKm: _distanceFromSearchCenter(restaurant),
+                preferredCuisineId: preferredCuisineId,
+                maxBudget: _optionAmount(_budgetOption)?.toDouble(),
+                halalPreferred: _strictHalal,
+              ),
+            ),
+          ),
         ),
       ),
     );

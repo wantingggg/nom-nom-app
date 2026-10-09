@@ -58,6 +58,18 @@ interface GooglePlace {
     name?: string;
     authorAttributions?: Array<{displayName?: string; uri?: string}>;
   }>;
+  reviews?: Array<{
+    name?: string;
+    relativePublishTimeDescription?: string;
+    text?: {text?: string};
+    rating?: number;
+    authorAttribution?: {
+      displayName?: string;
+      uri?: string;
+      photoUri?: string;
+    };
+    googleMapsUri?: string;
+  }>;
   primaryType?: string;
   types?: string[];
   nationalPhoneNumber?: string;
@@ -530,6 +542,7 @@ export const restaurantDetails = onCall(
           "googleMapsUri",
           "currentOpeningHours",
           "regularOpeningHours",
+          "reviews",
         ].join(","),
       },
     });
@@ -567,7 +580,7 @@ export const restaurantDetails = onCall(
       openNow: place.currentOpeningHours?.openNow ?? null,
       weekdayDescriptions:
         place.regularOpeningHours?.weekdayDescriptions ?? [],
-      photos: (place.photos ?? []).slice(0, 3).flatMap((photo) => {
+      photos: (place.photos ?? []).flatMap((photo) => {
         if (!photo.name) return [];
         const attribution = photo.authorAttributions?.[0];
         return [{
@@ -576,6 +589,16 @@ export const restaurantDetails = onCall(
           attributionUri: attribution?.uri ?? null,
         }];
       }),
+      reviews: (place.reviews ?? []).map((review) => ({
+        id: review.name ?? "",
+        authorName: review.authorAttribution?.displayName ?? "Google user",
+        authorUri: review.authorAttribution?.uri ?? null,
+        authorPhotoUri: review.authorAttribution?.photoUri ?? null,
+        rating: review.rating ?? null,
+        relativeTime: review.relativePublishTimeDescription ?? "",
+        text: review.text?.text ?? "",
+        googleMapsUri: review.googleMapsUri ?? null,
+      })),
     };
   },
 );

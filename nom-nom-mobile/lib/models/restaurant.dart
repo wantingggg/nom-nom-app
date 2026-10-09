@@ -72,6 +72,7 @@ class RestaurantDetails {
   const RestaurantDetails({
     required this.restaurant,
     required this.photos,
+    required this.reviews,
     required this.weekdayDescriptions,
     this.phoneNumber,
     this.websiteUri,
@@ -81,6 +82,7 @@ class RestaurantDetails {
 
   final Restaurant restaurant;
   final List<RestaurantPhotoReference> photos;
+  final List<RestaurantReview> reviews;
   final List<String> weekdayDescriptions;
   final String? phoneNumber;
   final String? websiteUri;
@@ -89,6 +91,7 @@ class RestaurantDetails {
 
   factory RestaurantDetails.fromMap(Map<String, dynamic> map) {
     final rawPhotos = map['photos'];
+    final rawReviews = map['reviews'];
     return RestaurantDetails(
       restaurant: Restaurant.fromMap(map),
       photos: rawPhotos is List
@@ -102,6 +105,16 @@ class RestaurantDetails {
                 .where((photo) => photo.name.isNotEmpty)
                 .toList(growable: false)
           : const [],
+      reviews: rawReviews is List
+          ? rawReviews
+                .whereType<Map>()
+                .map(
+                  (review) => RestaurantReview.fromMap(
+                    Map<String, dynamic>.from(review),
+                  ),
+                )
+                .toList(growable: false)
+          : const [],
       weekdayDescriptions:
           (map['weekdayDescriptions'] as List?)?.whereType<String>().toList(
             growable: false,
@@ -111,6 +124,41 @@ class RestaurantDetails {
       websiteUri: map['websiteUri'] as String?,
       googleMapsUri: map['googleMapsUri'] as String?,
       openNow: map['openNow'] as bool?,
+    );
+  }
+}
+
+class RestaurantReview {
+  const RestaurantReview({
+    required this.id,
+    required this.authorName,
+    required this.relativeTime,
+    required this.text,
+    this.rating,
+    this.authorUri,
+    this.authorPhotoUri,
+    this.googleMapsUri,
+  });
+
+  final String id;
+  final String authorName;
+  final String relativeTime;
+  final String text;
+  final double? rating;
+  final String? authorUri;
+  final String? authorPhotoUri;
+  final String? googleMapsUri;
+
+  factory RestaurantReview.fromMap(Map<String, dynamic> map) {
+    return RestaurantReview(
+      id: map['id'] as String? ?? '',
+      authorName: map['authorName'] as String? ?? 'Google user',
+      relativeTime: map['relativeTime'] as String? ?? '',
+      text: map['text'] as String? ?? '',
+      rating: (map['rating'] as num?)?.toDouble(),
+      authorUri: map['authorUri'] as String?,
+      authorPhotoUri: map['authorPhotoUri'] as String?,
+      googleMapsUri: map['googleMapsUri'] as String?,
     );
   }
 }

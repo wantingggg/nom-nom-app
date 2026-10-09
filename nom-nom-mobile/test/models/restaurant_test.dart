@@ -65,6 +65,16 @@ void main() {
           'attributionUri': 'https://example.com/photo-credit',
         },
       ],
+      'reviews': [
+        {
+          'id': 'places/place-3/reviews/review-1',
+          'authorName': 'Aisha',
+          'relativeTime': '2 weeks ago',
+          'text': 'Fresh sushi and friendly service.',
+          'rating': 5,
+          'googleMapsUri': 'https://maps.google.com/review/1',
+        },
+      ],
     });
 
     expect(details.restaurant.name, 'Sakura Dining');
@@ -72,6 +82,8 @@ void main() {
     expect(details.openNow, isTrue);
     expect(details.weekdayDescriptions, hasLength(1));
     expect(details.photos.single.attributionName, 'Sakura Dining');
+    expect(details.reviews.single.authorName, 'Aisha');
+    expect(details.reviews.single.rating, 5);
     expect(
       details.photos.single.attributionUri,
       'https://example.com/photo-credit',

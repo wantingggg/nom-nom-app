@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/restaurant_service.dart';
@@ -94,6 +93,11 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
                       isGoogleListedHalal: isGoogleListedHalal,
                     ),
                     const SizedBox(height: 18),
+                    _ReviewsPanel(
+                      restaurant: restaurant,
+                      reviews: details?.reviews ?? const [],
+                    ),
+                    const SizedBox(height: 18),
                     _ContactPanel(
                       restaurant: restaurant,
                       details: details,
@@ -155,14 +159,8 @@ class _RestaurantHero extends StatefulWidget {
 
 class _RestaurantHeroState extends State<_RestaurantHero> {
   final RestaurantService _restaurantService = RestaurantService();
-  late List<Future<String?>> _photoUrls;
+  final Map<int, Future<String?>> _photoUrls = {};
   int _page = 0;
-
-  @override
-  void initState() {
-    super.initState();
-    _photoUrls = _loadPhotoUrls();
-  }
 
   @override
   void didUpdateWidget(covariant _RestaurantHero oldWidget) {
@@ -171,14 +169,30 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
     final newNames = widget.photos.map((photo) => photo.name).join('|');
     if (oldNames != newNames) {
       _page = 0;
-      _photoUrls = _loadPhotoUrls();
+      _photoUrls.clear();
     }
   }
 
-  List<Future<String?>> _loadPhotoUrls() {
-    return widget.photos
-        .map((photo) => _restaurantService.getPhotoUrl(photo.name))
-        .toList(growable: false);
+  Future<String?> _photoUrlAt(int index) {
+    return _photoUrls.putIfAbsent(
+      index,
+      () => _restaurantService.getPhotoUrl(widget.photos[index].name),
+    );
+  }
+
+  void _openGallery() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => _RestaurantPhotoGallery(
+          restaurantName: widget.restaurant.name,
+          photos: widget.photos,
+          initialIndex: _page,
+          fallbackEmoji: RestaurantCuisineClassifier.classify(
+            widget.restaurant,
+          ).emoji,
+        ),
+      ),
+    );
   }
 
   @override
@@ -187,39 +201,49 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
     final cuisine = RestaurantCuisineClassifier.classify(widget.restaurant);
 
     return SizedBox(
-      height: 360 + topPadding,
+      height: 268 + topPadding,
       child: Stack(
-        fit: StackFit.expand,
         children: [
-          if (_photoUrls.isEmpty)
-            _PhotoFallback(emoji: cuisine.emoji)
-          else
-            PageView.builder(
-              itemCount: _photoUrls.length,
-              onPageChanged: (value) => setState(() => _page = value),
-              itemBuilder: (context, index) => FutureBuilder<String?>(
-                future: _photoUrls[index],
-                builder: (context, snapshot) {
-                  final url = snapshot.data;
-                  if (url == null || url.isEmpty) {
-                    return _PhotoFallback(
-                      emoji: cuisine.emoji,
-                      isLoading:
-                          snapshot.connectionState != ConnectionState.done,
-                    );
-                  }
-                  return Image.network(
-                    url,
-                    fit: BoxFit.cover,
-                    errorBuilder: (_, _, _) =>
-                        _PhotoFallback(emoji: cuisine.emoji),
-                  );
-                },
-              ),
-            ),
           Positioned(
-            top: topPadding + 16,
+            top: topPadding + 12,
             left: 16,
+            right: 16,
+            bottom: 0,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(28),
+              child: widget.photos.isEmpty
+                  ? _PhotoFallback(emoji: cuisine.emoji)
+                  : PageView.builder(
+                      itemCount: widget.photos.length,
+                      onPageChanged: (value) => setState(() => _page = value),
+                      itemBuilder: (context, index) => FutureBuilder<String?>(
+                        future: _photoUrlAt(index),
+                        builder: (context, snapshot) {
+                          final url = snapshot.data;
+                          if (url == null || url.isEmpty) {
+                            return _PhotoFallback(
+                              emoji: cuisine.emoji,
+                              isLoading:
+                                  snapshot.connectionState !=
+                                  ConnectionState.done,
+                            );
+                          }
+                          return Image.network(
+                            url,
+                            width: double.infinity,
+                            height: 256,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                _PhotoFallback(emoji: cuisine.emoji),
+                          );
+                        },
+                      ),
+                    ),
+            ),
+          ),
+          Positioned(
+            top: topPadding + 28,
+            left: 32,
             child: _HeroButton(
               icon: Icons.close_rounded,
               tooltip: 'Close restaurant details',
@@ -227,8 +251,8 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
             ),
           ),
           Positioned(
-            top: topPadding + 16,
-            right: 16,
+            top: topPadding + 28,
+            right: 32,
             child: _HeroButton(
               icon: widget.isFavourite
                   ? Icons.favorite_rounded
@@ -242,13 +266,13 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
               onTap: widget.onFavourite,
             ),
           ),
-          if (_photoUrls.length > 1)
+          if (widget.photos.length > 1)
             Positioned(
-              left: 18,
-              bottom: 28,
+              left: 34,
+              bottom: 16,
               child: Row(
                 children: List.generate(
-                  _photoUrls.length,
+                  widget.photos.length,
                   (index) => AnimatedContainer(
                     duration: const Duration(milliseconds: 180),
                     width: index == _page ? 22 : 7,
@@ -267,22 +291,127 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
                 ),
               ),
             ),
-          if (widget.photos.elementAtOrNull(_page)?.attributionName
-              case final attribution?)
+          if (widget.photos.length > 1)
             Positioned(
-              right: 12,
-              bottom: 10,
-              child: Text(
-                'Photo by $attribution',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 9,
-                  fontWeight: FontWeight.w600,
-                  shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
+              right: 32,
+              bottom: 16,
+              child: Semantics(
+                button: true,
+                label: 'View all restaurant photos',
+                child: GestureDetector(
+                  onTap: _openGallery,
+                  behavior: HitTestBehavior.opaque,
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                    child: Text(
+                      'View all',
+                      style: TextStyle(
+                        fontFamily: AppTheme.bodyFont,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                        shadows: [Shadow(color: Colors.black87, blurRadius: 4)],
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),
         ],
+      ),
+    );
+  }
+}
+
+class _RestaurantPhotoGallery extends StatefulWidget {
+  const _RestaurantPhotoGallery({
+    required this.restaurantName,
+    required this.photos,
+    required this.initialIndex,
+    required this.fallbackEmoji,
+  });
+
+  final String restaurantName;
+  final List<RestaurantPhotoReference> photos;
+  final int initialIndex;
+  final String fallbackEmoji;
+
+  @override
+  State<_RestaurantPhotoGallery> createState() =>
+      _RestaurantPhotoGalleryState();
+}
+
+class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
+  final RestaurantService _restaurantService = RestaurantService();
+  final Map<int, Future<String?>> _photoUrls = {};
+  late final PageController _controller;
+  late int _page;
+
+  @override
+  void initState() {
+    super.initState();
+    _page = widget.initialIndex;
+    _controller = PageController(initialPage: widget.initialIndex);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<String?> _photoUrlAt(int index) {
+    return _photoUrls.putIfAbsent(
+      index,
+      () => _restaurantService.getPhotoUrl(widget.photos[index].name),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text(widget.restaurantName),
+        actions: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(right: 18),
+              child: Text('${_page + 1}/${widget.photos.length}'),
+            ),
+          ),
+        ],
+      ),
+      body: PageView.builder(
+        controller: _controller,
+        itemCount: widget.photos.length,
+        onPageChanged: (value) => setState(() => _page = value),
+        itemBuilder: (context, index) => FutureBuilder<String?>(
+          future: _photoUrlAt(index),
+          builder: (context, snapshot) {
+            final url = snapshot.data;
+            if (url == null || url.isEmpty) {
+              return _PhotoFallback(
+                emoji: widget.fallbackEmoji,
+                isLoading: snapshot.connectionState != ConnectionState.done,
+              );
+            }
+            return InteractiveViewer(
+              minScale: 1,
+              maxScale: 4,
+              child: Center(
+                child: Image.network(
+                  url,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, _, _) =>
+                      _PhotoFallback(emoji: widget.fallbackEmoji),
+                ),
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -318,11 +447,11 @@ class _RestaurantHeading extends StatelessWidget {
               border: Color(0xFFF4D998),
             ),
             const Spacer(),
-            Flexible(
+            Expanded(
               child: Text(
                 '${restaurant.priceLabel} · $cuisineLabel',
                 textAlign: TextAlign.right,
-                overflow: TextOverflow.ellipsis,
+                softWrap: true,
                 style: const TextStyle(
                   fontFamily: AppTheme.bodyFont,
                   fontSize: 12,
@@ -343,7 +472,7 @@ class _RestaurantHeading extends StatelessWidget {
               restaurant.name,
               style: const TextStyle(
                 fontFamily: AppTheme.displayFont,
-                fontSize: 30,
+                fontSize: 24,
                 height: 1.05,
                 fontWeight: FontWeight.w700,
                 color: AppTheme.darkText,
@@ -369,16 +498,16 @@ class _RestaurantHeading extends StatelessWidget {
               '(${restaurant.userRatingCount} reviews)',
               style: const TextStyle(
                 fontFamily: AppTheme.bodyFont,
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFFD97706),
               ),
             ),
             Text(
-              '⌖ ${distanceKm.toStringAsFixed(1)} km away',
+              '📍 ${distanceKm.toStringAsFixed(1)} km away',
               style: const TextStyle(
                 fontFamily: AppTheme.bodyFont,
-                fontSize: 13,
+                fontSize: 12,
                 color: AppTheme.mutedText,
               ),
             ),
@@ -387,7 +516,7 @@ class _RestaurantHeading extends StatelessWidget {
                 openNow! ? 'Open Now' : 'Closed Now',
                 style: TextStyle(
                   fontFamily: AppTheme.bodyFont,
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: FontWeight.w700,
                   color: openNow!
                       ? const Color(0xFF047857)
@@ -450,7 +579,7 @@ class _RecommendationPanel extends StatelessWidget {
                   'Nom Nom Recommendation Reason',
                   style: TextStyle(
                     fontFamily: AppTheme.bodyFont,
-                    fontSize: 14,
+                    fontSize: 12,
                     fontWeight: FontWeight.w700,
                     color: Color(0xFF54200A),
                   ),
@@ -461,7 +590,7 @@ class _RecommendationPanel extends StatelessWidget {
                   'Nom Nom uses available Google restaurant details to explain the match.',
                   style: const TextStyle(
                     fontFamily: AppTheme.bodyFont,
-                    fontSize: 13,
+                    fontSize: 12,
                     height: 1.55,
                     color: AppTheme.brown,
                   ),
@@ -504,7 +633,7 @@ class _SummaryPanel extends StatelessWidget {
             '${restaurant.rating == null ? 'Google Places information' : 'a ${restaurant.rating!.toStringAsFixed(1)} Google rating'}.',
             style: const TextStyle(
               fontFamily: AppTheme.bodyFont,
-              fontSize: 13,
+              fontSize: 12,
               height: 1.6,
               fontStyle: FontStyle.italic,
               color: AppTheme.mutedText,
@@ -533,6 +662,272 @@ class _SummaryPanel extends StatelessWidget {
       ),
     );
   }
+}
+
+class _ReviewsPanel extends StatelessWidget {
+  const _ReviewsPanel({required this.restaurant, required this.reviews});
+
+  final Restaurant restaurant;
+  final List<RestaurantReview> reviews;
+
+  void _seeAll(BuildContext context) {
+    _showReviewsSheet(context, restaurant: restaurant, reviews: reviews);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canSeeAll = reviews.length > 1;
+
+    return _OutlinedPanel(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Ratings & Reviews',
+                  style: TextStyle(
+                    fontFamily: AppTheme.bodyFont,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.darkText,
+                  ),
+                ),
+              ),
+              if (canSeeAll)
+                TextButton(
+                  onPressed: () => _seeAll(context),
+                  child: const Text(
+                    'See all ›',
+                    style: TextStyle(
+                      fontFamily: AppTheme.bodyFont,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFC2410C),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              const Icon(
+                Icons.star_rounded,
+                size: 26,
+                color: Color(0xFFF59E0B),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${restaurant.rating?.toStringAsFixed(1) ?? 'N/A'} / 5',
+                style: const TextStyle(
+                  fontFamily: AppTheme.bodyFont,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.darkText,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '${restaurant.userRatingCount} reviews',
+                style: const TextStyle(
+                  fontFamily: AppTheme.bodyFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ],
+          ),
+          if (reviews.isNotEmpty) ...[
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 16),
+              child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+            ),
+            _ReviewTile(review: reviews.first),
+          ] else ...[
+            const SizedBox(height: 14),
+            const Text(
+              'No written review sample is available from Google Places.',
+              style: TextStyle(
+                fontFamily: AppTheme.bodyFont,
+                fontSize: 12,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ReviewTile extends StatelessWidget {
+  const _ReviewTile({required this.review});
+
+  final RestaurantReview review;
+
+  @override
+  Widget build(BuildContext context) {
+    final initial = review.authorName.trim().isEmpty
+        ? 'G'
+        : review.authorName.trim()[0].toUpperCase();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            CircleAvatar(
+              radius: 22,
+              backgroundColor: const Color(0xFFFFF7ED),
+              child: Text(
+                initial,
+                style: const TextStyle(
+                  fontFamily: AppTheme.bodyFont,
+                  fontSize: 15,
+                  color: Color(0xFFC2410C),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    review.authorName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AppTheme.bodyFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppTheme.darkText,
+                    ),
+                  ),
+                  if (review.relativeTime.isNotEmpty)
+                    Text(
+                      review.relativeTime,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.bodyFont,
+                        fontSize: 11,
+                        color: AppTheme.mutedText,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            _ReviewStars(rating: review.rating),
+          ],
+        ),
+        if (review.text.isNotEmpty) ...[
+          const SizedBox(height: 13),
+          Text(
+            review.text,
+            maxLines: 4,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontFamily: AppTheme.bodyFont,
+              fontSize: 12,
+              height: 1.5,
+              color: AppTheme.darkText,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ReviewStars extends StatelessWidget {
+  const _ReviewStars({required this.rating});
+
+  final double? rating;
+
+  @override
+  Widget build(BuildContext context) {
+    final roundedRating = (rating ?? 0).round();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(
+        5,
+        (index) => Icon(
+          index < roundedRating
+              ? Icons.star_rounded
+              : Icons.star_border_rounded,
+          size: 16,
+          color: const Color(0xFFF59E0B),
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _showReviewsSheet(
+  BuildContext context, {
+  required Restaurant restaurant,
+  required List<RestaurantReview> reviews,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (context) => FractionallySizedBox(
+      heightFactor: 0.85,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: Material(
+          color: AppTheme.background,
+          child: SafeArea(
+            top: false,
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 18, 12, 12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '${restaurant.name} reviews',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: AppTheme.bodyFont,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.darkText,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Close reviews',
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0xFFE2E8F0)),
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(20),
+                    itemCount: reviews.length,
+                    separatorBuilder: (_, _) => const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 18),
+                      child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+                    ),
+                    itemBuilder: (_, index) =>
+                        _ReviewTile(review: reviews[index]),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _ContactPanel extends StatelessWidget {
@@ -628,8 +1023,8 @@ class _DetailRow extends StatelessWidget {
                 text,
                 style: TextStyle(
                   fontFamily: AppTheme.bodyFont,
-                  fontSize: 13,
-                  height: 1.45,
+                  fontSize: 12,
+                  height: 1.5,
                   color: isLink ? const Color(0xFFB94700) : AppTheme.mutedText,
                   decoration: isLink ? TextDecoration.underline : null,
                   decorationColor: const Color(0xFFB94700),
