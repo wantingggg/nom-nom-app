@@ -16,6 +16,7 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import 'restaurant_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -26,6 +27,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   String _selectedFilter = 'All Bites';
+  final TextEditingController _searchController = TextEditingController();
   GoogleMapController? _mapController;
   LatLng _cameraTarget = _sunway;
   final RestaurantService _restaurantService = RestaurantService();
@@ -47,6 +49,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _isLoadingRefinePreferences = false;
   bool _hasLoadedRefinePreferences = false;
   String _cuisineId = 'all';
+  List<String> _activeCuisineIds = const [];
+  String _searchQuery = '';
   String _budgetOption = 'any';
   String _ratingOption = 'any';
   String _distanceOption = 'any';
@@ -56,7 +60,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static const _filters = [
     _HomeFilter('All Bites', '✨'),
-    _HomeFilter('Halal Certified', '🛡️'),
+    _HomeFilter('Halal Restaurants', '🛡️'),
     _HomeFilter('Local Food', '🇲🇾'),
     _HomeFilter('Japanese', '🍣'),
     _HomeFilter('Cafe & Dessert', '🍰'),
@@ -85,9 +89,16 @@ class _HomeScreenState extends State<HomeScreen> {
     _initializeMapLocation();
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   Future<void> _initializeMapLocation() async {
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
+      _applyProfilePreferences(profile);
       final useCurrentLocation = profile['useCurrentLocation'] == true;
 
       if (useCurrentLocation) {
@@ -125,6 +136,34 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {
       await _moveToCurrentLocation(force: true);
     }
+  }
+
+  void _applyProfilePreferences(Map<String, dynamic> profile) {
+    final savedCuisines = profile['cuisinePreferences'];
+    final savedBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
+    final savedDistance = (profile['preferredDistanceKm'] as num?)?.toDouble();
+    final savedCuisineIds = savedCuisines is List
+        ? List<String>.from(savedCuisines)
+              .where(
+                (id) => _cuisineOptions.any((option) => option.value == id),
+              )
+              .toList(growable: false)
+        : const <String>[];
+
+    if (!mounted) return;
+    setState(() {
+      _activeCuisineIds = savedCuisineIds;
+      _cuisineId = savedCuisineIds.isEmpty ? 'all' : savedCuisineIds.first;
+      _budgetOption = savedBudget == null
+          ? 'any'
+          : 'budget:${savedBudget.round()}';
+      _distanceOption = savedDistance == null
+          ? 'any'
+          : 'distance:${savedDistance.round()}';
+      _strictHalal = profile['halalRequired'] as bool? ?? false;
+      _selectedFilter = 'All Bites';
+      _hasLoadedRefinePreferences = true;
+    });
   }
 
   Future<void> _loadCurrentLocationMarkerIfAuthorized() async {
@@ -256,32 +295,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
-      final savedCuisines = profile['cuisinePreferences'];
-      final savedBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
-      final savedDistance = (profile['preferredDistanceKm'] as num?)
-          ?.toDouble();
-      final savedHalal = profile['halalRequired'] as bool? ?? false;
-      final savedCuisineIds = savedCuisines is List
-          ? List<String>.from(savedCuisines)
-          : const <String>[];
-      final firstKnownCuisine = savedCuisineIds.firstWhere(
-        (id) => _cuisineOptions.any((option) => option.value == id),
-        orElse: () => 'all',
-      );
-
-      if (!mounted) return;
-
-      setState(() {
-        _cuisineId = firstKnownCuisine;
-        _budgetOption = savedBudget == null
-            ? 'any'
-            : 'budget:${savedBudget.round()}';
-        _distanceOption = savedDistance == null
-            ? 'any'
-            : 'distance:${savedDistance.round()}';
-        _strictHalal = savedHalal;
-        _hasLoadedRefinePreferences = true;
-      });
+      _applyProfilePreferences(profile);
     } catch (_) {
       // Filters remain usable with their neutral defaults offline.
     } finally {
@@ -294,6 +308,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void _resetRefineFilters() {
     setState(() {
       _cuisineId = 'all';
+      _activeCuisineIds = const [];
       _budgetOption = 'any';
       _ratingOption = 'any';
       _distanceOption = 'any';
@@ -310,6 +325,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     setState(() {
+      _activeCuisineIds = _cuisineId == 'all' ? const [] : [_cuisineId];
       _selectedFilter = matchingHomeFilter.isEmpty
           ? 'All Bites'
           : matchingHomeFilter.first.label;
@@ -319,6 +335,50 @@ class _HomeScreenState extends State<HomeScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(const SnackBar(content: Text('Bite filters applied.')));
+    _loadNearbyRestaurants();
+  }
+
+  Future<void> _submitSearch(String value) async {
+    final query = value.trim();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _searchQuery = query);
+    await _loadNearbyRestaurants();
+  }
+
+  Future<void> _clearSearch() async {
+    _searchController.clear();
+    if (_searchQuery.isEmpty) return;
+    setState(() => _searchQuery = '');
+    await _loadNearbyRestaurants();
+  }
+
+  void _selectQuickFilter(_HomeFilter filter) {
+    const cuisineByLabel = {
+      'Local Food': 'local_food',
+      'Japanese': 'japanese',
+      'Cafe & Dessert': 'cafe_dessert',
+    };
+    final cuisineId = cuisineByLabel[filter.label];
+
+    setState(() {
+      _selectedFilter = filter.label;
+      if (filter.label == 'All Bites') {
+        _cuisineId = 'all';
+        _activeCuisineIds = const [];
+        _budgetOption = 'any';
+        _ratingOption = 'any';
+        _distanceOption = 'any';
+        _strictHalal = false;
+      } else {
+        _strictHalal = filter.label == 'Halal Restaurants';
+        _activeCuisineIds = cuisineId == null ? const [] : [cuisineId];
+        _cuisineId = cuisineId ?? 'all';
+        if (_strictHalal) {
+          _budgetOption = 'any';
+          _ratingOption = 'any';
+        }
+      }
+    });
     _loadNearbyRestaurants();
   }
 
@@ -340,6 +400,11 @@ class _HomeScreenState extends State<HomeScreen> {
         latitude: searchCenter.latitude,
         longitude: searchCenter.longitude,
         radiusMeters: distanceKm * 1000,
+        query: _searchQuery,
+        cuisineIds: _activeCuisineIds,
+        minimumRating: double.tryParse(_ratingOption),
+        maxBudget: _optionAmount(_budgetOption)?.toDouble(),
+        strictHalal: _strictHalal,
       );
       final markerIcons = await _createMarkerIcons(restaurants);
 
@@ -592,6 +657,10 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: SizedBox(
                     height: 44,
                     child: TextField(
+                      controller: _searchController,
+                      textInputAction: TextInputAction.search,
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: _submitSearch,
                       textAlignVertical: TextAlignVertical.center,
                       style: const TextStyle(
                         fontFamily: AppTheme.poppinsFont,
@@ -621,6 +690,17 @@ class _HomeScreenState extends State<HomeScreen> {
                           minWidth: 38,
                           minHeight: 44,
                         ),
+                        suffixIcon: _searchController.text.isEmpty
+                            ? null
+                            : IconButton(
+                                tooltip: 'Clear search',
+                                onPressed: _clearSearch,
+                                icon: const Icon(
+                                  Icons.close_rounded,
+                                  size: 18,
+                                  color: AppTheme.mutedText,
+                                ),
+                              ),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(16),
                           borderSide: const BorderSide(
@@ -685,7 +765,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       selected: isSelected,
                       showCheckmark: false,
                       onSelected: (_) {
-                        setState(() => _selectedFilter = filter.label);
+                        _selectQuickFilter(filter);
                       },
                       label: Text('${filter.emoji} ${filter.label}'),
                       labelStyle: TextStyle(
@@ -829,6 +909,8 @@ class _HomeScreenState extends State<HomeScreen> {
               child: _RestaurantPreviewCard(
                 restaurant: _selectedRestaurant!,
                 distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
+                onViewDetails: () =>
+                    _openRestaurantDetails(_selectedRestaurant!),
               ),
             ),
         ],
@@ -845,6 +927,24 @@ class _HomeScreenState extends State<HomeScreen> {
             if (mounted) await _initializeMapLocation();
           }
         },
+      ),
+    );
+  }
+
+  Future<void> _openRestaurantDetails(Restaurant restaurant) async {
+    final preferredCuisineId = _activeCuisineIds.length == 1
+        ? _activeCuisineIds.single
+        : (_cuisineId == 'all' ? null : _cuisineId);
+
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RestaurantDetailsScreen(
+          restaurant: restaurant,
+          distanceKm: _distanceFromSearchCenter(restaurant),
+          preferredCuisineId: preferredCuisineId,
+          maxBudget: _optionAmount(_budgetOption)?.toDouble(),
+          halalPreferred: _strictHalal,
+        ),
       ),
     );
   }
@@ -1249,7 +1349,7 @@ class _StrictHalalField extends StatelessWidget {
             const SizedBox(width: 8),
             const Expanded(
               child: Text(
-                'Require Strict Halal Certification',
+                'Show Halal Restaurants',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1330,10 +1430,12 @@ class _RestaurantPreviewCard extends StatelessWidget {
   const _RestaurantPreviewCard({
     required this.restaurant,
     required this.distanceKm,
+    required this.onViewDetails,
   });
 
   final Restaurant restaurant;
   final double distanceKm;
+  final VoidCallback onViewDetails;
 
   String get _typeLabel {
     final value = restaurant.primaryType;
@@ -1529,7 +1631,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
             width: double.infinity,
             height: 44,
             child: FilledButton(
-              onPressed: () {},
+              onPressed: onViewDetails,
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,
                 foregroundColor: Colors.white,
@@ -1613,45 +1715,17 @@ class _RestaurantPhotoState extends State<_RestaurantPhoto> {
               return _RestaurantPhotoFallback(emoji: widget.fallbackEmoji);
             }
 
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                Image.network(
-                  photoUrl,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) =>
-                      _RestaurantPhotoFallback(emoji: widget.fallbackEmoji),
-                  loadingBuilder: (context, child, progress) => progress == null
-                      ? child
-                      : _RestaurantPhotoFallback(
-                          emoji: widget.fallbackEmoji,
-                          isLoading: true,
-                        ),
-                ),
-                if (widget.restaurant.photoAttribution case final name?)
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 2,
-                      ),
-                      color: Colors.black54,
-                      child: Text(
-                        'Photo: $name',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 7,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
+            return Image.network(
+              photoUrl,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) =>
+                  _RestaurantPhotoFallback(emoji: widget.fallbackEmoji),
+              loadingBuilder: (context, child, progress) => progress == null
+                  ? child
+                  : _RestaurantPhotoFallback(
+                      emoji: widget.fallbackEmoji,
+                      isLoading: true,
                     ),
-                  ),
-              ],
             );
           },
         ),

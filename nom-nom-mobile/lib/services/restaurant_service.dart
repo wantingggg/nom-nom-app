@@ -22,6 +22,11 @@ class RestaurantService {
     required double longitude,
     required double radiusMeters,
     int maxResults = 20,
+    String query = '',
+    List<String> cuisineIds = const [],
+    double? minimumRating,
+    double? maxBudget,
+    bool strictHalal = false,
   }) async {
     try {
       final callable = _functions.httpsCallable('nearbyRestaurants');
@@ -30,6 +35,11 @@ class RestaurantService {
         'longitude': longitude,
         'radiusMeters': radiusMeters,
         'maxResults': maxResults,
+        'query': query,
+        'cuisineIds': cuisineIds,
+        'minimumRating': minimumRating,
+        'maxBudget': maxBudget,
+        'strictHalal': strictHalal,
       });
       final rawRestaurants = result.data['restaurants'];
 
@@ -65,6 +75,24 @@ class RestaurantService {
     } catch (_) {
       throw const RestaurantServiceException(
         'Unable to load the restaurant photo. Check your connection.',
+      );
+    }
+  }
+
+  Future<RestaurantDetails> getDetails(String placeId) async {
+    try {
+      final callable = _functions.httpsCallable('restaurantDetails');
+      final result = await callable.call<Map<String, dynamic>>({
+        'placeId': placeId,
+      });
+      return RestaurantDetails.fromMap(result.data);
+    } on FirebaseFunctionsException catch (error) {
+      throw RestaurantServiceException(
+        error.message ?? 'Unable to load restaurant details.',
+      );
+    } catch (_) {
+      throw const RestaurantServiceException(
+        'Unable to load restaurant details. Check your connection.',
       );
     }
   }

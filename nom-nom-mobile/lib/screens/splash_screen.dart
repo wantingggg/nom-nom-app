@@ -14,7 +14,7 @@ class SplashScreen extends StatefulWidget {
 
 class _SplashScreenState extends State<SplashScreen> {
   static const _moods = [
-    _Mood(id: 'halal', label: 'Halal Certified', emoji: '🛡️'),
+    _Mood(id: 'halal', label: 'Halal Restaurants', emoji: '🛡️'),
     _Mood(id: 'local_food', label: 'Local Food', emoji: '🇲🇾'),
     _Mood(id: 'chinese', label: 'Chinese', emoji: '🥡'),
     _Mood(id: 'indian', label: 'Indian', emoji: '🍛'),

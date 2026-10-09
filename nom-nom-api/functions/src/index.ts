@@ -5,6 +5,8 @@ import * as logger from "firebase-functions/logger";
 const placesApiKey = defineSecret("PLACES_API_KEY");
 const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
+const textSearchUrl =
+  "https://places.googleapis.com/v1/places:searchText";
 
 const nearbyFieldMask = [
   "places.id",
@@ -25,10 +27,19 @@ interface NearbySearchInput {
   longitude?: unknown;
   radiusMeters?: unknown;
   maxResults?: unknown;
+  query?: unknown;
+  cuisineIds?: unknown;
+  minimumRating?: unknown;
+  maxBudget?: unknown;
+  strictHalal?: unknown;
 }
 
 interface PhotoUrlInput {
   photoName?: unknown;
+}
+
+interface RestaurantDetailsInput {
+  placeId?: unknown;
 }
 
 interface GooglePlace {
@@ -45,10 +56,20 @@ interface GooglePlace {
   };
   photos?: Array<{
     name?: string;
-    authorAttributions?: Array<{displayName?: string}>;
+    authorAttributions?: Array<{displayName?: string; uri?: string}>;
   }>;
   primaryType?: string;
   types?: string[];
+  nationalPhoneNumber?: string;
+  websiteUri?: string;
+  googleMapsUri?: string;
+  currentOpeningHours?: GoogleOpeningHours;
+  regularOpeningHours?: GoogleOpeningHours;
+}
+
+interface GoogleOpeningHours {
+  openNow?: boolean;
+  weekdayDescriptions?: string[];
 }
 
 interface GoogleMoney {
@@ -61,6 +82,40 @@ interface NearbySearchResponse {
   places?: GooglePlace[];
   error?: {message?: string; status?: string};
 }
+
+const cuisinePlaceTypes: Record<string, string[]> = {
+  local_food: ["malaysian_restaurant"],
+  chinese: ["chinese_restaurant"],
+  indian: ["indian_restaurant"],
+  japanese: ["japanese_restaurant", "sushi_restaurant"],
+  korean: ["korean_restaurant"],
+  thai: ["thai_restaurant"],
+  western: [
+    "american_restaurant",
+    "hamburger_restaurant",
+    "steak_house",
+  ],
+  indonesian: ["indonesian_restaurant"],
+  vietnamese: ["vietnamese_restaurant"],
+  italian: ["italian_restaurant"],
+  mexican: ["mexican_restaurant"],
+  middle_eastern: ["middle_eastern_restaurant"],
+  cafe_dessert: [
+    "cafe",
+    "coffee_shop",
+    "bakery",
+    "dessert_shop",
+    "ice_cream_shop",
+  ],
+};
+
+const generalFoodTypes = [
+  "restaurant",
+  "cafe",
+  "coffee_shop",
+  "bakery",
+  "dessert_shop",
+];
 
 /**
  * Validates a numeric callable parameter.
@@ -88,6 +143,130 @@ function requireNumber(
   }
 
   return value;
+}
+
+/**
+ * Returns a trimmed optional string supplied by the client.
+ * @param {unknown} value Value supplied by the client.
+ * @param {number} maximumLength Longest accepted string.
+ * @return {string} Sanitized string or an empty string.
+ */
+function optionalString(value: unknown, maximumLength: number): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, maximumLength);
+}
+
+/**
+ * Returns supported cuisine ids without trusting arbitrary client values.
+ * @param {unknown} value Cuisine ids supplied by the client.
+ * @return {string[]} Known cuisine ids.
+ */
+function supportedCuisineIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+
+  return [...new Set(value)]
+    .filter((item): item is string =>
+      typeof item === "string" && item in cuisinePlaceTypes,
+    )
+    .slice(0, 13);
+}
+
+/**
+ * Converts Google's price level into a conservative MYR ceiling.
+ * @param {string | undefined} priceLevel Google Places price level.
+ * @return {number | null} Approximate maximum spend or null if unavailable.
+ */
+function estimatedPriceCeiling(priceLevel?: string): number | null {
+  switch (priceLevel) {
+  case "PRICE_LEVEL_FREE":
+    return 0;
+  case "PRICE_LEVEL_INEXPENSIVE":
+    return 25;
+  case "PRICE_LEVEL_MODERATE":
+    return 60;
+  case "PRICE_LEVEL_EXPENSIVE":
+    return 120;
+  case "PRICE_LEVEL_VERY_EXPENSIVE":
+    return 250;
+  default:
+    return null;
+  }
+}
+
+/**
+ * Extracts a numeric amount from a Google Money object.
+ * @param {GoogleMoney | undefined} money Google Money value.
+ * @return {number | null} Decimal amount or null if unavailable.
+ */
+function moneyAmount(money?: GoogleMoney): number | null {
+  if (!money) return null;
+  const units = typeof money.units === "number" ?
+    money.units : Number(money.units);
+  if (!Number.isFinite(units)) return null;
+  return units + (money.nanos ?? 0) / 1_000_000_000;
+}
+
+/**
+ * Whether a place matches a user's post-search filters.
+ * @param {GooglePlace} place Place returned by Google.
+ * @param {number | null} minimumRating Minimum accepted Google rating.
+ * @param {number | null} maxBudget Maximum preferred spend per person.
+ * @param {boolean} strictHalal Require Google's halal restaurant type.
+ * @param {string[]} cuisineTypes Google place types for selected cuisines.
+ * @param {object | undefined} center Optional hard search radius.
+ * @return {boolean} True when the place satisfies every active filter.
+ */
+function placeMatchesFilters(
+  place: GooglePlace,
+  minimumRating: number | null,
+  maxBudget: number | null,
+  strictHalal: boolean,
+  cuisineTypes: string[],
+  center?: {latitude: number; longitude: number; radius: number},
+): boolean {
+  if (minimumRating !== null && (place.rating ?? 0) < minimumRating) {
+    return false;
+  }
+
+  if (maxBudget !== null) {
+    const ceiling = moneyAmount(place.priceRange?.endPrice) ??
+      estimatedPriceCeiling(place.priceLevel);
+    if (ceiling === null || ceiling > maxBudget) return false;
+  }
+
+  if (strictHalal && !(place.types ?? []).includes("halal_restaurant")) {
+    return false;
+  }
+
+  if (
+    cuisineTypes.length > 0 &&
+    !cuisineTypes.some((type) => (place.types ?? []).includes(type))
+  ) {
+    return false;
+  }
+
+  if (center && place.location) {
+    const latitude = place.location.latitude;
+    const longitude = place.location.longitude;
+    if (typeof latitude !== "number" || typeof longitude !== "number") {
+      return false;
+    }
+
+    const toRadians = (degrees: number) => degrees * Math.PI / 180;
+    const latitudeDelta = toRadians(latitude - center.latitude);
+    const longitudeDelta = toRadians(longitude - center.longitude);
+    const a = Math.sin(latitudeDelta / 2) ** 2 +
+      Math.cos(toRadians(center.latitude)) *
+      Math.cos(toRadians(latitude)) *
+      Math.sin(longitudeDelta / 2) ** 2;
+    const distanceMeters = 6371000 * 2 * Math.atan2(
+      Math.sqrt(a),
+      Math.sqrt(1 - a),
+    );
+    if (distanceMeters > center.radius) return false;
+  }
+
+  return true;
 }
 
 export const nearbyRestaurants = onCall(
@@ -128,32 +307,66 @@ export const nearbyRestaurants = onCall(
       );
     }
 
-    const response = await fetch(nearbySearchUrl, {
+    const query = optionalString(input.query, 100);
+    const cuisineIds = supportedCuisineIds(input.cuisineIds);
+    const minimumRating = input.minimumRating == null ? null : requireNumber(
+      input.minimumRating,
+      "minimumRating",
+      0,
+      5,
+    );
+    const maxBudget = input.maxBudget == null ? null : requireNumber(
+      input.maxBudget,
+      "maxBudget",
+      0,
+      10000,
+    );
+    const strictHalal = input.strictHalal === true;
+    const cuisineTypes = cuisineIds.flatMap(
+      (id) => cuisinePlaceTypes[id] ?? [],
+    );
+    const includedTypes = strictHalal ? ["halal_restaurant"] :
+      cuisineTypes.length > 0 ? [...new Set(cuisineTypes)] : generalFoodTypes;
+
+    const textIncludedType = strictHalal ? "halal_restaurant" :
+      cuisineTypes.length === 1 ? cuisineTypes[0] : null;
+    const requestBody = query ? {
+      textQuery: `${query} restaurant`,
+      ...(textIncludedType == null ? {} : {
+        includedType: textIncludedType,
+        strictTypeFiltering: true,
+      }),
+      pageSize: maxResults,
+      languageCode: "en",
+      regionCode: "MY",
+      locationBias: {
+        circle: {
+          center: {latitude, longitude},
+          radius: radiusMeters,
+        },
+      },
+    } : {
+      includedTypes,
+      maxResultCount: maxResults,
+      rankPreference: "DISTANCE",
+      languageCode: "en",
+      regionCode: "MY",
+      locationRestriction: {
+        circle: {
+          center: {latitude, longitude},
+          radius: radiusMeters,
+        },
+      },
+    };
+
+    const response = await fetch(query ? textSearchUrl : nearbySearchUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": placesApiKey.value(),
         "X-Goog-FieldMask": nearbyFieldMask,
       },
-      body: JSON.stringify({
-        includedTypes: [
-          "restaurant",
-          "cafe",
-          "coffee_shop",
-          "bakery",
-          "dessert_shop",
-        ],
-        maxResultCount: maxResults,
-        rankPreference: "DISTANCE",
-        languageCode: "en",
-        regionCode: "MY",
-        locationRestriction: {
-          circle: {
-            center: {latitude, longitude},
-            radius: radiusMeters,
-          },
-        },
-      }),
+      body: JSON.stringify(requestBody),
     });
 
     const body = await response.json() as NearbySearchResponse;
@@ -170,36 +383,45 @@ export const nearbyRestaurants = onCall(
       );
     }
 
-    const restaurants = (body.places ?? []).flatMap((place) => {
-      const placeLatitude = place.location?.latitude;
-      const placeLongitude = place.location?.longitude;
+    const restaurants = (body.places ?? [])
+      .filter((place) => placeMatchesFilters(
+        place,
+        minimumRating,
+        maxBudget,
+        strictHalal,
+        cuisineTypes,
+        query ? {latitude, longitude, radius: radiusMeters} : undefined,
+      ))
+      .flatMap((place) => {
+        const placeLatitude = place.location?.latitude;
+        const placeLongitude = place.location?.longitude;
 
-      if (
-        !place.id ||
-        !place.displayName?.text ||
-        typeof placeLatitude !== "number" ||
-        typeof placeLongitude !== "number"
-      ) {
-        return [];
-      }
+        if (
+          !place.id ||
+          !place.displayName?.text ||
+          typeof placeLatitude !== "number" ||
+          typeof placeLongitude !== "number"
+        ) {
+          return [];
+        }
 
-      return [{
-        id: place.id,
-        name: place.displayName.text,
-        address: place.formattedAddress ?? "",
-        latitude: placeLatitude,
-        longitude: placeLongitude,
-        rating: place.rating ?? null,
-        userRatingCount: place.userRatingCount ?? 0,
-        priceLevel: place.priceLevel ?? null,
-        priceRange: place.priceRange ?? null,
-        photoName: place.photos?.[0]?.name ?? null,
-        photoAttribution:
-          place.photos?.[0]?.authorAttributions?.[0]?.displayName ?? null,
-        primaryType: place.primaryType ?? null,
-        types: place.types ?? [],
-      }];
-    });
+        return [{
+          id: place.id,
+          name: place.displayName.text,
+          address: place.formattedAddress ?? "",
+          latitude: placeLatitude,
+          longitude: placeLongitude,
+          rating: place.rating ?? null,
+          userRatingCount: place.userRatingCount ?? 0,
+          priceLevel: place.priceLevel ?? null,
+          priceRange: place.priceRange ?? null,
+          photoName: place.photos?.[0]?.name ?? null,
+          photoAttribution:
+            place.photos?.[0]?.authorAttributions?.[0]?.displayName ?? null,
+          primaryType: place.primaryType ?? null,
+          types: place.types ?? [],
+        }];
+      });
 
     return {restaurants};
   },
@@ -256,5 +478,104 @@ export const restaurantPhotoUrl = onCall(
     }
 
     return {photoUrl: body.photoUri};
+  },
+);
+
+export const restaurantDetails = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 10,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "You must be signed in to load restaurant details.",
+      );
+    }
+
+    const input = (request.data ?? {}) as RestaurantDetailsInput;
+    if (
+      typeof input.placeId !== "string" ||
+      !/^[A-Za-z0-9_-]{5,300}$/.test(input.placeId)
+    ) {
+      throw new HttpsError("invalid-argument", "Invalid Google place ID.");
+    }
+
+    const detailsUrl = new URL(
+      `https://places.googleapis.com/v1/places/${input.placeId}`,
+    );
+    detailsUrl.searchParams.set("languageCode", "en");
+    detailsUrl.searchParams.set("regionCode", "MY");
+
+    const response = await fetch(detailsUrl, {
+      headers: {
+        "X-Goog-Api-Key": placesApiKey.value(),
+        "X-Goog-FieldMask": [
+          "id",
+          "displayName",
+          "formattedAddress",
+          "location",
+          "rating",
+          "userRatingCount",
+          "priceLevel",
+          "priceRange",
+          "photos",
+          "primaryType",
+          "types",
+          "nationalPhoneNumber",
+          "websiteUri",
+          "googleMapsUri",
+          "currentOpeningHours",
+          "regularOpeningHours",
+        ].join(","),
+      },
+    });
+    const place = await response.json() as GooglePlace & {
+      error?: {message?: string; status?: string};
+    };
+
+    if (!response.ok) {
+      logger.error("Places Details request failed", {
+        status: response.status,
+        placesStatus: place.error?.status,
+        message: place.error?.message,
+      });
+      throw new HttpsError(
+        "internal",
+        "Restaurant details could not be loaded. Please try again.",
+      );
+    }
+
+    return {
+      id: place.id ?? input.placeId,
+      name: place.displayName?.text ?? "Restaurant",
+      address: place.formattedAddress ?? "",
+      latitude: place.location?.latitude ?? 0,
+      longitude: place.location?.longitude ?? 0,
+      rating: place.rating ?? null,
+      userRatingCount: place.userRatingCount ?? 0,
+      priceLevel: place.priceLevel ?? null,
+      priceRange: place.priceRange ?? null,
+      primaryType: place.primaryType ?? null,
+      types: place.types ?? [],
+      phoneNumber: place.nationalPhoneNumber ?? null,
+      websiteUri: place.websiteUri ?? null,
+      googleMapsUri: place.googleMapsUri ?? null,
+      openNow: place.currentOpeningHours?.openNow ?? null,
+      weekdayDescriptions:
+        place.regularOpeningHours?.weekdayDescriptions ?? [],
+      photos: (place.photos ?? []).slice(0, 3).flatMap((photo) => {
+        if (!photo.name) return [];
+        const attribution = photo.authorAttributions?.[0];
+        return [{
+          name: photo.name,
+          attributionName: attribution?.displayName ?? null,
+          attributionUri: attribution?.uri ?? null,
+        }];
+      }),
+    };
   },
 );

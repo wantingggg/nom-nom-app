@@ -42,4 +42,39 @@ void main() {
 
     expect(restaurant.priceLabel, 'RM · Budget');
   });
+
+  test('creates restaurant details from the Place Details response', () {
+    final details = RestaurantDetails.fromMap({
+      'id': 'place-3',
+      'name': 'Sakura Dining',
+      'address': 'Bandar Sunway',
+      'latitude': 3.0738,
+      'longitude': 101.6067,
+      'rating': 4.8,
+      'userRatingCount': 1240,
+      'types': ['restaurant', 'japanese_restaurant'],
+      'phoneNumber': '03-1234 5678',
+      'websiteUri': 'https://example.com',
+      'googleMapsUri': 'https://maps.google.com/?cid=123',
+      'openNow': true,
+      'weekdayDescriptions': ['Monday: 11:00 AM–10:00 PM'],
+      'photos': [
+        {
+          'name': 'places/place-3/photos/photo-1',
+          'attributionName': 'Sakura Dining',
+          'attributionUri': 'https://example.com/photo-credit',
+        },
+      ],
+    });
+
+    expect(details.restaurant.name, 'Sakura Dining');
+    expect(details.phoneNumber, '03-1234 5678');
+    expect(details.openNow, isTrue);
+    expect(details.weekdayDescriptions, hasLength(1));
+    expect(details.photos.single.attributionName, 'Sakura Dining');
+    expect(
+      details.photos.single.attributionUri,
+      'https://example.com/photo-credit',
+    );
+  });
 }

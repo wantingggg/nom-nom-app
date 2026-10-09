@@ -68,6 +68,73 @@ class Restaurant {
   }
 }
 
+class RestaurantDetails {
+  const RestaurantDetails({
+    required this.restaurant,
+    required this.photos,
+    required this.weekdayDescriptions,
+    this.phoneNumber,
+    this.websiteUri,
+    this.googleMapsUri,
+    this.openNow,
+  });
+
+  final Restaurant restaurant;
+  final List<RestaurantPhotoReference> photos;
+  final List<String> weekdayDescriptions;
+  final String? phoneNumber;
+  final String? websiteUri;
+  final String? googleMapsUri;
+  final bool? openNow;
+
+  factory RestaurantDetails.fromMap(Map<String, dynamic> map) {
+    final rawPhotos = map['photos'];
+    return RestaurantDetails(
+      restaurant: Restaurant.fromMap(map),
+      photos: rawPhotos is List
+          ? rawPhotos
+                .whereType<Map>()
+                .map(
+                  (photo) => RestaurantPhotoReference.fromMap(
+                    Map<String, dynamic>.from(photo),
+                  ),
+                )
+                .where((photo) => photo.name.isNotEmpty)
+                .toList(growable: false)
+          : const [],
+      weekdayDescriptions:
+          (map['weekdayDescriptions'] as List?)?.whereType<String>().toList(
+            growable: false,
+          ) ??
+          const [],
+      phoneNumber: map['phoneNumber'] as String?,
+      websiteUri: map['websiteUri'] as String?,
+      googleMapsUri: map['googleMapsUri'] as String?,
+      openNow: map['openNow'] as bool?,
+    );
+  }
+}
+
+class RestaurantPhotoReference {
+  const RestaurantPhotoReference({
+    required this.name,
+    this.attributionName,
+    this.attributionUri,
+  });
+
+  final String name;
+  final String? attributionName;
+  final String? attributionUri;
+
+  factory RestaurantPhotoReference.fromMap(Map<String, dynamic> map) {
+    return RestaurantPhotoReference(
+      name: map['name'] as String? ?? '',
+      attributionName: map['attributionName'] as String?,
+      attributionUri: map['attributionUri'] as String?,
+    );
+  }
+}
+
 class RestaurantPriceRange {
   const RestaurantPriceRange({
     required this.currencyCode,
