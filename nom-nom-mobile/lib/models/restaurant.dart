@@ -47,6 +47,24 @@ class Restaurant {
     );
   }
 
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'name': name,
+      'address': address,
+      'latitude': latitude,
+      'longitude': longitude,
+      'rating': rating,
+      'userRatingCount': userRatingCount,
+      'priceLevel': priceLevel,
+      'priceRange': priceRange?.toMap(),
+      'photoName': photoName,
+      'photoAttribution': photoAttribution,
+      'primaryType': primaryType,
+      'types': types,
+    };
+  }
+
   String get priceLabel {
     final rangeLabel = priceRange?.label;
     if (rangeLabel != null) return rangeLabel;
@@ -217,6 +235,20 @@ class RestaurantPriceRange {
     }
     if (start != null) return 'From $currency ${_formatAmount(start!)}';
     return 'Below $currency ${_formatAmount(end!)}';
+  }
+
+  Map<String, dynamic> toMap() {
+    Map<String, dynamic>? money(double? amount) {
+      if (amount == null) return null;
+      final units = amount.truncate();
+      return {
+        'currencyCode': currencyCode,
+        'units': units,
+        'nanos': ((amount - units) * 1000000000).round(),
+      };
+    }
+
+    return {'startPrice': money(start), 'endPrice': money(end)};
   }
 
   static _RestaurantMoney? _moneyFromMap(Object? value) {

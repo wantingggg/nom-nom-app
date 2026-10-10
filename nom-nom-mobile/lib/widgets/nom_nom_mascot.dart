@@ -46,6 +46,21 @@ class NomNomThinkingMascot extends StatelessWidget {
   }
 }
 
+class NomNomFavouriteMascot extends StatelessWidget {
+  const NomNomFavouriteMascot({super.key, this.size = 36});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_favourite.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
 class NomNomResetMascot extends StatelessWidget {
   const NomNomResetMascot({super.key, this.size = 120});
 

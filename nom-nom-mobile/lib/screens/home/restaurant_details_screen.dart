@@ -3,6 +3,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/restaurant_service.dart';
+import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 
@@ -31,11 +32,47 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
   final RestaurantService _restaurantService = RestaurantService();
   late final Future<RestaurantDetails> _details;
   bool _isFavourite = false;
+  bool _isUpdatingFavourite = false;
 
   @override
   void initState() {
     super.initState();
     _details = _restaurantService.getDetails(widget.restaurant.id);
+    _loadFavouriteState();
+  }
+
+  Future<void> _loadFavouriteState() async {
+    try {
+      final favourites = await UserProfileService().getFavouriteRestaurants();
+      if (!mounted) return;
+      setState(
+        () => _isFavourite = favourites.any(
+          (restaurant) => restaurant.id == widget.restaurant.id,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _toggleFavourite(Restaurant restaurant) async {
+    if (_isUpdatingFavourite) return;
+    final wasFavourite = _isFavourite;
+    setState(() {
+      _isFavourite = !wasFavourite;
+      _isUpdatingFavourite = true;
+    });
+
+    try {
+      final service = UserProfileService();
+      if (wasFavourite) {
+        await service.removeFavouriteRestaurant(restaurant.id);
+      } else {
+        await service.saveFavouriteRestaurant(restaurant);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isFavourite = wasFavourite);
+    } finally {
+      if (mounted) setState(() => _isUpdatingFavourite = false);
+    }
   }
 
   @override
@@ -60,12 +97,16 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
                   photos: details?.photos ?? _fallbackPhotos(restaurant),
                   isFavourite: _isFavourite,
                   onClose: () => Navigator.of(context).pop(),
-                  onFavourite: () =>
-                      setState(() => _isFavourite = !_isFavourite),
+                  onFavourite: () => _toggleFavourite(restaurant),
                 ),
               ),
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(20, 22, 20, 36),
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  22,
+                  20,
+                  36 + MediaQuery.paddingOf(context).bottom,
+                ),
                 sliver: SliverList.list(
                   children: [
                     _RestaurantHeading(
@@ -246,7 +287,6 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
             left: 32,
             child: _HeroButton(
               icon: Icons.close_rounded,
-              tooltip: 'Close restaurant details',
               onTap: widget.onClose,
             ),
           ),
@@ -260,9 +300,6 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
               iconColor: widget.isFavourite
                   ? const Color(0xFFBE185D)
                   : AppTheme.darkText,
-              tooltip: widget.isFavourite
-                  ? 'Remove from favourites'
-                  : 'Add to favourites',
               onTap: widget.onFavourite,
             ),
           ),
@@ -872,11 +909,14 @@ Future<void> _showReviewsSheet(
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
+    useSafeArea: false,
     backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: 0.35),
     builder: (context) => FractionallySizedBox(
-      heightFactor: 0.85,
+      heightFactor: 0.92,
+      alignment: Alignment.bottomCenter,
       child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
         child: Material(
           color: AppTheme.background,
           child: SafeArea(
@@ -901,7 +941,6 @@ Future<void> _showReviewsSheet(
                         ),
                       ),
                       IconButton(
-                        tooltip: 'Close reviews',
                         onPressed: () => Navigator.of(context).pop(),
                         icon: const Icon(Icons.close_rounded),
                       ),
@@ -1113,35 +1152,30 @@ class _Pill extends StatelessWidget {
 class _HeroButton extends StatelessWidget {
   const _HeroButton({
     required this.icon,
-    required this.tooltip,
     required this.onTap,
     this.iconColor = AppTheme.darkText,
   });
 
   final IconData icon;
-  final String tooltip;
   final VoidCallback onTap;
   final Color iconColor;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: SizedBox.square(
-        dimension: 36,
-        child: Material(
-          color: Colors.white.withValues(alpha: 0.9),
-          elevation: 3,
-          shadowColor: Colors.black26,
-          shape: const CircleBorder(
-            side: BorderSide(color: Color(0xFFE2E8F0), width: 1),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: onTap,
-            customBorder: const CircleBorder(),
-            child: Center(child: Icon(icon, size: 16, color: iconColor)),
-          ),
+    return SizedBox.square(
+      dimension: 36,
+      child: Material(
+        color: Colors.white.withValues(alpha: 0.9),
+        elevation: 3,
+        shadowColor: Colors.black26,
+        shape: const CircleBorder(
+          side: BorderSide(color: Color(0xFFE2E8F0), width: 1),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: Center(child: Icon(icon, size: 16, color: iconColor)),
         ),
       ),
     );

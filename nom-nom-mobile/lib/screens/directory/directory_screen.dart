@@ -1,0 +1,1560 @@
+import 'package:flutter/material.dart';
+import 'package:dropdown_button2/dropdown_button2.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../models/malaysian_area.dart';
+import '../../models/restaurant.dart';
+import '../../models/restaurant_cuisine.dart';
+import '../../services/location_service.dart';
+import '../../services/restaurant_service.dart';
+import '../../services/user_profile_service.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/nom_nom_mascot.dart';
+import '../favourites/favourites_screen.dart';
+import '../home/restaurant_details_screen.dart';
+import '../profile/profile_preferences_screen.dart';
+
+enum _DirectorySort { bestMatch, topRated, nearest }
+
+const double _directoryRefineFieldHeight = 44;
+
+class _DirectoryRefineOption {
+  const _DirectoryRefineOption(this.value, this.label, this.emoji);
+
+  final String value;
+  final String label;
+  final String emoji;
+}
+
+class DirectoryScreen extends StatefulWidget {
+  const DirectoryScreen({super.key});
+
+  @override
+  State<DirectoryScreen> createState() => _DirectoryScreenState();
+}
+
+class _DirectoryScreenState extends State<DirectoryScreen> {
+  static const _fallbackCenter = LatLng(3.0728, 101.6067);
+  static const _halalFilterId = 'halal';
+
+  final RestaurantService _restaurantService = RestaurantService();
+  final TextEditingController _searchController = TextEditingController();
+  final Set<String> _favourites = {};
+
+  List<Restaurant> _restaurants = const [];
+  LatLng _searchCenter = _fallbackCenter;
+  List<String> _profileCuisineIds = const [];
+  double? _profileBudget;
+  double _radiusKm = 5;
+  String _searchQuery = '';
+  String _selectedCuisineId = 'all';
+  String _budgetOption = 'any';
+  String _ratingOption = 'any';
+  bool _strictHalal = false;
+  bool _filtersOpen = false;
+  bool _isLoading = true;
+  String? _errorMessage;
+  int _requestId = 0;
+  _DirectorySort _sort = _DirectorySort.bestMatch;
+
+  @override
+  void initState() {
+    super.initState();
+    _initialize();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      final profileService = UserProfileService();
+      final results = await Future.wait([
+        profileService.getCurrentUserProfile(),
+        profileService.getFavouriteRestaurants(),
+      ]);
+      final profile = results[0] as Map<String, dynamic>;
+      final favourites = results[1] as List<Restaurant>;
+      final rawCuisines = profile['cuisinePreferences'];
+      final savedArea =
+          profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
+      final area = savedArea == null
+          ? null
+          : findMalaysianArea(
+              savedArea == 'Sunway' ? 'Bandar Sunway' : savedArea,
+            );
+      final savedDistance = (profile['preferredDistanceKm'] as num?)
+          ?.toDouble();
+
+      _profileCuisineIds = rawCuisines is List
+          ? rawCuisines.whereType<String>().toList(growable: false)
+          : const [];
+      _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
+      _radiusKm = savedDistance?.clamp(1, 50) ?? 5;
+      _searchCenter = area?.location ?? _fallbackCenter;
+      _favourites
+        ..clear()
+        ..addAll(favourites.map((restaurant) => restaurant.id));
+
+      if (profile['useCurrentLocation'] == true) {
+        try {
+          final position = await LocationService().requestCurrentPosition();
+          _searchCenter = LatLng(position.latitude, position.longitude);
+        } catch (_) {}
+      }
+    } catch (_) {}
+
+    if (mounted) await _loadRestaurants();
+  }
+
+  Future<void> _toggleFavourite(Restaurant restaurant) async {
+    final wasFavourite = _favourites.contains(restaurant.id);
+    setState(() {
+      if (wasFavourite) {
+        _favourites.remove(restaurant.id);
+      } else {
+        _favourites.add(restaurant.id);
+      }
+    });
+
+    try {
+      final service = UserProfileService();
+      if (wasFavourite) {
+        await service.removeFavouriteRestaurant(restaurant.id);
+      } else {
+        await service.saveFavouriteRestaurant(restaurant);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        if (wasFavourite) {
+          _favourites.add(restaurant.id);
+        } else {
+          _favourites.remove(restaurant.id);
+        }
+      });
+    }
+  }
+
+  Future<void> _loadRestaurants() async {
+    final requestId = ++_requestId;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    try {
+      final restaurants = await _restaurantService.findNearby(
+        latitude: _searchCenter.latitude,
+        longitude: _searchCenter.longitude,
+        radiusMeters: _radiusKm * 1000,
+        query: _searchQuery,
+        cuisineIds:
+            _selectedCuisineId == 'all' || _selectedCuisineId == _halalFilterId
+            ? const []
+            : [_selectedCuisineId],
+        minimumRating: double.tryParse(_ratingOption),
+        maxBudget: _optionAmount(_budgetOption),
+        strictHalal: _strictHalal || _selectedCuisineId == _halalFilterId,
+      );
+
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _restaurants = restaurants;
+        _isLoading = false;
+      });
+    } on RestaurantServiceException catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _restaurants = const [];
+        _isLoading = false;
+        _errorMessage = error.message;
+      });
+    }
+  }
+
+  List<Restaurant> get _sortedRestaurants {
+    final results = [..._restaurants];
+    switch (_sort) {
+      case _DirectorySort.bestMatch:
+        results.sort((a, b) => _matchScore(b).compareTo(_matchScore(a)));
+      case _DirectorySort.topRated:
+        results.sort((a, b) {
+          final rating = (b.rating ?? 0).compareTo(a.rating ?? 0);
+          return rating != 0
+              ? rating
+              : b.userRatingCount.compareTo(a.userRatingCount);
+        });
+      case _DirectorySort.nearest:
+        results.sort((a, b) => _distanceKm(a).compareTo(_distanceKm(b)));
+    }
+    return results;
+  }
+
+  int _matchScore(Restaurant restaurant) {
+    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    final ratingScore = ((restaurant.rating ?? 3) / 5 * 45).clamp(0, 45);
+    final distanceScore =
+        (1 - (_distanceKm(restaurant) / _radiusKm).clamp(0, 1)) * 25;
+    final cuisineScore = _profileCuisineIds.isEmpty
+        ? 12
+        : (_profileCuisineIds.contains(cuisine.id) ? 20 : 4);
+    final budgetScore = _matchesProfileBudget(restaurant) ? 10 : 2;
+    return (ratingScore + distanceScore + cuisineScore + budgetScore)
+        .round()
+        .clamp(0, 100);
+  }
+
+  bool _matchesProfileBudget(Restaurant restaurant) {
+    final budget = _profileBudget;
+    if (budget == null) return true;
+    final range = restaurant.priceRange;
+    if (range?.end != null) return range!.end! <= budget;
+    if (range?.start != null) return range!.start! <= budget;
+    return true;
+  }
+
+  double _distanceKm(Restaurant restaurant) {
+    return Geolocator.distanceBetween(
+          _searchCenter.latitude,
+          _searchCenter.longitude,
+          restaurant.latitude,
+          restaurant.longitude,
+        ) /
+        1000;
+  }
+
+  Future<void> _submitSearch(String value) async {
+    FocusManager.instance.primaryFocus?.unfocus();
+    _searchQuery = value.trim();
+    await _loadRestaurants();
+  }
+
+  Future<void> _selectQuickFilter(String id) async {
+    setState(() {
+      _selectedCuisineId = id;
+      _strictHalal = id == _halalFilterId;
+    });
+    await _loadRestaurants();
+  }
+
+  void _resetFilters() {
+    setState(() {
+      _budgetOption = 'any';
+      _ratingOption = 'any';
+      _strictHalal = false;
+      _selectedCuisineId = 'all';
+    });
+  }
+
+  Future<void> _applyFilters() async {
+    setState(() {
+      _filtersOpen = false;
+      if (_strictHalal) _selectedCuisineId = _halalFilterId;
+      if (!_strictHalal && _selectedCuisineId == _halalFilterId) {
+        _selectedCuisineId = 'all';
+      }
+    });
+    await _loadRestaurants();
+  }
+
+  Future<void> _openDetails(Restaurant restaurant) async {
+    final preferredCuisineId =
+        _selectedCuisineId == 'all' || _selectedCuisineId == _halalFilterId
+        ? (_profileCuisineIds.length == 1 ? _profileCuisineIds.single : null)
+        : _selectedCuisineId;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: false,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.35),
+      builder: (sheetContext) => FractionallySizedBox(
+        heightFactor: 0.92,
+        alignment: Alignment.bottomCenter,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
+          child: MediaQuery.removePadding(
+            context: sheetContext,
+            removeTop: true,
+            child: RestaurantDetailsScreen(
+              restaurant: restaurant,
+              distanceKm: _distanceKm(restaurant),
+              preferredCuisineId: preferredCuisineId,
+              maxBudget: _optionAmount(_budgetOption) ?? _profileBudget,
+              halalPreferred: _strictHalal,
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) await _reloadFavouriteIds();
+  }
+
+  Future<void> _reloadFavouriteIds() async {
+    try {
+      final favourites = await UserProfileService().getFavouriteRestaurants();
+      if (!mounted) return;
+      setState(() {
+        _favourites
+          ..clear()
+          ..addAll(favourites.map((restaurant) => restaurant.id));
+      });
+    } catch (_) {}
+  }
+
+  double? _optionAmount(String value) {
+    if (!value.startsWith('budget:')) return null;
+    return double.tryParse(value.substring('budget:'.length));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final restaurants = _sortedRestaurants;
+
+    return Scaffold(
+      backgroundColor: AppTheme.background,
+      body: SafeArea(
+        bottom: false,
+        child: CustomScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          slivers: [
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _DirectoryHeader(
+                      filtersOpen: _filtersOpen,
+                      onFilterTap: () =>
+                          setState(() => _filtersOpen = !_filtersOpen),
+                    ),
+                    if (_filtersOpen) ...[
+                      const SizedBox(height: 16),
+                      _RecommendationFilters(
+                        budgetOption: _budgetOption,
+                        ratingOption: _ratingOption,
+                        strictHalal: _strictHalal,
+                        onBudgetChanged: (value) =>
+                            setState(() => _budgetOption = value),
+                        onRatingChanged: (value) =>
+                            setState(() => _ratingOption = value),
+                        onStrictHalalChanged: (value) =>
+                            setState(() => _strictHalal = value),
+                        onReset: _resetFilters,
+                        onApply: _applyFilters,
+                      ),
+                    ],
+                    const SizedBox(height: 20),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${restaurants.length} restaurant${restaurants.length == 1 ? '' : 's'} found',
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
+                              color: AppTheme.mutedText,
+                            ),
+                          ),
+                        ),
+                        _SortMenu(
+                          value: _sort,
+                          onChanged: (sort) => setState(() => _sort = sort),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _DirectorySearchField(
+                      controller: _searchController,
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: _submitSearch,
+                      onClear: () async {
+                        _searchController.clear();
+                        if (_searchQuery.isEmpty) return;
+                        _searchQuery = '';
+                        await _loadRestaurants();
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                ),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: _QuickFilters(
+                selectedId: _selectedCuisineId,
+                onSelected: _selectQuickFilter,
+              ),
+            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 18)),
+            if (_isLoading)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: Center(
+                  child: CircularProgressIndicator(
+                    color: AppTheme.brown,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+              )
+            else if (_errorMessage != null || restaurants.isEmpty)
+              SliverFillRemaining(
+                hasScrollBody: false,
+                child: _DirectoryEmptyState(
+                  message:
+                      _errorMessage ??
+                      'No restaurants match these filters nearby.',
+                  onRetry: _loadRestaurants,
+                ),
+              )
+            else
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 28),
+                sliver: SliverList.separated(
+                  itemCount: restaurants.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 16),
+                  itemBuilder: (context, index) {
+                    final restaurant = restaurants[index];
+                    return _RestaurantDirectoryCard(
+                      restaurant: restaurant,
+                      distanceKm: _distanceKm(restaurant),
+                      matchScore: _matchScore(restaurant),
+                      isFavourite: _favourites.contains(restaurant.id),
+                      onFavourite: () => _toggleFavourite(restaurant),
+                      onTap: () => _openDetails(restaurant),
+                    );
+                  },
+                ),
+              ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: AppBottomNavigation(
+        selectedIndex: 1,
+        onSelected: (index) async {
+          if (index == 0) {
+            Navigator.of(context).pop();
+          } else if (index == 4) {
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => const ProfilePreferencesScreen(),
+              ),
+            );
+          } else if (index == 3) {
+            await Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const FavouritesScreen()));
+            if (mounted) await _reloadFavouriteIds();
+          }
+        },
+      ),
+    );
+  }
+}
+
+class _DirectoryHeader extends StatelessWidget {
+  const _DirectoryHeader({
+    required this.filtersOpen,
+    required this.onFilterTap,
+  });
+
+  final bool filtersOpen;
+  final VoidCallback onFilterTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Text(
+                    'Bite Directory',
+                    style: AppTheme.brandName.copyWith(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w400,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  const NomNomMascot(size: 28),
+                ],
+              ),
+              const SizedBox(height: 3),
+              const Text(
+                'Ranked restaurants based on your taste profile',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Material(
+          color: filtersOpen ? AppTheme.brown : Colors.white,
+          shape: const CircleBorder(side: BorderSide(color: Color(0xFFF4D998))),
+          child: InkWell(
+            onTap: onFilterTap,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Icon(
+                Icons.filter_alt_outlined,
+                size: 22,
+                color: filtersOpen ? Colors.white : AppTheme.brown,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DirectorySearchField extends StatelessWidget {
+  const _DirectorySearchField({
+    required this.controller,
+    required this.onChanged,
+    required this.onSubmitted,
+    required this.onClear,
+  });
+
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+  final ValueChanged<String> onSubmitted;
+  final VoidCallback onClear;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 44,
+      child: TextField(
+        controller: controller,
+        textInputAction: TextInputAction.search,
+        onChanged: onChanged,
+        onSubmitted: onSubmitted,
+        textAlignVertical: TextAlignVertical.center,
+        style: const TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 12,
+          color: AppTheme.darkText,
+        ),
+        decoration: InputDecoration(
+          hintText: 'Find your next bite...',
+          hintStyle: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 14,
+            color: Color(0xFF8FA4C5),
+          ),
+          isDense: true,
+          contentPadding: const EdgeInsets.only(right: 14),
+          prefixIcon: const Padding(
+            padding: EdgeInsets.only(left: 14, right: 0),
+            child: Icon(Icons.search_rounded, size: 18, color: AppTheme.brown),
+          ),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 38,
+            minHeight: 44,
+          ),
+          suffixIcon: controller.text.isEmpty
+              ? null
+              : IconButton(
+                  onPressed: onClear,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    size: 18,
+                    color: AppTheme.mutedText,
+                  ),
+                ),
+          filled: true,
+          fillColor: Colors.white,
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: Color(0xFFF4D998)),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(16),
+            borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickFilters extends StatelessWidget {
+  const _QuickFilters({required this.selectedId, required this.onSelected});
+
+  final String selectedId;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final options = <({String id, String label, String emoji})>[
+      (id: 'all', label: 'All Bites', emoji: '✨'),
+      (
+        id: _DirectoryScreenState._halalFilterId,
+        label: 'Halal Restaurants',
+        emoji: '🛡️',
+      ),
+      ...RestaurantCuisineClassifier.preferenceCuisines.map(
+        (cuisine) =>
+            (id: cuisine.id, label: cuisine.label, emoji: cuisine.emoji),
+      ),
+    ];
+
+    return SizedBox(
+      height: 42,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        itemCount: options.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 7),
+        itemBuilder: (context, index) {
+          final option = options[index];
+          final selected = selectedId == option.id;
+          return ChoiceChip(
+            selected: selected,
+            showCheckmark: false,
+            onSelected: (_) => onSelected(option.id),
+            label: Text('${option.emoji} ${option.label}'),
+            labelStyle: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              color: selected ? Colors.white : AppTheme.mutedText,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            labelPadding: EdgeInsets.zero,
+            backgroundColor: Colors.white,
+            selectedColor: AppTheme.brown,
+            side: BorderSide(
+              color: selected ? AppTheme.brown : const Color(0xFFE2E8F0),
+            ),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _SortMenu extends StatefulWidget {
+  const _SortMenu({required this.value, required this.onChanged});
+
+  final _DirectorySort value;
+  final ValueChanged<_DirectorySort> onChanged;
+
+  @override
+  State<_SortMenu> createState() => _SortMenuState();
+}
+
+class _SortMenuState extends State<_SortMenu> {
+  late final ValueNotifier<_DirectorySort?> _selectedValue;
+  bool _isOpen = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedValue = ValueNotifier(widget.value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SortMenu oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      _selectedValue.value = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _selectedValue.dispose();
+    super.dispose();
+  }
+
+  String _labelFor(_DirectorySort sort) => switch (sort) {
+    _DirectorySort.bestMatch => 'Best Match',
+    _DirectorySort.topRated => 'Top Rated',
+    _DirectorySort.nearest => 'Nearest',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return IntrinsicWidth(
+      child: DropdownButton2<_DirectorySort>(
+        valueListenable: _selectedValue,
+        isExpanded: false,
+        underline: const SizedBox.shrink(),
+        selectedItemBuilder: (context) => _DirectorySort.values
+            .map(
+              (sort) => Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _labelFor(sort),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            )
+            .toList(),
+        items: _DirectorySort.values
+            .map(
+              (sort) => DropdownItem<_DirectorySort>(
+                value: sort,
+                child: Text(_labelFor(sort), overflow: TextOverflow.ellipsis),
+              ),
+            )
+            .toList(),
+        onMenuStateChange: (isOpen) => setState(() => _isOpen = isOpen),
+        onChanged: (newValue) {
+          if (newValue == null) return;
+          _selectedValue.value = newValue;
+          widget.onChanged(newValue);
+        },
+        style: const TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF475569),
+        ),
+        buttonStyleData: ButtonStyleData(
+          height: 30,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: Border.all(
+              color: _isOpen ? AppTheme.brown : const Color(0xFFF4D998),
+              width: _isOpen ? 1.5 : 1,
+            ),
+            borderRadius: BorderRadius.circular(16),
+          ),
+        ),
+        iconStyleData: const IconStyleData(
+          icon: Padding(
+            padding: EdgeInsets.only(left: 2),
+            child: Icon(Icons.keyboard_arrow_down_rounded, size: 14),
+          ),
+          iconEnabledColor: AppTheme.darkText,
+        ),
+        dropdownStyleData: DropdownStyleData(
+          maxHeight: 190,
+          anchoredMinHeight: 1,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+          ),
+        ),
+        menuItemStyleData: const MenuItemStyleData(
+          padding: EdgeInsets.symmetric(horizontal: 12),
+        ),
+      ),
+    );
+  }
+}
+
+class _RecommendationFilters extends StatelessWidget {
+  const _RecommendationFilters({
+    required this.budgetOption,
+    required this.ratingOption,
+    required this.strictHalal,
+    required this.onBudgetChanged,
+    required this.onRatingChanged,
+    required this.onStrictHalalChanged,
+    required this.onReset,
+    required this.onApply,
+  });
+
+  final String budgetOption;
+  final String ratingOption;
+  final bool strictHalal;
+  final ValueChanged<String> onBudgetChanged;
+  final ValueChanged<String> onRatingChanged;
+  final ValueChanged<bool> onStrictHalalChanged;
+  final VoidCallback onReset;
+  final VoidCallback onApply;
+
+  static const _budgets = [
+    _DirectoryRefineOption('any', 'Any Budget', '💵'),
+    _DirectoryRefineOption('budget:25', 'Up to RM25', '💵'),
+    _DirectoryRefineOption('budget:45', 'Up to RM45', '💵'),
+    _DirectoryRefineOption('budget:65', 'Up to RM65', '💵'),
+    _DirectoryRefineOption('budget:100', 'Up to RM100', '💵'),
+  ];
+  static const _ratings = [
+    _DirectoryRefineOption('any', 'Any Rating', '⭐'),
+    _DirectoryRefineOption('3.5', '3.5 and above', '⭐'),
+    _DirectoryRefineOption('4', '4.0 and above', '⭐'),
+    _DirectoryRefineOption('4.5', '4.5 and above', '⭐'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 8,
+      shadowColor: Colors.black.withValues(alpha: 0.12),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+        decoration: BoxDecoration(
+          border: Border.all(color: const Color(0xFFF4D998)),
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.tune_rounded, size: 20, color: AppTheme.brown),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Refine Recommendations',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.3,
+                      color: AppTheme.darkText,
+                    ),
+                  ),
+                ),
+                TextButton(
+                  onPressed: onReset,
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFFFF2D6F),
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text(
+                    'RESET',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 10),
+              child: Divider(height: 1, color: Color(0xFFF3E4B6)),
+            ),
+            Row(
+              children: [
+                Expanded(
+                  child: _FilterDropdown(
+                    label: 'BUDGET CATEGORY',
+                    value: budgetOption,
+                    options: _budgets,
+                    onChanged: onBudgetChanged,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: _FilterDropdown(
+                    label: 'MINIMUM RATING',
+                    value: ratingOption,
+                    options: _ratings,
+                    onChanged: onRatingChanged,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            _DirectoryStrictHalalField(
+              enabled: strictHalal,
+              onChanged: onStrictHalalChanged,
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 40,
+              child: FilledButton(
+                onPressed: onApply,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.brown,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                  ),
+                  textStyle: const TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                child: Text(
+                  'Apply Filters',
+                  style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DirectoryStrictHalalField extends StatelessWidget {
+  const _DirectoryStrictHalalField({
+    required this.enabled,
+    required this.onChanged,
+  });
+
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: () => onChanged(!enabled),
+      borderRadius: BorderRadius.circular(20),
+      child: Container(
+        height: 44,
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: enabled ? const Color(0xFFFFF7E6) : Colors.white,
+          border: Border.all(
+            color: enabled ? AppTheme.brown : const Color(0xFFF4D998),
+          ),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Row(
+          children: [
+            const Text('🕌', style: TextStyle(fontSize: 16)),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Show Halal Restaurants',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.3,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            ),
+            Transform.scale(
+              scale: 0.78,
+              child: Switch.adaptive(
+                value: enabled,
+                onChanged: onChanged,
+                activeTrackColor: AppTheme.brown,
+                activeThumbColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FilterDropdown extends StatefulWidget {
+  const _FilterDropdown({
+    required this.label,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final String label;
+  final String value;
+  final List<_DirectoryRefineOption> options;
+  final ValueChanged<String> onChanged;
+
+  @override
+  State<_FilterDropdown> createState() => _FilterDropdownState();
+}
+
+class _FilterDropdownState extends State<_FilterDropdown> {
+  late final ValueNotifier<String?> _selectedValue;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedValue = ValueNotifier(widget.value);
+  }
+
+  @override
+  void didUpdateWidget(covariant _FilterDropdown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.value != oldWidget.value) {
+      _selectedValue.value = widget.value;
+    }
+  }
+
+  @override
+  void dispose() {
+    _selectedValue.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          widget.label,
+          maxLines: 1,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF64748B),
+            letterSpacing: 0.5,
+          ),
+        ),
+        const SizedBox(height: 5),
+        SizedBox(
+          height: _directoryRefineFieldHeight,
+          child: DropdownButtonFormField2<String>(
+            valueListenable: _selectedValue,
+            isExpanded: true,
+            selectedItemBuilder: (context) => widget.options
+                .map(
+                  (option) => Row(
+                    children: [
+                      Text(option.emoji, style: const TextStyle(fontSize: 14)),
+                      const SizedBox(width: 7),
+                      Expanded(
+                        child: Text(
+                          option.label,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+                .toList(),
+            items: widget.options
+                .map(
+                  (option) => DropdownItem<String>(
+                    value: option.value,
+                    child: Row(
+                      children: [
+                        Text(
+                          option.emoji,
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        const SizedBox(width: 7),
+                        Expanded(
+                          child: Text(
+                            option.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+                .toList(),
+            onChanged: (newValue) {
+              if (newValue == null) return;
+              _selectedValue.value = newValue;
+              widget.onChanged(newValue);
+            },
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.3,
+              color: Color(0xFF475569),
+            ),
+            decoration: InputDecoration(
+              isDense: true,
+              filled: true,
+              fillColor: Colors.white,
+              contentPadding: const EdgeInsets.only(right: 0),
+              border: _fieldBorder(),
+              enabledBorder: _fieldBorder(),
+              focusedBorder: _fieldBorder(color: AppTheme.brown, width: 1.5),
+            ),
+            buttonStyleData: const FormFieldButtonStyleData(
+              height: _directoryRefineFieldHeight,
+              padding: EdgeInsets.only(right: 8),
+            ),
+            iconStyleData: const IconStyleData(
+              icon: Icon(Icons.keyboard_arrow_down_rounded, size: 18),
+              iconEnabledColor: AppTheme.darkText,
+            ),
+            dropdownStyleData: DropdownStyleData(
+              maxHeight: 300,
+              anchoredMinHeight: 1,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(20),
+              ),
+            ),
+            menuItemStyleData: const MenuItemStyleData(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  OutlineInputBorder _fieldBorder({
+    Color color = const Color(0xFFF4D998),
+    double width = 1,
+  }) {
+    return OutlineInputBorder(
+      borderRadius: BorderRadius.circular(20),
+      borderSide: BorderSide(color: color, width: width),
+    );
+  }
+}
+
+class _RestaurantDirectoryCard extends StatelessWidget {
+  const _RestaurantDirectoryCard({
+    required this.restaurant,
+    required this.distanceKm,
+    required this.matchScore,
+    required this.isFavourite,
+    required this.onFavourite,
+    required this.onTap,
+  });
+
+  final Restaurant restaurant;
+  final double distanceKm;
+  final int matchScore;
+  final bool isFavourite;
+  final VoidCallback onFavourite;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    final isHalal = restaurant.types.contains('halal_restaurant');
+
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(24),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+            borderRadius: BorderRadius.circular(24),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(17),
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: 176,
+                      child: _DirectoryPhoto(restaurant: restaurant),
+                    ),
+                  ),
+                  Positioned(
+                    top: 10,
+                    right: 10,
+                    child: _MatchBadge(score: matchScore),
+                  ),
+                  Positioned(
+                    right: 10,
+                    bottom: 10,
+                    child: Material(
+                      color: Colors.white.withValues(alpha: 0.9),
+                      shape: const CircleBorder(
+                        side: BorderSide(color: Color(0xFFE2E8F0)),
+                      ),
+                      elevation: 2,
+                      child: InkWell(
+                        onTap: onFavourite,
+                        customBorder: const CircleBorder(),
+                        child: SizedBox(
+                          width: 32,
+                          height: 32,
+                          child: Icon(
+                            isFavourite
+                                ? Icons.favorite_rounded
+                                : Icons.favorite_border_rounded,
+                            size: 14,
+                            color: isFavourite
+                                ? const Color(0xFFFF2D6F)
+                                : const Color(0xFF64748B),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 13),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      restaurant.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 14,
+                        height: 1.25,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.darkText,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 130,
+                    child: Text(
+                      restaurant.priceLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.right,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.mutedText,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                '${isHalal ? 'Google-listed Halal · ' : ''}${cuisine.label} · ${_shortArea(restaurant.address)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+              const SizedBox(height: 9),
+              Row(
+                children: [
+                  const Icon(
+                    Icons.star_rounded,
+                    size: 20,
+                    color: Color(0xFFFFB000),
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    restaurant.rating?.toStringAsFixed(1) ?? 'New',
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFFC45100),
+                    ),
+                  ),
+                  if (restaurant.userRatingCount > 0) ...[
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        '(${restaurant.userRatingCount} reviews)',
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    child: Text(
+                      '·',
+                      style: TextStyle(color: AppTheme.mutedText),
+                    ),
+                  ),
+                  const Icon(
+                    Icons.location_on_outlined,
+                    size: 15,
+                    color: AppTheme.mutedText,
+                  ),
+                  const SizedBox(width: 2),
+                  Text(
+                    '${distanceKm.toStringAsFixed(1)} km',
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 11,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  if (isHalal) const _AttributeChip('Halal Restaurant'),
+                  _AttributeChip(cuisine.label),
+                  if (restaurant.rating != null && restaurant.rating! >= 4.3)
+                    const _AttributeChip('Highly Rated'),
+                  if (distanceKm <= 2) const _AttributeChip('Nearby'),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 11,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFFBEB),
+                  border: Border.all(color: const Color(0xFFF4D998)),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(
+                  children: [
+                    const NomNomThinkingMascot(size: 30),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            const TextSpan(
+                              text: 'Nom Nom Tip: ',
+                              style: TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            TextSpan(
+                              text: _tip(cuisine.label, distanceKm, matchScore),
+                            ),
+                          ],
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          height: 1.35,
+                          color: AppTheme.brown,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _shortArea(String address) {
+    final parts = address
+        .split(',')
+        .map((part) => part.trim())
+        .where((part) => part.isNotEmpty)
+        .toList();
+    if (parts.length >= 2) return parts[parts.length - 2];
+    return parts.isEmpty ? 'Nearby' : parts.first;
+  }
+
+  static String _tip(String cuisine, double distance, int matchScore) {
+    if (matchScore >= 80) {
+      return 'Strong match for your taste profile and nearby preferences.';
+    }
+    if (distance <= 1.5) {
+      return 'A nearby $cuisine option worth exploring.';
+    }
+    return 'A $cuisine option selected from restaurants around you.';
+  }
+}
+
+class _DirectoryPhoto extends StatefulWidget {
+  const _DirectoryPhoto({required this.restaurant});
+
+  final Restaurant restaurant;
+
+  @override
+  State<_DirectoryPhoto> createState() => _DirectoryPhotoState();
+}
+
+class _DirectoryPhotoState extends State<_DirectoryPhoto> {
+  final RestaurantService _service = RestaurantService();
+  late Future<String?> _url;
+
+  @override
+  void initState() {
+    super.initState();
+    _url = _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DirectoryPhoto oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.restaurant.photoName != widget.restaurant.photoName) {
+      _url = _load();
+    }
+  }
+
+  Future<String?> _load() {
+    final name = widget.restaurant.photoName;
+    return name == null || name.isEmpty
+        ? Future.value()
+        : _service.getPhotoUrl(name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<String?>(
+      future: _url,
+      builder: (context, snapshot) {
+        final url = snapshot.data;
+        if (url == null || url.isEmpty) return const _PhotoFallback();
+        return Image.network(
+          url,
+          width: double.infinity,
+          height: double.infinity,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const _PhotoFallback(),
+        );
+      },
+    );
+  }
+}
+
+class _PhotoFallback extends StatelessWidget {
+  const _PhotoFallback();
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      color: Color(0xFFFFF3D6),
+      child: Center(
+        child: Icon(Icons.restaurant_rounded, size: 42, color: AppTheme.brown),
+      ),
+    );
+  }
+}
+
+class _MatchBadge extends StatelessWidget {
+  const _MatchBadge({required this.score});
+
+  final int score;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 7,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Text(
+        '$score% Match',
+        style: const TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: AppTheme.darkText,
+        ),
+      ),
+    );
+  }
+}
+
+class _AttributeChip extends StatelessWidget {
+  const _AttributeChip(this.label);
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 9,
+          color: Color(0xFF475569),
+        ),
+      ),
+    );
+  }
+}
+
+class _DirectoryEmptyState extends StatelessWidget {
+  const _DirectoryEmptyState({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(32),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          const NomNomMascot(size: 72),
+          const SizedBox(height: 14),
+          Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 13,
+              color: AppTheme.mutedText,
+            ),
+          ),
+          const SizedBox(height: 14),
+          OutlinedButton.icon(
+            onPressed: onRetry,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Try again'),
+          ),
+        ],
+      ),
+    );
+  }
+}

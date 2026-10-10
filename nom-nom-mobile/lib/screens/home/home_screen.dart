@@ -16,6 +16,8 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../directory/directory_screen.dart';
+import '../favourites/favourites_screen.dart';
 import 'restaurant_details_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -692,7 +694,6 @@ class _HomeScreenState extends State<HomeScreen> {
                         suffixIcon: _searchController.text.isEmpty
                             ? null
                             : IconButton(
-                                tooltip: 'Clear search',
                                 onPressed: _clearSearch,
                                 icon: const Icon(
                                   Icons.close_rounded,
@@ -917,7 +918,17 @@ class _HomeScreenState extends State<HomeScreen> {
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: 0,
         onSelected: (index) async {
-          if (index == 4) {
+          if (index == 1) {
+            await Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const DirectoryScreen()));
+            if (mounted) await _initializeMapLocation();
+          } else if (index == 3) {
+            await Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const FavouritesScreen()));
+            if (mounted) await _initializeMapLocation();
+          } else if (index == 4) {
             await Navigator.of(context).push(
               MaterialPageRoute(
                 builder: (_) => const ProfilePreferencesScreen(),
@@ -945,21 +956,16 @@ class _HomeScreenState extends State<HomeScreen> {
         heightFactor: 0.92,
         alignment: Alignment.bottomCenter,
         child: ClipRRect(
-          borderRadius: const BorderRadius.vertical(
-            top: Radius.circular(36),
-          ),
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(36)),
           child: MediaQuery.removePadding(
             context: sheetContext,
             removeTop: true,
-            child: SafeArea(
-              top: false,
-              child: RestaurantDetailsScreen(
-                restaurant: restaurant,
-                distanceKm: _distanceFromSearchCenter(restaurant),
-                preferredCuisineId: preferredCuisineId,
-                maxBudget: _optionAmount(_budgetOption)?.toDouble(),
-                halalPreferred: _strictHalal,
-              ),
+            child: RestaurantDetailsScreen(
+              restaurant: restaurant,
+              distanceKm: _distanceFromSearchCenter(restaurant),
+              preferredCuisineId: preferredCuisineId,
+              maxBudget: _optionAmount(_budgetOption)?.toDouble(),
+              halalPreferred: _strictHalal,
             ),
           ),
         ),
@@ -1589,7 +1595,6 @@ class _RestaurantPreviewCard extends StatelessWidget {
                 child: IconButton(
                   padding: EdgeInsets.zero,
                   onPressed: () {},
-                  tooltip: 'Add to favourites',
                   icon: const Icon(
                     Icons.favorite_border_rounded,
                     size: 20,

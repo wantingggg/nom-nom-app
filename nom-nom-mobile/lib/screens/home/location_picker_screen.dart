@@ -64,7 +64,6 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                     ),
                   ),
                   IconButton(
-                    tooltip: 'Close',
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_rounded),
                     color: AppTheme.darkText,
@@ -110,7 +109,6 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                     suffixIcon: _query.isEmpty
                         ? null
                         : IconButton(
-                            tooltip: 'Clear search',
                             onPressed: () {
                               _searchController.clear();
                               setState(() => _query = '');

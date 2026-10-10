@@ -24,7 +24,7 @@ class _SplashScreenState extends State<SplashScreen> {
     _Mood(id: 'cafe_dessert', label: 'Cafe & Dessert', emoji: '🍰'),
   ];
 
-  final Set<String> _selectedMoodIds = {'halal', 'japanese'};
+  final Set<String> _selectedMoodIds = {'cafe_dessert', 'japanese'};
 
   void _toggleMood(String id) {
     setState(() {

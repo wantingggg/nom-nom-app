@@ -10,6 +10,8 @@ import '../../widgets/nom_nom_mascot.dart';
 import '../splash_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 import '../home/home_screen.dart';
+import '../directory/directory_screen.dart';
+import '../favourites/favourites_screen.dart';
 
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
@@ -51,12 +53,6 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
     ScaffoldMessenger.of(
       context,
     ).showSnackBar(SnackBar(content: Text('$feature will be added next.')));
-  }
-
-  void _handleNavigationSelected(int index) {
-    if (index != 4) {
-      _showNotReadyMessage('This page');
-    }
   }
 
   @override
@@ -183,10 +179,16 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
         selectedIndex: 4,
         onSelected: (index) {
           if (index == 0) {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => const HomeScreen(),
-              ),
+            Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const HomeScreen()));
+          } else if (index == 1) {
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+            );
+          } else if (index == 3) {
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(builder: (_) => const FavouritesScreen()),
             );
           }
         },
