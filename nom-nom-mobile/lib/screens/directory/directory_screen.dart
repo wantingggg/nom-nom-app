@@ -41,6 +41,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   final RestaurantService _restaurantService = RestaurantService();
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _favourites = {};
+  final Set<String> _updatingFavouriteIds = {};
 
   List<Restaurant> _restaurants = const [];
   LatLng _searchCenter = _fallbackCenter;
@@ -112,8 +113,11 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   }
 
   Future<void> _toggleFavourite(Restaurant restaurant) async {
+    if (_updatingFavouriteIds.contains(restaurant.id)) return;
+
     final wasFavourite = _favourites.contains(restaurant.id);
     setState(() {
+      _updatingFavouriteIds.add(restaurant.id);
       if (wasFavourite) {
         _favourites.remove(restaurant.id);
       } else {
@@ -128,7 +132,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       } else {
         await service.saveFavouriteRestaurant(restaurant);
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         if (wasFavourite) {
@@ -137,6 +141,16 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           _favourites.remove(restaurant.id);
         }
       });
+      debugPrint('Unable to update favourite ${restaurant.id}: $error');
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to update favourite. Please try again.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingFavouriteIds.remove(restaurant.id));
+      }
     }
   }
 
@@ -427,6 +441,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                       distanceKm: _distanceKm(restaurant),
                       matchScore: _matchScore(restaurant),
                       isFavourite: _favourites.contains(restaurant.id),
+                      isUpdatingFavourite: _updatingFavouriteIds.contains(
+                        restaurant.id,
+                      ),
                       onFavourite: () => _toggleFavourite(restaurant),
                       onTap: () => _openDetails(restaurant),
                     );
@@ -1137,6 +1154,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
     required this.distanceKm,
     required this.matchScore,
     required this.isFavourite,
+    required this.isUpdatingFavourite,
     required this.onFavourite,
     required this.onTap,
   });
@@ -1145,6 +1163,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
   final double distanceKm;
   final int matchScore;
   final bool isFavourite;
+  final bool isUpdatingFavourite;
   final VoidCallback onFavourite;
   final VoidCallback onTap;
 
@@ -1192,13 +1211,17 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                         side: BorderSide(color: Color(0xFFE2E8F0)),
                       ),
                       elevation: 2,
-                      child: InkWell(
-                        onTap: onFavourite,
-                        customBorder: const CircleBorder(),
-                        child: SizedBox(
-                          width: 32,
-                          height: 32,
-                          child: Icon(
+                      child: SizedBox(
+                        width: 32,
+                        height: 32,
+                        child: IconButton(
+                          onPressed: isUpdatingFavourite ? null : onFavourite,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 32,
+                            height: 32,
+                          ),
+                          icon: Icon(
                             isFavourite
                                 ? Icons.favorite_rounded
                                 : Icons.favorite_border_rounded,

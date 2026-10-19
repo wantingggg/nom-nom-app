@@ -2,10 +2,28 @@ import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
 import '../../theme/app_theme.dart';
 
+class LocationPickerSelection {
+  const LocationPickerSelection.current()
+    : area = null,
+      useCurrentLocation = true;
+
+  const LocationPickerSelection.area(MalaysianArea selectedArea)
+    : area = selectedArea,
+      useCurrentLocation = false;
+
+  final MalaysianArea? area;
+  final bool useCurrentLocation;
+}
+
 class LocationPickerScreen extends StatefulWidget {
-  const LocationPickerScreen({super.key, required this.selectedArea});
+  const LocationPickerScreen({
+    super.key,
+    required this.selectedArea,
+    required this.useCurrentLocation,
+  });
 
   final String selectedArea;
+  final bool useCurrentLocation;
 
   @override
   State<LocationPickerScreen> createState() => _LocationPickerScreenState();
@@ -56,7 +74,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                   const SizedBox(width: 48),
                   Expanded(
                     child: Text(
-                      widget.selectedArea,
+                      widget.useCurrentLocation
+                          ? 'Current Location'
+                          : widget.selectedArea,
                       textAlign: TextAlign.center,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
@@ -125,6 +145,13 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                 ),
               ),
               const SizedBox(height: 16),
+              _CurrentLocationTile(
+                selected: widget.useCurrentLocation,
+                onTap: () => Navigator.of(
+                  context,
+                ).pop(const LocationPickerSelection.current()),
+              ),
+              const SizedBox(height: 16),
               Align(
                 alignment: Alignment.centerLeft,
                 child: Wrap(
@@ -181,7 +208,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
   }
 
   void _selectArea(MalaysianArea area) {
-    Navigator.of(context).pop(area);
+    Navigator.of(context).pop(LocationPickerSelection.area(area));
   }
 
   OutlineInputBorder _searchBorder({
@@ -191,6 +218,64 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
     return OutlineInputBorder(
       borderRadius: BorderRadius.circular(18),
       borderSide: BorderSide(color: color, width: width),
+    );
+  }
+}
+
+class _CurrentLocationTile extends StatelessWidget {
+  const _CurrentLocationTile({required this.selected, required this.onTap});
+
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          width: double.infinity,
+          height: 58,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: selected ? AppTheme.brown : const Color(0xFFF4D998),
+              width: selected ? 1.5 : 1,
+            ),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.my_location_rounded,
+                size: 21,
+                color: AppTheme.brown,
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Text(
+                  'Current Location',
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.darkText,
+                  ),
+                ),
+              ),
+              if (selected)
+                const Icon(
+                  Icons.check_rounded,
+                  color: AppTheme.brown,
+                  size: 21,
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

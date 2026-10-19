@@ -21,7 +21,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isPasswordObscured = true;
-  bool _rememberMe = false;
+  // bool _rememberMe = false;
 
   @override
   void dispose() {
@@ -115,17 +115,17 @@ class _LoginScreenState extends State<LoginScreen> {
                         emailController: _emailController,
                         passwordController: _passwordController,
                         isPasswordObscured: _isPasswordObscured,
-                        rememberMe: _rememberMe,
+                        // rememberMe: _rememberMe,
                         onTogglePasswordVisibility: () {
                           setState(() {
                             _isPasswordObscured = !_isPasswordObscured;
                           });
                         },
-                        onRememberMeChanged: (value) {
-                          setState(() {
-                            _rememberMe = value ?? false;
-                          });
-                        },
+                        // onRememberMeChanged: (value) {
+                        //   setState(() {
+                        //     _rememberMe = value ?? false;
+                        //   });
+                        // },
                         onLogin: _login,
                       ),
                     ],
@@ -269,9 +269,9 @@ class _LoginForm extends StatelessWidget {
     required this.emailController,
     required this.passwordController,
     required this.isPasswordObscured,
-    required this.rememberMe,
+    // required this.rememberMe,
     required this.onTogglePasswordVisibility,
-    required this.onRememberMeChanged,
+    // required this.onRememberMeChanged,
     required this.onLogin,
   });
 
@@ -279,9 +279,9 @@ class _LoginForm extends StatelessWidget {
   final TextEditingController emailController;
   final TextEditingController passwordController;
   final bool isPasswordObscured;
-  final bool rememberMe;
+  // final bool rememberMe;
   final VoidCallback onTogglePasswordVisibility;
-  final ValueChanged<bool?> onRememberMeChanged;
+  // final ValueChanged<bool?> onRememberMeChanged;
   final VoidCallback onLogin;
 
   @override
@@ -388,20 +388,20 @@ class _LoginForm extends StatelessWidget {
           const SizedBox(height: 10),
           Row(
             children: [
-              Checkbox(
-                value: rememberMe,
-                onChanged: onRememberMeChanged,
-                activeColor: AppTheme.brown,
-                visualDensity: VisualDensity.compact,
-              ),
-              const Text(
-                'Remember me',
-                style: TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 13,
-                  color: AppTheme.mutedText,
-                ),
-              ),
+              // Checkbox(
+              //   value: rememberMe,
+              //   onChanged: onRememberMeChanged,
+              //   activeColor: AppTheme.brown,
+              //   visualDensity: VisualDensity.compact,
+              // ),
+              // const Text(
+              //   'Remember me',
+              //   style: TextStyle(
+              //     fontFamily: AppTheme.poppinsFont,
+              //     fontSize: 13,
+              //     color: AppTheme.mutedText,
+              //   ),
+              // ),
               const Spacer(),
               TextButton(
                 onPressed: () {

@@ -54,11 +54,7 @@ const malaysianAreas = <MalaysianArea>[
   MalaysianArea(name: 'Alor Setar', latitude: 6.1248, longitude: 100.3678),
   MalaysianArea(name: 'Sungai Petani', latitude: 5.6497, longitude: 100.4902),
   MalaysianArea(name: 'Kota Bharu', latitude: 6.1254, longitude: 102.2381),
-  MalaysianArea(
-    name: 'Kuala Terengganu',
-    latitude: 5.3294,
-    longitude: 103.1370,
-  ),
+  MalaysianArea(name: 'Kuala Terengganu', latitude: 5.3294, longitude: 103.1370,),
   MalaysianArea(name: 'Kota Kinabalu', latitude: 5.9804, longitude: 116.0735),
   MalaysianArea(name: 'Sandakan', latitude: 5.8402, longitude: 118.1179),
   MalaysianArea(name: 'Tawau', latitude: 4.2440, longitude: 117.8912),

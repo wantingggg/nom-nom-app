@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -36,6 +37,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final RestaurantMarkerService _markerService = RestaurantMarkerService();
   final UserLocationMarkerService _userLocationMarkerService =
       UserLocationMarkerService();
+  final Set<String> _favouriteIds = {};
+  final Set<String> _updatingFavouriteIds = {};
   List<Restaurant> _restaurants = const [];
   Map<String, BitmapDescriptor> _markerIcons = const {};
   LatLng? _currentLocation;
@@ -44,6 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Restaurant? _selectedRestaurant;
   bool _isLoadingRestaurants = false;
   bool _showSearchThisArea = false;
+  DateTime? _preservePreviewUntil;
   int _restaurantRequestId = 0;
   bool _hasManualArea = false;
   String _areaName = 'Bandar Sunway';
@@ -89,6 +93,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _initializeMapLocation();
+    _loadFavouriteIds();
   }
 
   @override
@@ -186,6 +191,63 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
+  Future<void> _loadFavouriteIds() async {
+    try {
+      final favourites = await UserProfileService().getFavouriteRestaurants();
+      if (!mounted) return;
+      setState(() {
+        _favouriteIds
+          ..clear()
+          ..addAll(favourites.map((restaurant) => restaurant.id));
+      });
+    } catch (error) {
+      debugPrint('Unable to load favourites on Home: $error');
+    }
+  }
+
+  Future<void> _toggleFavourite(Restaurant restaurant) async {
+    if (_updatingFavouriteIds.contains(restaurant.id)) return;
+
+    final wasFavourite = _favouriteIds.contains(restaurant.id);
+    _preservePreviewUntil = DateTime.now().add(const Duration(seconds: 1));
+    setState(() {
+      _updatingFavouriteIds.add(restaurant.id);
+      if (wasFavourite) {
+        _favouriteIds.remove(restaurant.id);
+      } else {
+        _favouriteIds.add(restaurant.id);
+      }
+    });
+
+    try {
+      final service = UserProfileService();
+      if (wasFavourite) {
+        await service.removeFavouriteRestaurant(restaurant.id);
+      } else {
+        await service.saveFavouriteRestaurant(restaurant);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (wasFavourite) {
+          _favouriteIds.add(restaurant.id);
+        } else {
+          _favouriteIds.remove(restaurant.id);
+        }
+      });
+      debugPrint('Unable to update favourite ${restaurant.id}: $error');
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to update favourite. Please try again.'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _updatingFavouriteIds.remove(restaurant.id));
+      }
+    }
+  }
+
   Future<void> _moveToCurrentLocation({
     bool force = false,
     bool saveAsPreference = false,
@@ -216,9 +278,19 @@ class _HomeScreenState extends State<HomeScreen> {
       if (saveAsPreference) {
         await UserProfileService().saveLocationPreferences(
           useCurrentLocation: true,
+          currentLocation: GeoPoint(position.latitude, position.longitude),
         );
       }
-    } catch (_) {}
+    } catch (_) {
+      if (!mounted || !saveAsPreference) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Unable to use your current location. Check location permission.',
+          ),
+        ),
+      );
+    }
   }
 
   void _animateTo(LatLng location) {
@@ -246,6 +318,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _handleMapTap() {
+    final preserveUntil = _preservePreviewUntil;
+    if (preserveUntil != null && DateTime.now().isBefore(preserveUntil)) {
+      return;
+    }
+
+    if (_selectedRestaurant != null) {
+      setState(() => _selectedRestaurant = null);
+    }
+  }
+
   Future<void> _searchThisArea() async {
     final target = _pendingSearchTarget;
     if (target == null || _isLoadingRestaurants) return;
@@ -259,13 +342,24 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openLocationPicker() async {
-    final area = await Navigator.of(context).push<MalaysianArea>(
+    final selection = await Navigator.of(context).push<LocationPickerSelection>(
       MaterialPageRoute(
-        builder: (_) => LocationPickerScreen(selectedArea: _areaName),
+        builder: (_) => LocationPickerScreen(
+          selectedArea: _areaName,
+          useCurrentLocation: !_hasManualArea,
+        ),
       ),
     );
 
-    if (!mounted || area == null) return;
+    if (!mounted || selection == null) return;
+
+    if (selection.useCurrentLocation) {
+      await _moveToCurrentLocation(force: true, saveAsPreference: true);
+      return;
+    }
+
+    final area = selection.area;
+    if (area == null) return;
 
     setState(() {
       _hasManualArea = true;
@@ -565,11 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 _mapController = controller;
                 _animateTo(_cameraTarget);
               },
-              onTap: (_) {
-                if (_selectedRestaurant != null) {
-                  setState(() => _selectedRestaurant = null);
-                }
-              },
+              onTap: (_) => _handleMapTap(),
               onCameraMove: _handleCameraMove,
               onCameraIdle: _handleCameraIdle,
               myLocationEnabled: false,
@@ -906,11 +996,20 @@ class _HomeScreenState extends State<HomeScreen> {
               left: 16,
               right: 16,
               bottom: 16,
-              child: _RestaurantPreviewCard(
-                restaurant: _selectedRestaurant!,
-                distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
-                onViewDetails: () =>
-                    _openRestaurantDetails(_selectedRestaurant!),
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {},
+                child: _RestaurantPreviewCard(
+                  restaurant: _selectedRestaurant!,
+                  distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
+                  isFavourite: _favouriteIds.contains(_selectedRestaurant!.id),
+                  isUpdatingFavourite: _updatingFavouriteIds.contains(
+                    _selectedRestaurant!.id,
+                  ),
+                  onFavourite: () => _toggleFavourite(_selectedRestaurant!),
+                  onViewDetails: () =>
+                      _openRestaurantDetails(_selectedRestaurant!),
+                ),
               ),
             ),
         ],
@@ -922,12 +1021,22 @@ class _HomeScreenState extends State<HomeScreen> {
             await Navigator.of(
               context,
             ).push(MaterialPageRoute(builder: (_) => const DirectoryScreen()));
-            if (mounted) await _initializeMapLocation();
+            if (mounted) {
+              await Future.wait([
+                _initializeMapLocation(),
+                _loadFavouriteIds(),
+              ]);
+            }
           } else if (index == 3) {
             await Navigator.of(
               context,
             ).push(MaterialPageRoute(builder: (_) => const FavouritesScreen()));
-            if (mounted) await _initializeMapLocation();
+            if (mounted) {
+              await Future.wait([
+                _initializeMapLocation(),
+                _loadFavouriteIds(),
+              ]);
+            }
           } else if (index == 4) {
             await Navigator.of(context).push(
               MaterialPageRoute(
@@ -971,6 +1080,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       ),
     );
+    if (mounted) await _loadFavouriteIds();
   }
 }
 
@@ -1454,11 +1564,17 @@ class _RestaurantPreviewCard extends StatelessWidget {
   const _RestaurantPreviewCard({
     required this.restaurant,
     required this.distanceKm,
+    required this.isFavourite,
+    required this.isUpdatingFavourite,
+    required this.onFavourite,
     required this.onViewDetails,
   });
 
   final Restaurant restaurant;
   final double distanceKm;
+  final bool isFavourite;
+  final bool isUpdatingFavourite;
+  final VoidCallback onFavourite;
   final VoidCallback onViewDetails;
 
   String get _typeLabel {
@@ -1594,11 +1710,15 @@ class _RestaurantPreviewCard extends StatelessWidget {
                 height: 32,
                 child: IconButton(
                   padding: EdgeInsets.zero,
-                  onPressed: () {},
-                  icon: const Icon(
-                    Icons.favorite_border_rounded,
+                  onPressed: isUpdatingFavourite ? null : onFavourite,
+                  icon: Icon(
+                    isFavourite
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
                     size: 20,
-                    color: Color(0xFF8FA4C5),
+                    color: isFavourite
+                        ? const Color(0xFFFF2D6F)
+                        : const Color(0xFF8FA4C5),
                   ),
                 ),
               ),
