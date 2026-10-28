@@ -1,13 +1,18 @@
-{"dart.analysisExcludedFolders": [
-  "nom-nom-mobile/build",
-  "nom-nom-mobile/.dart_tool"
-],
-"files.exclude": {
-  "**/build": true,
-  "**/.dart_tool": true
-},
-"search.exclude": {
-  "**/build": true,
-  "**/.dart_tool": true
-}
+{
+  "dart.analysisExcludedFolders": [
+    "nom-nom-mobile/build",
+    "nom-nom-mobile/.dart_tool"
+  ],
+  "dart.flutterSdkPath": "~/Desktop/flutter",
+  "dart.flutterSdkPaths": [
+    "/Users/angelleong/Desktop/flutter"
+  ],
+  "files.exclude": {
+    "**/build": true,
+    "**/.dart_tool": true
+  },
+  "search.exclude": {
+    "**/build": true,
+    "**/.dart_tool": true
+  }
 }
