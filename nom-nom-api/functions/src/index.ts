@@ -9,6 +9,7 @@ import {
   RecommendationRetrievalError,
   RecommendationValidationError,
   orchestrateRecommendation,
+  toPublicRecommendationResponse,
 } from "./recommendation/index.js";
 
 const placesApiKey = defineSecret("PLACES_API_KEY");
@@ -156,7 +157,7 @@ export const recommendRestaurantsV1 = onCall(
     }
 
     try {
-      return await orchestrateRecommendation(
+      const internal = await orchestrateRecommendation(
         request.auth.uid,
         request.data,
         {
@@ -168,6 +169,7 @@ export const recommendRestaurantsV1 = onCall(
           placesTransport: new GooglePlacesClient(placesApiKey.value()),
         },
       );
+      return toPublicRecommendationResponse(internal);
     } catch (error) {
       if (error instanceof RecommendationValidationError) {
         throw new HttpsError("invalid-argument", error.message);

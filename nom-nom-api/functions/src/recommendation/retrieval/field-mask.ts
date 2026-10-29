@@ -15,6 +15,7 @@ export const recommendationPlacesFieldMask = [
   "places.priceLevel",
   "places.priceRange",
   "places.currentOpeningHours",
+  "places.photos",
 ].join(",");
 
 export const recommendationTextPlacesFieldMask = [

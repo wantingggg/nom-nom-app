@@ -8,7 +8,12 @@ import {
 
 type FetchLike = (
   input: string,
-  init: {method: string; headers: Record<string, string>; body: string},
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body: string;
+    signal?: AbortSignal;
+  },
 ) => Promise<{ok: boolean; status: number; text(): Promise<string>}>;
 
 /**
@@ -27,21 +32,24 @@ export class GooglePlacesClient implements PlacesTransport {
   searchNearby(
     body: NearbySearchBody,
     fieldMask: string,
+    signal?: AbortSignal,
   ): Promise<GooglePlacesPage> {
-    return this.post("places:searchNearby", body, fieldMask);
+    return this.post("places:searchNearby", body, fieldMask, signal);
   }
 
   searchText(
     body: TextSearchBody,
     fieldMask: string,
+    signal?: AbortSignal,
   ): Promise<GooglePlacesPage> {
-    return this.post("places:searchText", body, fieldMask);
+    return this.post("places:searchText", body, fieldMask, signal);
   }
 
   private async post(
     method: string,
     body: NearbySearchBody | TextSearchBody,
     fieldMask: string,
+    signal?: AbortSignal,
   ): Promise<GooglePlacesPage> {
     const response = await this.fetchImpl(
       `https://places.googleapis.com/v1/${method}`,
@@ -53,6 +61,7 @@ export class GooglePlacesClient implements PlacesTransport {
           "X-Goog-FieldMask": fieldMask,
         },
         body: JSON.stringify(body),
+        signal,
       },
     );
     const responseText = await response.text();

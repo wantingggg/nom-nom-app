@@ -2,6 +2,7 @@
 import {
   GoogleMoneyEvidence,
   GoogleOpeningHoursEvidence,
+  GooglePhotoAttributionEvidence,
   GooglePriceRangeEvidence,
   RestaurantCandidate,
 } from "../contracts.js";
@@ -64,6 +65,27 @@ function openingHours(value: unknown): GoogleOpeningHoursEvidence | null {
   };
 }
 
+/** Keeps only the first opaque Google photo resource name for later loading. */
+function firstPhotoName(value: unknown): string | null {
+  if (!Array.isArray(value) || value.length === 0) return null;
+  return string(object(value[0])?.name);
+}
+
+/** Preserves valid author credits attached to the first Google photo. */
+function firstPhotoAttributions(
+  value: unknown,
+): GooglePhotoAttributionEvidence[] {
+  if (!Array.isArray(value) || value.length === 0) return [];
+  const attributions = object(value[0])?.authorAttributions;
+  if (!Array.isArray(attributions)) return [];
+  return attributions.flatMap((value) => {
+    const attribution = object(value);
+    const displayName = string(attribution?.displayName);
+    if (displayName === null) return [];
+    return [{displayName, uri: string(attribution?.uri)}];
+  });
+}
+
 /** Normalizes one Places API search result into Phase 1 candidate evidence. */
 export function normalizeGooglePlace(value: unknown): RestaurantCandidate {
   const raw = object(value) ?? {};
@@ -82,6 +104,8 @@ export function normalizeGooglePlace(value: unknown): RestaurantCandidate {
     priceRange: priceRange(raw.priceRange),
     priceLevel: string(raw.priceLevel),
     formattedAddress: string(raw.formattedAddress),
+    photoName: firstPhotoName(raw.photos),
+    photoAttributions: firstPhotoAttributions(raw.photos),
     openingHours: openingHours(raw.currentOpeningHours),
   };
 }

@@ -169,6 +169,11 @@ export interface GooglePriceRangeEvidence {
   endPrice?: GoogleMoneyEvidence | null;
 }
 
+export interface GooglePhotoAttributionEvidence {
+  displayName: string;
+  uri: string | null;
+}
+
 export type GoogleBusinessStatus =
   | "OPERATIONAL"
   | "CLOSED_TEMPORARILY"
@@ -188,6 +193,8 @@ export interface RestaurantCandidate {
   priceRange?: GooglePriceRangeEvidence | null;
   priceLevel?: string | null;
   formattedAddress?: string | null;
+  photoName?: string | null;
+  photoAttributions?: GooglePhotoAttributionEvidence[];
   openingHours?: GoogleOpeningHoursEvidence | null;
 }
 

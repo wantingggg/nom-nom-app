@@ -68,9 +68,9 @@ export interface GooglePlacesPage {
 }
 
 export interface PlacesTransport {
-  searchNearby(body: NearbySearchBody, fieldMask: string):
+  searchNearby(body: NearbySearchBody, fieldMask: string, signal?: AbortSignal):
     Promise<GooglePlacesPage>;
-  searchText(body: TextSearchBody, fieldMask: string):
+  searchText(body: TextSearchBody, fieldMask: string, signal?: AbortSignal):
     Promise<GooglePlacesPage>;
 }
 

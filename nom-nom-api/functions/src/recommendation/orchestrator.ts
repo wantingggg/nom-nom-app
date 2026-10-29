@@ -592,19 +592,35 @@ function retrievalError(error: unknown): RecommendationRetrievalError {
   );
 }
 
-async function withTimeout<T>(promise: Promise<T>, milliseconds: number):
-  Promise<T> {
+async function withRetrievalDeadline<T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  milliseconds: number,
+): Promise<T> {
+  const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let timedOut = false;
   try {
     return await Promise.race([
-      promise,
+      operation(controller.signal),
       new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new RecommendationRetrievalError(
-          "timeout",
-          "Restaurant candidate retrieval timed out.",
-        )), milliseconds);
+        timer = setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+          reject(new RecommendationRetrievalError(
+            "timeout",
+            "Restaurant candidate retrieval timed out.",
+          ));
+        }, milliseconds);
       }),
     ]);
+  } catch (error) {
+    if (timedOut) {
+      throw new RecommendationRetrievalError(
+        "timeout",
+        "Restaurant candidate retrieval timed out.",
+      );
+    }
+    throw error;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -745,13 +761,15 @@ export async function orchestrateRecommendation(
   const preferences = interpretPreferences({...request, candidates: []});
   let retrieval: RecommendationRetrievalResult;
   try {
-    retrieval = await withTimeout(retrieveRecommendationCandidates({
-      mode: input.mode,
-      preferences,
-      searchQuery: input.searchQuery,
-      languageCode: "en",
-      regionCode: "MY",
-    }, dependencies.placesTransport), dependencies.retrievalTimeoutMs ?? 12000);
+    retrieval = await withRetrievalDeadline((signal) =>
+      retrieveRecommendationCandidates({
+        mode: input.mode,
+        preferences,
+        searchQuery: input.searchQuery,
+        languageCode: "en",
+        regionCode: "MY",
+      }, dependencies.placesTransport, undefined, signal),
+    dependencies.retrievalTimeoutMs ?? 12000);
   } catch (error) {
     throw retrievalError(error);
   }

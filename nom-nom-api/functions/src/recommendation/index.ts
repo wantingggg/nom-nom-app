@@ -7,5 +7,6 @@ export * from "./eligibility.js";
 export * from "./foundation.js";
 export * from "./orchestrator.js";
 export * from "./preferences.js";
+export * from "./public-response.js";
 export * from "./retrieval/index.js";
 export * from "./topsis.js";

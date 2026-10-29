@@ -8,6 +8,10 @@ import {
   orchestrateRecommendation,
   validateRecommendationCallableRequest,
 } from "../src/recommendation/orchestrator.js";
+import {toPublicRecommendationResponse}
+  from "../src/recommendation/public-response.js";
+import {GooglePlacesClient}
+  from "../src/recommendation/retrieval/google-places-client.js";
 import {
   GooglePlacesPage,
   PlacesTransport,
@@ -111,6 +115,83 @@ test("orchestrator runs Profile, retrieval, CBF, AHP, and TOPSIS", async () => {
   assert.equal(response.diagnostics.cbf.eligible, 2);
 });
 
+test("public response keeps compact original display evidence", async () => {
+  const internal = await orchestrateRecommendation("user-1", {
+    mode: "directory",
+    origin,
+    directory: {budget: {kind: "up_to", amountMyr: 30}},
+  }, dependencies([
+    place("display", {
+      formattedAddress: "1 Test Street",
+      types: ["restaurant", "japanese_restaurant"],
+      rating: 4.7,
+      userRatingCount: 321,
+      priceRange: {
+        startPrice: {currencyCode: "MYR", units: 15},
+        endPrice: {currencyCode: "MYR", units: 30},
+      },
+      currentOpeningHours: {openNow: true},
+      photos: [{
+        name: "places/display/photos/photo-1",
+        authorAttributions: [{
+          displayName: "Display Photographer",
+          uri: "https://example.com/display-photographer",
+        }],
+      }],
+    }),
+  ], {cuisinePreferences: ["japanese"]}));
+  const response = toPublicRecommendationResponse(internal);
+  assert.doesNotThrow(() => JSON.stringify(response));
+  assert.equal(response.mainResults.length, 1);
+  const item = response.mainResults[0];
+  assert.equal(item.restaurant.placeId, "display");
+  assert.equal(item.restaurant.formattedAddress, "1 Test Street");
+  assert.equal(item.restaurant.rating, 4.7);
+  assert.equal(item.restaurant.userRatingCount, 321);
+  assert.equal(item.restaurant.priceRange?.endPrice?.units, 30);
+  assert.equal(item.restaurant.openingHours?.openNow, true);
+  assert.equal(item.restaurant.photoName, "places/display/photos/photo-1");
+  assert.deepEqual(item.restaurant.photoAttributions, [{
+    displayName: "Display Photographer",
+    uri: "https://example.com/display-photographer",
+  }]);
+  assert.equal(item.distanceKm, 0);
+  assert.ok(item.cuisineEvidence.some((value) => value.score === 10));
+  assert.ok(item.priceAssessments.some(
+    (value) => value.classification === "likely_within_budget",
+  ));
+  assert.equal("evaluation" in item, false);
+  assert.equal("criteria" in item, false);
+  assert.equal("excluded" in response, false);
+  assert.equal("ahp" in response, false);
+  assert.equal("topsisCalculation" in response, false);
+  assert.equal("diagnostics" in response, false);
+});
+
+test("public response preserves missing Google values as null", async () => {
+  const internal = await orchestrateRecommendation("user-1", {
+    mode: "directory",
+    origin,
+  }, dependencies([
+    place("missing", {
+      rating: undefined,
+      userRatingCount: undefined,
+    }),
+  ]));
+  const response = toPublicRecommendationResponse(internal);
+  const item = response.mainResults[0];
+  assert.equal(item.restaurant.rating, null);
+  assert.equal(item.restaurant.userRatingCount, null);
+  assert.equal(item.restaurant.priceRange, null);
+  assert.equal(item.restaurant.priceLevel, null);
+  assert.equal(item.restaurant.openingHours, null);
+  assert.equal(item.restaurant.photoName, null);
+  assert.deepEqual(item.restaurant.photoAttributions, []);
+  assert.ok(item.caveats.includes("rating_unavailable"));
+  assert.ok(item.caveats.includes("price_unavailable"));
+  assert.equal("rankingValue" in item, false);
+});
+
 test("mandatory saved Halal cannot be disabled by the request", async () => {
   const response = await orchestrateRecommendation("user-1", {
     mode: "directory",
@@ -199,6 +280,24 @@ test("no eligible candidates is distinct from retrieval failure", async () => {
   );
 });
 
+test("public no-result response has aggregate exclusions", async () => {
+  const internal = await orchestrateRecommendation("user-1", {
+    mode: "directory",
+    origin,
+    directory: {minimumRating: 5},
+  }, dependencies([place("low", {rating: 4})]));
+  const response = toPublicRecommendationResponse(internal);
+  assert.equal(response.status, "no_eligible_candidates");
+  assert.equal(response.mainResults.length, 0);
+  assert.equal(response.alternatives.length, 0);
+  assert.equal(response.counts.excluded, 1);
+  assert.equal(
+    response.exclusionReasons.rating_missing_or_below_minimum,
+    1,
+  );
+  assert.equal("excluded" in response, false);
+});
+
 test("conflicting AHP priorities return a structured response", async () => {
   const response = await orchestrateRecommendation("user-1", {
     mode: "directory",
@@ -223,6 +322,74 @@ test("conflicting AHP priorities return a structured response", async () => {
   if (response.status === "priority_conflict") {
     assert.equal(response.error.code, "priority_conflict");
   }
+  const publicResponse = toPublicRecommendationResponse(response);
+  assert.equal(publicResponse.status, "priority_conflict");
+  assert.equal(publicResponse.error?.code, "priority_conflict");
+  assert.equal("ahp" in publicResponse, false);
+  assert.equal("matrix" in (publicResponse.error ?? {}), false);
+});
+
+test("retrieval deadline aborts fetch and prevents later calls", async () => {
+  let calls = 0;
+  let observedSignal: AbortSignal | undefined;
+  const transport: PlacesTransport = {
+    searchNearby: async (body, mask, signal) => {
+      void body;
+      void mask;
+      calls += 1;
+      observedSignal = signal;
+      return new Promise((resolve, reject) => {
+        void resolve;
+        signal?.addEventListener("abort", () => {
+          reject(new DOMException("Aborted", "AbortError"));
+        }, {once: true});
+      });
+    },
+    searchText: async () => ({places: []}),
+  };
+  await assert.rejects(
+    orchestrateRecommendation("user-1", {
+      mode: "ai",
+      origin,
+    }, {
+      loadProfile: async () => ({exists: false, data: undefined}),
+      placesTransport: transport,
+      retrievalTimeoutMs: 5,
+    }),
+    (error: unknown) => error instanceof RecommendationRetrievalError &&
+      error.kind === "timeout",
+  );
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(observedSignal?.aborted, true);
+  assert.equal(calls, 1);
+});
+
+test("Google Places client passes AbortSignal to fetch", async () => {
+  let fetchSignal: AbortSignal | undefined;
+  const client = new GooglePlacesClient("test-key", async (url, init) => {
+    void url;
+    fetchSignal = init.signal;
+    return new Promise((resolve, reject) => {
+      void resolve;
+      init.signal?.addEventListener("abort", () => {
+        reject(new DOMException("Aborted", "AbortError"));
+      }, {once: true});
+    });
+  });
+  const controller = new AbortController();
+  const request = client.searchNearby({
+    includedTypes: ["restaurant"],
+    maxResultCount: 20,
+    locationRestriction: {
+      circle: {center: {latitude: 3, longitude: 101}, radius: 5000},
+    },
+    rankPreference: "DISTANCE",
+  }, "places.id", controller.signal);
+  controller.abort();
+  await assert.rejects(request, (error: unknown) =>
+    error instanceof DOMException && error.name === "AbortError");
+  assert.equal(fetchSignal, controller.signal);
+  assert.equal(fetchSignal?.aborted, true);
 });
 
 test("runtime validation rejects client profile and unsupported enums", () => {

@@ -47,7 +47,9 @@ async function executeCall(
   strategy: RetrievalStrategy,
   transport: PlacesTransport,
   pageToken?: string,
+  signal?: AbortSignal,
 ): Promise<GooglePlacesPage> {
+  signal?.throwIfAborted();
   if (strategy.kind === "nearby") {
     if (strategy.nearbyBody === undefined) {
       throw new Error(`Strategy ${strategy.id} has no Nearby Search body.`);
@@ -55,6 +57,7 @@ async function executeCall(
     return transport.searchNearby(
       strategy.nearbyBody,
       recommendationPlacesFieldMask,
+      signal,
     );
   }
 
@@ -64,7 +67,7 @@ async function executeCall(
   return transport.searchText({
     ...strategy.textBody,
     ...(pageToken === undefined ? {} : {pageToken}),
-  }, recommendationTextPlacesFieldMask);
+  }, recommendationTextPlacesFieldMask, signal);
 }
 
 /** Records response evidence and returns a possible next Text Search page. */
@@ -96,6 +99,7 @@ export async function retrieveRecommendationCandidates(
   request: RecommendationRetrievalRequest,
   transport: PlacesTransport,
   config: RetrievalConfig = defaultRetrievalConfig,
+  signal?: AbortSignal,
 ): Promise<RecommendationRetrievalResult> {
   const maximumCalls = request.mode === "directory" ?
     config.directoryMaximumCalls : config.aiMaximumCalls;
@@ -108,11 +112,12 @@ export async function retrieveRecommendationCandidates(
 
   // Give each strategy one request before spending calls on pagination.
   for (const strategy of strategies) {
+    signal?.throwIfAborted();
     if (
       callsUsed >= maximumCalls ||
       candidates.size >= config.targetUniqueCandidates
     ) break;
-    const response = await executeCall(strategy, transport);
+    const response = await executeCall(strategy, transport, undefined, signal);
     callsUsed += 1;
     const nextPage = recordPage(strategy, 1, response, candidates, calls);
     if (nextPage !== null) pendingPages.push(nextPage);
@@ -123,12 +128,14 @@ export async function retrieveRecommendationCandidates(
     callsUsed < maximumCalls &&
     candidates.size < config.targetUniqueCandidates
   ) {
+    signal?.throwIfAborted();
     const pending = pendingPages.shift();
     if (pending === undefined) break;
     const response = await executeCall(
       pending.strategy,
       transport,
       pending.token,
+      signal,
     );
     callsUsed += 1;
     const nextPage = recordPage(

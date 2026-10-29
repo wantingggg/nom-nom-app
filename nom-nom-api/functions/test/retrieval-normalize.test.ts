@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {normalizeGooglePlace}
   from "../src/recommendation/retrieval/normalize.js";
+import {recommendationPlacesFieldMask}
+  from "../src/recommendation/retrieval/field-mask.js";
+
+test("recommendation retrieval requests one Google photo reference", () => {
+  assert.ok(recommendationPlacesFieldMask.includes("places.photos"));
+});
 
 test("normalization preserves Google evidence", () => {
   const candidate = normalizeGooglePlace({
@@ -24,6 +30,20 @@ test("normalization preserves Google evidence", () => {
       nextCloseTime: "2026-10-28T14:00:00Z",
       weekdayDescriptions: ["Wednesday: 10:00 AM – 10:00 PM"],
     },
+    photos: [
+      {
+        name: "places/place-1/photos/photo-1",
+        authorAttributions: [
+          {
+            displayName: "Example Photographer",
+            uri: "https://example.com/photographer",
+          },
+          {displayName: "Second Photographer"},
+          {uri: "https://example.com/missing-name"},
+        ],
+      },
+      {name: "places/place-1/photos/photo-2"},
+    ],
   });
 
   assert.equal(candidate.placeId, "place-1");
@@ -31,6 +51,14 @@ test("normalization preserves Google evidence", () => {
   assert.equal(candidate.userRatingCount, 321);
   assert.equal(candidate.priceRange?.endPrice?.units, "35");
   assert.equal(candidate.openingHours?.openNow, true);
+  assert.equal(candidate.photoName, "places/place-1/photos/photo-1");
+  assert.deepEqual(candidate.photoAttributions, [
+    {
+      displayName: "Example Photographer",
+      uri: "https://example.com/photographer",
+    },
+    {displayName: "Second Photographer", uri: null},
+  ]);
 });
 
 test("missing numeric evidence stays unknown instead of becoming zero", () => {
@@ -40,4 +68,6 @@ test("missing numeric evidence stays unknown instead of becoming zero", () => {
   assert.equal(candidate.priceRange, null);
   assert.equal(candidate.priceLevel, null);
   assert.equal(candidate.openingHours, null);
+  assert.equal(candidate.photoName, null);
+  assert.deepEqual(candidate.photoAttributions, []);
 });
