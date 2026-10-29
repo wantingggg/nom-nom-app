@@ -2,18 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../config/feature_flags.dart';
 import '../../models/malaysian_area.dart';
+import '../../models/recommendation_request.dart';
+import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/location_service.dart';
+import '../../services/recommendation_service.dart';
 import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
+import 'directory_recommendation_adapter.dart';
 
 enum _DirectorySort { bestMatch, topRated, nearest }
 
@@ -39,12 +45,17 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   static const _halalFilterId = 'halal';
 
   final RestaurantService _restaurantService = RestaurantService();
+  final RecommendationService _recommendationService = RecommendationService();
   final TextEditingController _searchController = TextEditingController();
   final Set<String> _favourites = {};
   final Set<String> _updatingFavouriteIds = {};
 
   List<Restaurant> _restaurants = const [];
+  Map<String, RecommendationResultItem> _recommendations = const {};
   LatLng _searchCenter = _fallbackCenter;
+  RecommendationOriginSource _originSource =
+      RecommendationOriginSource.selectedArea;
+  String _originLabel = 'Bandar Sunway (default search area)';
   List<String> _profileCuisineIds = const [];
   double? _profileBudget;
   double _radiusKm = 5;
@@ -97,6 +108,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
       _radiusKm = savedDistance?.clamp(1, 50) ?? 5;
       _searchCenter = area?.location ?? _fallbackCenter;
+      if (area != null) {
+        _originSource = RecommendationOriginSource.selectedArea;
+        _originLabel = area.name;
+      }
       _favourites
         ..clear()
         ..addAll(favourites.map((restaurant) => restaurant.id));
@@ -105,6 +120,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         try {
           final position = await LocationService().requestCurrentPosition();
           _searchCenter = LatLng(position.latitude, position.longitude);
+          _originSource = RecommendationOriginSource.gps;
+          _originLabel = 'Current location';
         } catch (_) {}
       }
     } catch (_) {}
@@ -162,29 +179,61 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
     });
 
     try {
-      final restaurants = await _restaurantService.findNearby(
-        latitude: _searchCenter.latitude,
-        longitude: _searchCenter.longitude,
-        radiusMeters: _radiusKm * 1000,
-        query: _searchQuery,
-        cuisineIds:
-            _selectedCuisineId == 'all' || _selectedCuisineId == _halalFilterId
-            ? const []
-            : [_selectedCuisineId],
-        minimumRating: double.tryParse(_ratingOption),
-        maxBudget: _optionAmount(_budgetOption),
-        strictHalal: _strictHalal || _selectedCuisineId == _halalFilterId,
+      final result = await loadDirectoryRestaurants(
+        recommendationEnabled: FeatureFlags.recommendationPipelineV1,
+        loadLegacy: () => _restaurantService.findNearby(
+          latitude: _searchCenter.latitude,
+          longitude: _searchCenter.longitude,
+          radiusMeters: _radiusKm * 1000,
+          query: _searchQuery,
+          cuisineIds:
+              _selectedCuisineId == 'all' ||
+                  _selectedCuisineId == _halalFilterId
+              ? const []
+              : [_selectedCuisineId],
+          minimumRating: double.tryParse(_ratingOption),
+          maxBudget: _optionAmount(_budgetOption),
+          strictHalal: _strictHalal || _selectedCuisineId == _halalFilterId,
+        ),
+        loadRecommendations: () => _recommendationService.recommend(
+          DirectoryRecommendationAdapter.request(
+            origin: RecommendationOrigin(
+              source: _originSource,
+              latitude: _searchCenter.latitude,
+              longitude: _searchCenter.longitude,
+              label: _originLabel,
+            ),
+            selectedCuisineId: _selectedCuisineId,
+            halalFilterId: _halalFilterId,
+            budgetMyr: _optionAmount(_budgetOption),
+            minimumRating: double.tryParse(_ratingOption),
+            halalRequired: _strictHalal,
+            searchQuery: _searchQuery,
+          ),
+        ),
       );
 
       if (!mounted || requestId != _requestId) return;
       setState(() {
-        _restaurants = restaurants;
+        _restaurants = result.restaurants;
+        _recommendations = result.recommendations;
         _isLoading = false;
+        _errorMessage = _responseMessage(result.response);
+      });
+      _showRetrievalWarnings(result.response?.retrievalWarnings ?? const []);
+    } on RecommendationServiceException catch (error) {
+      if (!mounted || requestId != _requestId) return;
+      setState(() {
+        _restaurants = const [];
+        _recommendations = const {};
+        _isLoading = false;
+        _errorMessage = error.message;
       });
     } on RestaurantServiceException catch (error) {
       if (!mounted || requestId != _requestId) return;
       setState(() {
         _restaurants = const [];
+        _recommendations = const {};
         _isLoading = false;
         _errorMessage = error.message;
       });
@@ -193,6 +242,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
   List<Restaurant> get _sortedRestaurants {
     final results = [..._restaurants];
+    if (FeatureFlags.recommendationPipelineV1) {
+      return _sortRecommendations(results);
+    }
     switch (_sort) {
       case _DirectorySort.bestMatch:
         results.sort((a, b) => _matchScore(b).compareTo(_matchScore(a)));
@@ -207,6 +259,67 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         results.sort((a, b) => _distanceKm(a).compareTo(_distanceKm(b)));
     }
     return results;
+  }
+
+  List<Restaurant> _sortRecommendations(List<Restaurant> results) {
+    int group(Restaurant restaurant) =>
+        _recommendations[restaurant.id]?.budgetGroup == 'alternative' ? 1 : 0;
+
+    results.sort((a, b) {
+      final grouped = group(a).compareTo(group(b));
+      if (grouped != 0) return grouped;
+      switch (_sort) {
+        case _DirectorySort.bestMatch:
+          return (_recommendations[a.id]?.displayPosition ?? 0).compareTo(
+            _recommendations[b.id]?.displayPosition ?? 0,
+          );
+        case _DirectorySort.topRated:
+          final rating = (b.rating ?? -1).compareTo(a.rating ?? -1);
+          if (rating != 0) return rating;
+          final reviewsA = _recommendations[a.id]?.restaurant.userRatingCount;
+          final reviewsB = _recommendations[b.id]?.restaurant.userRatingCount;
+          return (reviewsB ?? -1).compareTo(reviewsA ?? -1);
+        case _DirectorySort.nearest:
+          final distanceA =
+              _recommendations[a.id]?.distanceKm ?? _distanceKm(a);
+          final distanceB =
+              _recommendations[b.id]?.distanceKm ?? _distanceKm(b);
+          return distanceA.compareTo(distanceB);
+      }
+    });
+    return results;
+  }
+
+  String? _responseMessage(RecommendationResponse? response) {
+    if (response == null ||
+        response.mainResults.isNotEmpty ||
+        response.alternatives.isNotEmpty) {
+      return null;
+    }
+    return switch (response.status) {
+      RecommendationResponseStatus.priorityConflict =>
+        response.error?.message ?? 'The selected priorities conflict.',
+      RecommendationResponseStatus.ahpSolverFailure ||
+      RecommendationResponseStatus.ahpValidationFailure =>
+        'These recommendations could not be ranked. Please try again.',
+      _ => 'No restaurants match these filters nearby.',
+    };
+  }
+
+  void _showRetrievalWarnings(List<String> warnings) {
+    if (!mounted || warnings.isEmpty) return;
+    final message = warnings.contains('google_nearby_radius_capped')
+        ? 'Google search coverage was limited to 50 km.'
+        : warnings.contains('halal_type_discovery_not_exhaustive')
+        ? 'Google-listed Halal discovery may not include every restaurant.'
+        : null;
+    if (message == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
+    });
   }
 
   int _matchScore(Restaurant restaurant) {
@@ -436,10 +549,13 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                   separatorBuilder: (_, _) => const SizedBox(height: 16),
                   itemBuilder: (context, index) {
                     final restaurant = restaurants[index];
-                    return _RestaurantDirectoryCard(
+                    final recommendation = _recommendations[restaurant.id];
+                    return DirectoryRestaurantCard(
                       restaurant: restaurant,
-                      distanceKm: _distanceKm(restaurant),
+                      distanceKm:
+                          recommendation?.distanceKm ?? _distanceKm(restaurant),
                       matchScore: _matchScore(restaurant),
+                      recommendation: recommendation,
                       isFavourite: _favourites.contains(restaurant.id),
                       isUpdatingFavourite: _updatingFavouriteIds.contains(
                         restaurant.id,
@@ -1148,11 +1264,13 @@ class _FilterDropdownState extends State<_FilterDropdown> {
   }
 }
 
-class _RestaurantDirectoryCard extends StatelessWidget {
-  const _RestaurantDirectoryCard({
+class DirectoryRestaurantCard extends StatelessWidget {
+  const DirectoryRestaurantCard({
+    super.key,
     required this.restaurant,
     required this.distanceKm,
     required this.matchScore,
+    required this.recommendation,
     required this.isFavourite,
     required this.isUpdatingFavourite,
     required this.onFavourite,
@@ -1162,6 +1280,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
   final Restaurant restaurant;
   final double distanceKm;
   final int matchScore;
+  final RecommendationResultItem? recommendation;
   final bool isFavourite;
   final bool isUpdatingFavourite;
   final VoidCallback onFavourite;
@@ -1170,12 +1289,32 @@ class _RestaurantDirectoryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cuisine = RestaurantCuisineClassifier.classify(restaurant);
-    final isHalal = restaurant.types.contains('halal_restaurant');
+    final isHalal = recommendation == null
+        ? restaurant.types.contains('halal_restaurant')
+        : recommendation!.halalStatus == 'google_listed_halal';
+    final rating = recommendation == null
+        ? restaurant.rating
+        : recommendation!.restaurant.rating;
+    final reviewCount = recommendation == null
+        ? restaurant.userRatingCount
+        : recommendation!.restaurant.userRatingCount;
+    final percentage = DirectoryRecommendationAdapter.matchPercentage(
+      recommendation?.relativeCloseness,
+    );
+    final matchLabel = recommendation == null
+        ? '$matchScore% Match'
+        : percentage == null
+        ? 'Not ranked'
+        : '$percentage% Match';
+    final tip = recommendation?.explanations.isNotEmpty == true
+        ? recommendation!.explanations.first.text
+        : _tip(cuisine.label, distanceKm, matchScore);
 
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(24),
       child: InkWell(
+        key: ValueKey('directory-details-${restaurant.id}'),
         onTap: onTap,
         borderRadius: BorderRadius.circular(24),
         child: Container(
@@ -1200,7 +1339,10 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                   Positioned(
                     top: 10,
                     right: 10,
-                    child: _MatchBadge(score: matchScore),
+                    child: _MatchBadge(
+                      label: matchLabel,
+                      explainsTopsis: recommendation != null,
+                    ),
                   ),
                   Positioned(
                     right: 10,
@@ -1215,6 +1357,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                         width: 32,
                         height: 32,
                         child: IconButton(
+                          key: ValueKey('directory-favourite-${restaurant.id}'),
                           onPressed: isUpdatingFavourite ? null : onFavourite,
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints.tightFor(
@@ -1294,7 +1437,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 3),
                   Text(
-                    restaurant.rating?.toStringAsFixed(1) ?? 'New',
+                    rating?.toStringAsFixed(1) ?? 'No Google rating',
                     style: const TextStyle(
                       fontFamily: AppTheme.poppinsFont,
                       fontSize: 12,
@@ -1302,11 +1445,11 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                       color: Color(0xFFC45100),
                     ),
                   ),
-                  if (restaurant.userRatingCount > 0) ...[
+                  if (reviewCount != null) ...[
                     const SizedBox(width: 7),
                     Flexible(
                       child: Text(
-                        '(${restaurant.userRatingCount} reviews)',
+                        '($reviewCount reviews)',
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
@@ -1346,7 +1489,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                 children: [
                   if (isHalal) const _AttributeChip('Halal Restaurant'),
                   _AttributeChip(cuisine.label),
-                  if (restaurant.rating != null && restaurant.rating! >= 4.3)
+                  if (rating != null && rating >= 4.3)
                     const _AttributeChip('Highly Rated'),
                   if (distanceKm <= 2) const _AttributeChip('Nearby'),
                 ],
@@ -1375,9 +1518,7 @@ class _RestaurantDirectoryCard extends StatelessWidget {
                               text: 'Nom Nom Tip: ',
                               style: TextStyle(fontWeight: FontWeight.w700),
                             ),
-                            TextSpan(
-                              text: _tip(cuisine.label, distanceKm, matchScore),
-                            ),
+                            TextSpan(text: tip),
                           ],
                         ),
                         maxLines: 2,
@@ -1431,7 +1572,7 @@ class _DirectoryPhoto extends StatefulWidget {
 }
 
 class _DirectoryPhotoState extends State<_DirectoryPhoto> {
-  final RestaurantService _service = RestaurantService();
+  RestaurantService? _service;
   late Future<String?> _url;
 
   @override
@@ -1452,7 +1593,7 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
     final name = widget.restaurant.photoName;
     return name == null || name.isEmpty
         ? Future.value()
-        : _service.getPhotoUrl(name);
+        : (_service ??= RestaurantService()).getPhotoUrl(name);
   }
 
   @override
@@ -1462,12 +1603,26 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
       builder: (context, snapshot) {
         final url = snapshot.data;
         if (url == null || url.isEmpty) return const _PhotoFallback();
-        return Image.network(
-          url,
-          width: double.infinity,
-          height: double.infinity,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const _PhotoFallback(),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.network(
+              url,
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => const _PhotoFallback(),
+            ),
+            if (widget.restaurant.photoAttributions.isNotEmpty)
+              Positioned(
+                left: 7,
+                right: 52,
+                bottom: 7,
+                child: GooglePhotoAttributionLabel(
+                  attributions: widget.restaurant.photoAttributions,
+                ),
+              ),
+          ],
         );
       },
     );
@@ -1489,32 +1644,38 @@ class _PhotoFallback extends StatelessWidget {
 }
 
 class _MatchBadge extends StatelessWidget {
-  const _MatchBadge({required this.score});
+  const _MatchBadge({required this.label, required this.explainsTopsis});
 
-  final int score;
+  final String label;
+  final bool explainsTopsis;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
-            blurRadius: 7,
-            offset: const Offset(0, 2),
+    return Tooltip(
+      message: explainsTopsis
+          ? 'Relative ranking from the recommendation criteria, not an exact percentage of preferences satisfied.'
+          : 'Estimated match based on the current Directory preferences.',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 7,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.darkText,
           ),
-        ],
-      ),
-      child: Text(
-        '$score% Match',
-        style: const TextStyle(
-          fontFamily: AppTheme.poppinsFont,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: AppTheme.darkText,
         ),
       ),
     );

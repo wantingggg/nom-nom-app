@@ -10,6 +10,7 @@ import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../directory/directory_screen.dart';
 import '../home/home_screen.dart';
@@ -613,38 +614,51 @@ class _FavouritePhoto extends StatefulWidget {
 
 class _FavouritePhotoState extends State<_FavouritePhoto> {
   final RestaurantService _service = RestaurantService();
-  late Future<String?> _photoUrl;
+  late Future<ResolvedRestaurantPhoto?> _photo;
 
   @override
   void initState() {
     super.initState();
-    _photoUrl = _loadPhoto();
+    _photo = _loadPhoto();
   }
 
-  Future<String?> _loadPhoto() {
-    final name = widget.restaurant.photoName;
-    return name == null || name.isEmpty
-        ? Future<String?>.value()
-        : _service.getPhotoUrl(name);
-  }
+  Future<ResolvedRestaurantPhoto?> _loadPhoto() => resolveRestaurantPhoto(
+    restaurant: widget.restaurant,
+    loadUrl: _service.getPhotoUrl,
+    loadDetails: _service.getDetails,
+  );
 
   @override
   Widget build(BuildContext context) {
     final cuisine = RestaurantCuisineClassifier.classify(widget.restaurant);
-    return FutureBuilder<String?>(
-      future: _photoUrl,
+    return FutureBuilder<ResolvedRestaurantPhoto?>(
+      future: _photo,
       builder: (context, snapshot) {
-        final url = snapshot.data;
-        if (url == null || url.isEmpty) {
+        final photo = snapshot.data;
+        if (photo == null || photo.url.isEmpty) {
           return _FavouritePhotoFallback(emoji: cuisine.emoji);
         }
-        return Image.network(
-          url,
-          width: double.infinity,
-          height: double.infinity,
-          fit: BoxFit.cover,
-          errorBuilder: (_, _, _) =>
-              _FavouritePhotoFallback(emoji: cuisine.emoji),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Image.network(
+              photo.url,
+              width: double.infinity,
+              height: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) =>
+                  _FavouritePhotoFallback(emoji: cuisine.emoji),
+            ),
+            if (photo.attributions.isNotEmpty)
+              Positioned(
+                left: 6,
+                right: 6,
+                bottom: 6,
+                child: GooglePhotoAttributionLabel(
+                  attributions: photo.attributions,
+                ),
+              ),
+          ],
         );
       },
     );

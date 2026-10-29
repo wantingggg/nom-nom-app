@@ -6,6 +6,7 @@ import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/google_photo_attribution.dart';
 
 class RestaurantDetailsScreen extends StatefulWidget {
   const RestaurantDetailsScreen({
@@ -173,7 +174,10 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
     return [
       RestaurantPhotoReference(
         name: name,
-        attributionName: restaurant.photoAttribution,
+        attributionName:
+            restaurant.photoAttributions.firstOrNull?.displayName ??
+            restaurant.photoAttribution,
+        attributionUri: restaurant.photoAttributions.firstOrNull?.uri,
       ),
     ];
   }
@@ -269,13 +273,31 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
                                   ConnectionState.done,
                             );
                           }
-                          return Image.network(
-                            url,
-                            width: double.infinity,
-                            height: 256,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) =>
-                                _PhotoFallback(emoji: cuisine.emoji),
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.network(
+                                url,
+                                width: double.infinity,
+                                height: 256,
+                                fit: BoxFit.cover,
+                                errorBuilder: (_, _, _) =>
+                                    _PhotoFallback(emoji: cuisine.emoji),
+                              ),
+                              if (_attributions(
+                                widget.photos[index],
+                              ).isNotEmpty)
+                                Positioned(
+                                  left: 10,
+                                  right: 70,
+                                  bottom: 10,
+                                  child: GooglePhotoAttributionLabel(
+                                    attributions: _attributions(
+                                      widget.photos[index],
+                                    ),
+                                  ),
+                                ),
+                            ],
                           );
                         },
                       ),
@@ -435,23 +457,45 @@ class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
                 isLoading: snapshot.connectionState != ConnectionState.done,
               );
             }
-            return InteractiveViewer(
-              minScale: 1,
-              maxScale: 4,
-              child: Center(
-                child: Image.network(
-                  url,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, _, _) =>
-                      _PhotoFallback(emoji: widget.fallbackEmoji),
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                InteractiveViewer(
+                  minScale: 1,
+                  maxScale: 4,
+                  child: Center(
+                    child: Image.network(
+                      url,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, _, _) =>
+                          _PhotoFallback(emoji: widget.fallbackEmoji),
+                    ),
+                  ),
                 ),
-              ),
+                if (_attributions(widget.photos[index]).isNotEmpty)
+                  Positioned(
+                    left: 16,
+                    right: 16,
+                    bottom: 16,
+                    child: GooglePhotoAttributionLabel(
+                      attributions: _attributions(widget.photos[index]),
+                    ),
+                  ),
+              ],
             );
           },
         ),
       ),
     );
   }
+}
+
+List<RestaurantPhotoAttribution> _attributions(RestaurantPhotoReference photo) {
+  final name = photo.attributionName?.trim();
+  if (name == null || name.isEmpty) return const [];
+  return [
+    RestaurantPhotoAttribution(displayName: name, uri: photo.attributionUri),
+  ];
 }
 
 class _RestaurantHeading extends StatelessWidget {

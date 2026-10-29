@@ -10,6 +10,57 @@ class RestaurantServiceException implements Exception {
   String toString() => message;
 }
 
+class ResolvedRestaurantPhoto {
+  const ResolvedRestaurantPhoto({
+    required this.url,
+    required this.attributions,
+  });
+
+  final String url;
+  final List<RestaurantPhotoAttribution> attributions;
+}
+
+Future<ResolvedRestaurantPhoto?> resolveRestaurantPhoto({
+  required Restaurant restaurant,
+  required Future<String?> Function(String photoName) loadUrl,
+  required Future<RestaurantDetails> Function(String placeId) loadDetails,
+}) async {
+  final savedName = restaurant.photoName;
+  try {
+    final details = await loadDetails(restaurant.id);
+    if (details.photos.isNotEmpty) {
+      final photo = details.photos.first;
+      final url = await loadUrl(photo.name);
+      if (url != null && url.isNotEmpty) {
+        final name = photo.attributionName?.trim();
+        return ResolvedRestaurantPhoto(
+          url: url,
+          attributions: name == null || name.isEmpty
+              ? const []
+              : [
+                  RestaurantPhotoAttribution(
+                    displayName: name,
+                    uri: photo.attributionUri,
+                  ),
+                ],
+        );
+      }
+    }
+  } catch (_) {}
+
+  if (savedName == null || savedName.isEmpty) return null;
+  try {
+    final url = await loadUrl(savedName);
+    if (url == null || url.isEmpty) return null;
+    return ResolvedRestaurantPhoto(
+      url: url,
+      attributions: restaurant.photoAttributions,
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
 class RestaurantService {
   RestaurantService({FirebaseFunctions? functions})
     : _functions =

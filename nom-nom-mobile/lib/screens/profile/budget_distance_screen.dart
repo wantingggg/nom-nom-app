@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
+import '../../models/profile_preferences.dart';
 import '../../services/user_profile_service.dart';
 
 class BudgetDistanceScreen extends StatefulWidget {
@@ -12,6 +13,8 @@ class BudgetDistanceScreen extends StatefulWidget {
 class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
   double _budget = 25;
   double _distanceKm = 3;
+  bool _hasSavedBudget = false;
+  bool _hasSavedDistance = false;
   bool _isLoadingPreferences = true;
 
   @override
@@ -23,13 +26,22 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
   Future<void> _loadPreferences() async {
     var budget = _budget;
     var distanceKm = _distanceKm;
+    var hasSavedBudget = false;
+    var hasSavedDistance = false;
 
     try {
       final data = await UserProfileService().getCurrentUserProfile();
-      budget = (data['budgetPerPerson'] as num?)?.toDouble() ?? 25;
-      distanceKm = (data['preferredDistanceKm'] as num?)?.toDouble() ?? 3;
+      final preferences = ProfileRecommendationPreferences.fromFirestore(data);
+      if (preferences.budgetPerPerson != null) {
+        budget = preferences.budgetPerPerson!;
+        hasSavedBudget = true;
+      }
+      if (preferences.preferredDistanceKm != null) {
+        distanceKm = preferences.preferredDistanceKm!;
+        hasSavedDistance = true;
+      }
     } catch (_) {
-      // Keep the default budget and distance if Firestore cannot be reached.
+      // Keep the editor values without presenting them as saved preferences.
     }
 
     if (!mounted) return;
@@ -37,6 +49,8 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
     setState(() {
       _budget = budget;
       _distanceKm = distanceKm;
+      _hasSavedBudget = hasSavedBudget;
+      _hasSavedDistance = hasSavedDistance;
       _isLoadingPreferences = false;
     });
   }
@@ -168,7 +182,9 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
                     ),
                     children: [
                       TextSpan(
-                        text: 'RM ${_budget.round()}',
+                        text: _hasSavedBudget
+                            ? 'RM ${_budget.round()}'
+                            : 'Not set',
                         style: const TextStyle(
                           fontSize: 35,
                           fontWeight: FontWeight.w600,
@@ -202,6 +218,7 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
                   onChanged: (newValue) {
                     setState(() {
                       _budget = newValue;
+                      _hasSavedBudget = true;
                     });
                   },
                 ),
@@ -235,7 +252,9 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
                     ),
                     children: [
                       TextSpan(
-                        text: '${_distanceKm.round()} km',
+                        text: _hasSavedDistance
+                            ? '${_distanceKm.round()} km'
+                            : 'Not set',
                         style: const TextStyle(
                           fontSize: 35,
                           fontWeight: FontWeight.w600,
@@ -269,6 +288,7 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
                   onChanged: (newValue) {
                     setState(() {
                       _distanceKm = newValue;
+                      _hasSavedDistance = true;
                     });
                   },
                 ),

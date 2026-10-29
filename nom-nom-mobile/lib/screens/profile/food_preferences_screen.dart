@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
+import '../../models/profile_preferences.dart';
 import '../../services/user_profile_service.dart';
 
 class FoodPreferencesScreen extends StatefulWidget {
@@ -26,7 +27,7 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
     _Mood(id: 'cafe_dessert', label: 'Cafe & Dessert', emoji: '🍰'),
   ];
 
-  final Set<String> _selectedMoodIds = {'local_food', 'japanese'};
+  final Set<String> _selectedMoodIds = {};
 
   void _toggleMood(String id) {
     setState(() {
@@ -70,15 +71,15 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
 
     try {
       final data = await UserProfileService().getCurrentUserProfile();
-      final savedCuisines = data['cuisinePreferences'];
+      final preferences = ProfileRecommendationPreferences.fromFirestore(data);
       final savedDietaryPreferences = data['dietaryPreferences'];
 
-      isHalalRequired = data['halalRequired'] as bool? ?? false;
+      isHalalRequired = preferences.halalRequired ?? false;
 
-      if (savedCuisines is List) {
+      if (preferences.cuisineIds != null) {
         selectedCuisineIds
           ..clear()
-          ..addAll(List<String>.from(savedCuisines));
+          ..addAll(preferences.cuisineIds!);
       }
 
       if (savedDietaryPreferences is List) {
@@ -87,7 +88,7 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
           ..addAll(List<String>.from(savedDietaryPreferences));
       }
     } catch (_) {
-      // Keep the in-memory defaults if Firestore cannot be reached.
+      // Keep the last known in-memory values if Firestore cannot be reached.
     }
 
     if (!mounted) return;

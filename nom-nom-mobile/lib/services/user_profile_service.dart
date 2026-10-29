@@ -74,7 +74,7 @@ class UserProfileService {
                 .toList()
           : <Map<String, dynamic>>[];
       favourites.removeWhere((item) => item['id'] == restaurant.id);
-      favourites.insert(0, restaurant.toMap());
+      favourites.insert(0, restaurant.toFavouriteMap());
       transaction.set(reference, {
         'favouriteRestaurants': favourites,
         'updatedAt': FieldValue.serverTimestamp(),

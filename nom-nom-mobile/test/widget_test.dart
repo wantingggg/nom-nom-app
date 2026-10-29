@@ -7,6 +7,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SplashScreen()));
 
     expect(find.text('Nom Nom'), findsOneWidget);
-    expect(find.text('Create Account & Start'), findsOneWidget);
+    expect(find.text('Create an account'), findsOneWidget);
+    expect(find.text('Already have an account? Sign In'), findsOneWidget);
   });
 }

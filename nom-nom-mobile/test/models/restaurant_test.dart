@@ -25,7 +25,59 @@ void main() {
     expect(restaurant.rating, 4.6);
     expect(restaurant.priceLabel, 'RM 10–25');
     expect(restaurant.photoAttribution, 'Nom Nom Photographer');
+    expect(
+      restaurant.photoAttributions.single.displayName,
+      'Nom Nom Photographer',
+    );
     expect(restaurant.types, contains('cafe'));
+  });
+
+  test('favourite persistence excludes expiring Google photo references', () {
+    final restaurant = Restaurant.fromMap({
+      'id': 'place-photo',
+      'name': 'Photo Place',
+      'address': 'Bandar Sunway',
+      'latitude': 3.07,
+      'longitude': 101.6,
+      'userRatingCount': 5,
+      'photoName': 'places/place-photo/photos/old-reference',
+      'photoAttributions': [
+        {
+          'displayName': 'Photographer',
+          'uri': 'https://example.com/photographer',
+        },
+      ],
+      'types': ['restaurant'],
+    });
+
+    final saved = restaurant.toFavouriteMap();
+    expect(saved['id'], 'place-photo');
+    expect(saved.containsKey('photoName'), isFalse);
+    expect(saved.containsKey('photoAttribution'), isFalse);
+    expect(saved.containsKey('photoAttributions'), isFalse);
+  });
+
+  test('old favourites containing a photo name remain readable', () {
+    final restaurant = Restaurant.fromMap({
+      'id': 'legacy-favourite',
+      'name': 'Legacy Favourite',
+      'address': 'Subang Jaya',
+      'latitude': 3.08,
+      'longitude': 101.59,
+      'userRatingCount': 12,
+      'photoName': 'places/legacy-favourite/photos/old-reference',
+      'photoAttribution': 'Legacy Photographer',
+      'types': ['restaurant'],
+    });
+
+    expect(
+      restaurant.photoName,
+      'places/legacy-favourite/photos/old-reference',
+    );
+    expect(
+      restaurant.photoAttributions.single.displayName,
+      'Legacy Photographer',
+    );
   });
 
   test('falls back to a readable Malaysian price level', () {

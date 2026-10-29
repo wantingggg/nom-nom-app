@@ -12,6 +12,7 @@ class Restaurant {
     this.priceRange,
     this.photoName,
     this.photoAttribution,
+    this.photoAttributions = const [],
     this.primaryType,
   });
 
@@ -26,10 +27,24 @@ class Restaurant {
   final RestaurantPriceRange? priceRange;
   final String? photoName;
   final String? photoAttribution;
+  final List<RestaurantPhotoAttribution> photoAttributions;
   final String? primaryType;
   final List<String> types;
 
   factory Restaurant.fromMap(Map<String, dynamic> map) {
+    final rawAttributions = map['photoAttributions'];
+    final legacyAttribution = map['photoAttribution'] as String?;
+    final attributions = rawAttributions is List
+        ? rawAttributions
+              .whereType<Map>()
+              .map(
+                (value) => RestaurantPhotoAttribution.fromMap(
+                  Map<String, dynamic>.from(value),
+                ),
+              )
+              .where((value) => value.displayName.isNotEmpty)
+              .toList(growable: false)
+        : <RestaurantPhotoAttribution>[];
     return Restaurant(
       id: map['id'] as String? ?? '',
       name: map['name'] as String? ?? 'Unnamed restaurant',
@@ -41,7 +56,12 @@ class Restaurant {
       priceLevel: map['priceLevel'] as String?,
       priceRange: RestaurantPriceRange.fromMap(map['priceRange']),
       photoName: map['photoName'] as String?,
-      photoAttribution: map['photoAttribution'] as String?,
+      photoAttribution: legacyAttribution,
+      photoAttributions: attributions.isNotEmpty
+          ? attributions
+          : legacyAttribution == null || legacyAttribution.isEmpty
+          ? const []
+          : [RestaurantPhotoAttribution(displayName: legacyAttribution)],
       primaryType: map['primaryType'] as String?,
       types: (map['types'] as List?)?.whereType<String>().toList() ?? const [],
     );
@@ -60,9 +80,20 @@ class Restaurant {
       'priceRange': priceRange?.toMap(),
       'photoName': photoName,
       'photoAttribution': photoAttribution,
+      'photoAttributions': photoAttributions
+          .map((value) => value.toMap())
+          .toList(growable: false),
       'primaryType': primaryType,
       'types': types,
     };
+  }
+
+  Map<String, dynamic> toFavouriteMap() {
+    final map = toMap();
+    map.remove('photoName');
+    map.remove('photoAttribution');
+    map.remove('photoAttributions');
+    return map;
   }
 
   String get priceLabel {
@@ -84,6 +115,22 @@ class Restaurant {
         return 'Price not provided';
     }
   }
+}
+
+class RestaurantPhotoAttribution {
+  const RestaurantPhotoAttribution({required this.displayName, this.uri});
+
+  final String displayName;
+  final String? uri;
+
+  factory RestaurantPhotoAttribution.fromMap(Map<String, dynamic> map) {
+    return RestaurantPhotoAttribution(
+      displayName: map['displayName'] as String? ?? '',
+      uri: map['uri'] as String?,
+    );
+  }
+
+  Map<String, dynamic> toMap() => {'displayName': displayName, 'uri': uri};
 }
 
 class RestaurantDetails {
