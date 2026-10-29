@@ -1,8 +1,19 @@
 import {defineSecret} from "firebase-functions/params";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
+import {getApps, initializeApp} from "firebase-admin/app";
+import {getFirestore} from "firebase-admin/firestore";
+import {
+  GooglePlacesClient,
+  RecommendationProfileError,
+  RecommendationRetrievalError,
+  RecommendationValidationError,
+  orchestrateRecommendation,
+} from "./recommendation/index.js";
 
 const placesApiKey = defineSecret("PLACES_API_KEY");
+const adminApp = getApps()[0] ?? initializeApp();
+const firestore = getFirestore(adminApp);
 const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
 const textSearchUrl =
@@ -128,6 +139,65 @@ const generalFoodTypes = [
   "bakery",
   "dessert_shop",
 ];
+
+export const recommendRestaurantsV1 = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 30,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "You must be signed in to request recommendations.",
+      );
+    }
+
+    try {
+      return await orchestrateRecommendation(
+        request.auth.uid,
+        request.data,
+        {
+          loadProfile: async (userId) => {
+            const snapshot = await firestore.collection("users")
+              .doc(userId).get();
+            return {exists: snapshot.exists, data: snapshot.data()};
+          },
+          placesTransport: new GooglePlacesClient(placesApiKey.value()),
+        },
+      );
+    } catch (error) {
+      if (error instanceof RecommendationValidationError) {
+        throw new HttpsError("invalid-argument", error.message);
+      }
+      if (error instanceof RecommendationProfileError) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Your saved recommendation preferences need to be updated.",
+        );
+      }
+      if (error instanceof RecommendationRetrievalError) {
+        logger.warn("Recommendation candidate retrieval failed", {
+          kind: error.kind,
+          userId: request.auth.uid,
+        });
+        const code = error.kind === "rate_limited" ? "resource-exhausted" :
+          error.kind === "timeout" ? "deadline-exceeded" : "unavailable";
+        throw new HttpsError(code, error.message);
+      }
+      logger.error("Recommendation orchestration failed", {
+        userId: request.auth.uid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      });
+      throw new HttpsError(
+        "internal",
+        "Recommendations could not be prepared. Please try again.",
+      );
+    }
+  },
+);
 
 /**
  * Validates a numeric callable parameter.

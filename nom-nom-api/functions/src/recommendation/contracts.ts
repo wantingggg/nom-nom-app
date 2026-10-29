@@ -88,6 +88,17 @@ export type AhpPriorityStatement =
     otherCriterion: AhpCriterion;
     ratio?: number;
   }
+  | {
+    kind: "much_more_important_than";
+    criterion: AhpCriterion;
+    otherCriterion: AhpCriterion;
+  }
+  | {
+    kind: "times_as_important";
+    criterion: AhpCriterion;
+    otherCriterion: AhpCriterion;
+    ratio: number;
+  }
   | {kind: "equally_important"; criteria: AhpCriterion[]};
 
 export interface ChatbotPreferences {
