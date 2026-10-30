@@ -20,6 +20,7 @@ import '../favourites/favourites_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'directory_recommendation_adapter.dart';
+import 'directory_launch_context.dart';
 
 enum _DirectorySort { bestMatch, topRated, nearest }
 
@@ -34,7 +35,9 @@ class _DirectoryRefineOption {
 }
 
 class DirectoryScreen extends StatefulWidget {
-  const DirectoryScreen({super.key});
+  const DirectoryScreen({super.key, this.initialContext});
+
+  final DirectoryLaunchContext? initialContext;
 
   @override
   State<DirectoryScreen> createState() => _DirectoryScreenState();
@@ -64,6 +67,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   String _budgetOption = 'any';
   String _ratingOption = 'any';
   bool _strictHalal = false;
+  bool _profileHalalRequired = false;
+  double? _hardMaximumDistanceKm;
   bool _filtersOpen = false;
   bool _isLoading = true;
   String? _errorMessage;
@@ -106,6 +111,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           ? rawCuisines.whereType<String>().toList(growable: false)
           : const [];
       _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
+      _profileHalalRequired = profile['halalRequired'] == true;
       _radiusKm = savedDistance?.clamp(1, 50) ?? 5;
       _searchCenter = area?.location ?? _fallbackCenter;
       if (area != null) {
@@ -125,6 +131,38 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         } catch (_) {}
       }
     } catch (_) {}
+
+    final initialContext = widget.initialContext;
+    if (initialContext != null && FeatureFlags.recommendationPipelineV1) {
+      final origin = initialContext.origin;
+      _searchCenter = LatLng(origin.latitude, origin.longitude);
+      _originSource = origin.source;
+      _originLabel = origin.label ?? 'Selected search location';
+      _selectedCuisineId = initialContext.selectedCuisineId;
+      _budgetOption = initialContext.budgetMyr == null
+          ? 'any'
+          : 'budget:${initialContext.budgetMyr!.round()}';
+      _ratingOption = initialContext.minimumRating?.toString() ?? 'any';
+      _strictHalal = initialContext.halalRequired;
+      _hardMaximumDistanceKm = initialContext.maximumDistanceKm;
+      if (_hardMaximumDistanceKm != null) {
+        _radiusKm = _hardMaximumDistanceKm!;
+      }
+      _searchQuery = initialContext.searchQuery;
+      _searchController.text = initialContext.searchQuery;
+
+      final result = directoryLoadResultFromResponse(initialContext.response);
+      if (mounted) {
+        setState(() {
+          _restaurants = result.restaurants;
+          _recommendations = result.recommendations;
+          _isLoading = false;
+          _errorMessage = _responseMessage(result.response);
+        });
+      }
+      _showRetrievalWarnings(initialContext.response.retrievalWarnings);
+      return;
+    }
 
     if (mounted) await _loadRestaurants();
   }
@@ -206,6 +244,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
             selectedCuisineId: _selectedCuisineId,
             halalFilterId: _halalFilterId,
             budgetMyr: _optionAmount(_budgetOption),
+            maximumDistanceKm: _hardMaximumDistanceKm,
             minimumRating: double.tryParse(_ratingOption),
             halalRequired: _strictHalal,
             searchQuery: _searchQuery,
@@ -476,6 +515,30 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                             setState(() => _strictHalal = value),
                         onReset: _resetFilters,
                         onApply: _applyFilters,
+                      ),
+                    ],
+                    if (_profileHalalRequired) ...[
+                      const SizedBox(height: 10),
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.verified_user_outlined,
+                            size: 16,
+                            color: AppTheme.brown,
+                          ),
+                          SizedBox(width: 7),
+                          Expanded(
+                            child: Text(
+                              'Halal restaurants required by your Profile',
+                              style: TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.brown,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                     const SizedBox(height: 20),
@@ -1379,7 +1442,13 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 13),
+              if (restaurant.photoAttributions.isNotEmpty) ...[
+                const SizedBox(height: 3),
+                GooglePhotoAttributionLabel(
+                  attributions: restaurant.photoAttributions,
+                ),
+              ],
+              SizedBox(height: restaurant.photoAttributions.isEmpty ? 13 : 8),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1603,26 +1672,12 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
       builder: (context, snapshot) {
         final url = snapshot.data;
         if (url == null || url.isEmpty) return const _PhotoFallback();
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.network(
-              url,
-              width: double.infinity,
-              height: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) => const _PhotoFallback(),
-            ),
-            if (widget.restaurant.photoAttributions.isNotEmpty)
-              Positioned(
-                left: 7,
-                right: 52,
-                bottom: 7,
-                child: GooglePhotoAttributionLabel(
-                  attributions: widget.restaurant.photoAttributions,
-                ),
-              ),
-          ],
+        return Image.network(
+          url,
+          width: double.infinity,
+          height: double.infinity,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => const _PhotoFallback(),
         );
       },
     );

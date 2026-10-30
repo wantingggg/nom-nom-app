@@ -1,5 +1,6 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import '../models/restaurant.dart';
+import '../models/restaurant_place_suggestion.dart';
 
 class RestaurantServiceException implements Exception {
   const RestaurantServiceException(this.message);
@@ -67,6 +68,40 @@ class RestaurantService {
           functions ?? FirebaseFunctions.instanceFor(region: 'asia-southeast1');
 
   final FirebaseFunctions _functions;
+
+  Future<List<RestaurantPlaceSuggestion>> autocompleteRestaurants(
+    String query,
+  ) async {
+    final normalized = query.trim();
+    if (normalized.length < 2) return const [];
+    try {
+      final callable = _functions.httpsCallable('restaurantAutocomplete');
+      final result = await callable.call<Map<String, dynamic>>({
+        'query': normalized,
+      });
+      final values = result.data['suggestions'];
+      if (values is! List) return const [];
+      return values
+          .whereType<Map>()
+          .map(
+            (value) => RestaurantPlaceSuggestion.fromMap(
+              Map<String, dynamic>.from(value),
+            ),
+          )
+          .where(
+            (value) => value.placeId.isNotEmpty && value.displayText.isNotEmpty,
+          )
+          .toList(growable: false);
+    } on FirebaseFunctionsException catch (error) {
+      throw RestaurantServiceException(
+        error.message ?? 'Unable to load restaurant suggestions.',
+      );
+    } catch (_) {
+      throw const RestaurantServiceException(
+        'Unable to load restaurant suggestions. Check your connection.',
+      );
+    }
+  }
 
   Future<List<Restaurant>> findNearby({
     required double latitude,

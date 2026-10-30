@@ -455,13 +455,9 @@ class _FavouriteRestaurantCard extends StatelessWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(15),
-                child: SizedBox(
-                  width: 112,
-                  height: 112,
-                  child: _FavouritePhoto(restaurant: restaurant),
-                ),
+              SizedBox(
+                width: 112,
+                child: _FavouritePhoto(restaurant: restaurant),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -636,28 +632,35 @@ class _FavouritePhotoState extends State<_FavouritePhoto> {
       builder: (context, snapshot) {
         final photo = snapshot.data;
         if (photo == null || photo.url.isEmpty) {
-          return _FavouritePhotoFallback(emoji: cuisine.emoji);
-        }
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.network(
-              photo.url,
-              width: double.infinity,
-              height: double.infinity,
-              fit: BoxFit.cover,
-              errorBuilder: (_, _, _) =>
-                  _FavouritePhotoFallback(emoji: cuisine.emoji),
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(15),
+            child: SizedBox(
+              height: 112,
+              child: _FavouritePhotoFallback(emoji: cuisine.emoji),
             ),
-            if (photo.attributions.isNotEmpty)
-              Positioned(
-                left: 6,
-                right: 6,
-                bottom: 6,
-                child: GooglePhotoAttributionLabel(
-                  attributions: photo.attributions,
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(15),
+              child: SizedBox(
+                height: 112,
+                child: Image.network(
+                  photo.url,
+                  width: double.infinity,
+                  height: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      _FavouritePhotoFallback(emoji: cuisine.emoji),
                 ),
               ),
+            ),
+            if (photo.attributions.isNotEmpty) ...[
+              const SizedBox(height: 3),
+              GooglePhotoAttributionLabel(attributions: photo.attributions),
+            ],
           ],
         );
       },

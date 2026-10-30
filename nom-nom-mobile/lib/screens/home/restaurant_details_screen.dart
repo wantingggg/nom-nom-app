@@ -244,16 +244,20 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
   Widget build(BuildContext context) {
     final topPadding = MediaQuery.paddingOf(context).top;
     final cuisine = RestaurantCuisineClassifier.classify(widget.restaurant);
+    final currentAttributions = widget.photos.isEmpty
+        ? const <RestaurantPhotoAttribution>[]
+        : _attributions(widget.photos[_page]);
+    final attributionSpace = currentAttributions.isEmpty ? 0.0 : 18.0;
 
     return SizedBox(
-      height: 268 + topPadding,
+      height: 268 + topPadding + attributionSpace,
       child: Stack(
         children: [
           Positioned(
             top: topPadding + 12,
             left: 16,
             right: 16,
-            bottom: 0,
+            bottom: attributionSpace,
             child: ClipRRect(
               borderRadius: BorderRadius.circular(28),
               child: widget.photos.isEmpty
@@ -273,37 +277,28 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
                                   ConnectionState.done,
                             );
                           }
-                          return Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              Image.network(
-                                url,
-                                width: double.infinity,
-                                height: 256,
-                                fit: BoxFit.cover,
-                                errorBuilder: (_, _, _) =>
-                                    _PhotoFallback(emoji: cuisine.emoji),
-                              ),
-                              if (_attributions(
-                                widget.photos[index],
-                              ).isNotEmpty)
-                                Positioned(
-                                  left: 10,
-                                  right: 70,
-                                  bottom: 10,
-                                  child: GooglePhotoAttributionLabel(
-                                    attributions: _attributions(
-                                      widget.photos[index],
-                                    ),
-                                  ),
-                                ),
-                            ],
+                          return Image.network(
+                            url,
+                            width: double.infinity,
+                            height: 256,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                _PhotoFallback(emoji: cuisine.emoji),
                           );
                         },
                       ),
                     ),
             ),
           ),
+          if (currentAttributions.isNotEmpty)
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 0,
+              child: GooglePhotoAttributionLabel(
+                attributions: currentAttributions,
+              ),
+            ),
           Positioned(
             top: topPadding + 28,
             left: 32,
@@ -328,7 +323,7 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
           if (widget.photos.length > 1)
             Positioned(
               left: 34,
-              bottom: 16,
+              bottom: 16 + attributionSpace,
               child: Row(
                 children: List.generate(
                   widget.photos.length,
@@ -353,7 +348,7 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
           if (widget.photos.length > 1)
             Positioned(
               right: 32,
-              bottom: 16,
+              bottom: 16 + attributionSpace,
               child: Semantics(
                 button: true,
                 label: 'View all restaurant photos',
@@ -457,28 +452,29 @@ class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
                 isLoading: snapshot.connectionState != ConnectionState.done,
               );
             }
-            return Stack(
-              fit: StackFit.expand,
+            final attributions = _attributions(widget.photos[index]);
+            return Column(
               children: [
-                InteractiveViewer(
-                  minScale: 1,
-                  maxScale: 4,
-                  child: Center(
-                    child: Image.network(
-                      url,
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) =>
-                          _PhotoFallback(emoji: widget.fallbackEmoji),
+                Expanded(
+                  child: InteractiveViewer(
+                    minScale: 1,
+                    maxScale: 4,
+                    child: Center(
+                      child: Image.network(
+                        url,
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) =>
+                            _PhotoFallback(emoji: widget.fallbackEmoji),
+                      ),
                     ),
                   ),
                 ),
-                if (_attributions(widget.photos[index]).isNotEmpty)
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 16,
+                if (attributions.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
                     child: GooglePhotoAttributionLabel(
-                      attributions: _attributions(widget.photos[index]),
+                      attributions: attributions,
+                      textColor: const Color(0xFF9CA3AF),
                     ),
                   ),
               ],

@@ -20,7 +20,7 @@ void main() {
       ),
     );
 
-    expect(find.text('Photo: Example Photographer'), findsOneWidget);
+    expect(find.text('Photo by Example Photographer'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('google-photo-attribution')),
       findsOneWidget,

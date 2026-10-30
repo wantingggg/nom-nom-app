@@ -1,15 +1,22 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../config/google_maps_config.dart';
+import '../../config/feature_flags.dart';
 import '../../models/malaysian_area.dart';
+import '../../models/recommendation_request.dart';
+import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';
+import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
+import '../../services/recommendation_service.dart';
 import '../../services/restaurant_marker_service.dart';
 import '../../services/restaurant_service.dart';
 import '../../services/user_location_marker_service.dart';
@@ -18,8 +25,11 @@ import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../directory/directory_screen.dart';
+import '../directory/directory_launch_context.dart';
+import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
 import 'restaurant_details_screen.dart';
+import 'restaurant_search_matcher.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -29,11 +39,13 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const double _textSearchMetroRadiusKm = 25;
   String _selectedFilter = 'All Bites';
   final TextEditingController _searchController = TextEditingController();
   GoogleMapController? _mapController;
   LatLng _cameraTarget = _sunway;
   final RestaurantService _restaurantService = RestaurantService();
+  final RecommendationService _recommendationService = RecommendationService();
   final RestaurantMarkerService _markerService = RestaurantMarkerService();
   final UserLocationMarkerService _userLocationMarkerService =
       UserLocationMarkerService();
@@ -47,6 +59,13 @@ class _HomeScreenState extends State<HomeScreen> {
   Restaurant? _selectedRestaurant;
   bool _isLoadingRestaurants = false;
   bool _showSearchThisArea = false;
+  bool _suppressNextCameraIdleSearch = false;
+  Timer? _autocompleteDebounce;
+  int _autocompleteRequestId = 0;
+  List<RestaurantPlaceSuggestion> _placeSuggestions = const [];
+  final RestaurantSuggestionCycle _suggestionCycle =
+      RestaurantSuggestionCycle();
+  bool _isLoadingSuggestions = false;
   DateTime? _preservePreviewUntil;
   int _restaurantRequestId = 0;
   bool _hasManualArea = false;
@@ -61,6 +80,13 @@ class _HomeScreenState extends State<HomeScreen> {
   String _ratingOption = 'any';
   String _distanceOption = 'any';
   bool _strictHalal = false;
+  bool _cuisineConstraintActive = false;
+  bool _budgetConstraintActive = false;
+  bool _ratingConstraintActive = false;
+  bool _distanceConstraintActive = false;
+  RecommendationOriginSource _originSource =
+      RecommendationOriginSource.selectedArea;
+  RecommendationResponse? _latestRecommendationResponse;
 
   static const _sunway = LatLng(3.0738, 101.6067);
 
@@ -98,6 +124,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _autocompleteDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -112,7 +139,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
       if (useCurrentLocation) {
         if (mounted) {
-          setState(() => _hasManualArea = false);
+          setState(() {
+            _hasManualArea = false;
+            _originSource = RecommendationOriginSource.gps;
+          });
         }
         await _moveToCurrentLocation(force: true);
         return;
@@ -136,6 +166,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       setState(() {
         _hasManualArea = true;
+        _originSource = RecommendationOriginSource.selectedArea;
         _areaName = area.name;
         _cameraTarget = area.location;
       });
@@ -266,6 +297,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _currentLocationIcon = markerIcon;
         if (shouldUpdateLocation) {
           _hasManualArea = false;
+          _originSource = RecommendationOriginSource.gps;
           _cameraTarget = location;
           _areaName = locality ?? _areaName;
         }
@@ -302,6 +334,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleCameraIdle() {
+    if (_suppressNextCameraIdleSearch) {
+      _suppressNextCameraIdleSearch = false;
+      _pendingSearchTarget = null;
+      if (_showSearchThisArea && mounted) {
+        setState(() => _showSearchThisArea = false);
+      }
+      return;
+    }
     final target = _pendingSearchTarget;
     if (target == null || !mounted) return;
 
@@ -335,6 +375,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _cameraTarget = target;
+      _originSource = RecommendationOriginSource.mapPosition;
       _showSearchThisArea = false;
       _selectedRestaurant = null;
     });
@@ -363,6 +404,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _hasManualArea = true;
+      _originSource = RecommendationOriginSource.selectedArea;
       _areaName = area.name;
       _cameraTarget = area.location;
     });
@@ -411,6 +453,10 @@ class _HomeScreenState extends State<HomeScreen> {
       _ratingOption = 'any';
       _distanceOption = 'any';
       _strictHalal = false;
+      _cuisineConstraintActive = false;
+      _budgetConstraintActive = false;
+      _ratingConstraintActive = false;
+      _distanceConstraintActive = false;
     });
   }
 
@@ -424,6 +470,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _activeCuisineIds = _cuisineId == 'all' ? const [] : [_cuisineId];
+      _cuisineConstraintActive = _cuisineId != 'all';
+      _budgetConstraintActive = _budgetOption != 'any';
+      _ratingConstraintActive = _ratingOption != 'any';
+      _distanceConstraintActive = _distanceOption != 'any';
       _selectedFilter = matchingHomeFilter.isEmpty
           ? 'All Bites'
           : matchingHomeFilter.first.label;
@@ -435,15 +485,138 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _submitSearch(String value) async {
     final query = value.trim();
+    _autocompleteDebounce?.cancel();
+    final requestId = ++_autocompleteRequestId;
+    var suggestion = _suggestionCycle.next(query);
+
+    if (suggestion == null && query.length >= 2) {
+      setState(() => _isLoadingSuggestions = true);
+      try {
+        final suggestions = await _restaurantService.autocompleteRestaurants(
+          query,
+        );
+        if (!mounted || requestId != _autocompleteRequestId) return;
+        _suggestionCycle.update(query, suggestions);
+        suggestion = _suggestionCycle.next(query);
+      } catch (_) {
+        if (!mounted || requestId != _autocompleteRequestId) return;
+      }
+    }
+
+    if (suggestion != null) {
+      await _selectRestaurantSuggestion(
+        suggestion,
+        preservedQuery: query,
+        keepKeyboardOpen: true,
+        preserveBranchCycle: true,
+      );
+      return;
+    }
+
     FocusManager.instance.primaryFocus?.unfocus();
-    setState(() => _searchQuery = query);
+    setState(() {
+      _searchQuery = query;
+      _placeSuggestions = const [];
+      _isLoadingSuggestions = false;
+    });
     await _loadNearbyRestaurants();
   }
 
+  void _onSearchChanged(String value) {
+    _autocompleteDebounce?.cancel();
+    final query = value.trim();
+    _suggestionCycle.clear();
+    setState(() {
+      _isRefineOpen = false;
+      if (query.length < 2) {
+        _placeSuggestions = const [];
+        _isLoadingSuggestions = false;
+      } else {
+        _isLoadingSuggestions = true;
+      }
+    });
+    if (query.length < 2) return;
+    final requestId = ++_autocompleteRequestId;
+    _autocompleteDebounce = Timer(
+      const Duration(milliseconds: 350),
+      () => _loadRestaurantSuggestions(query, requestId),
+    );
+  }
+
+  Future<void> _loadRestaurantSuggestions(String query, int requestId) async {
+    try {
+      final suggestions = await _restaurantService.autocompleteRestaurants(
+        query,
+      );
+      if (!mounted || requestId != _autocompleteRequestId) return;
+      setState(() {
+        _placeSuggestions = suggestions;
+        _isLoadingSuggestions = false;
+      });
+      _suggestionCycle.update(query, suggestions);
+    } catch (_) {
+      if (!mounted || requestId != _autocompleteRequestId) return;
+      setState(() {
+        _placeSuggestions = const [];
+        _isLoadingSuggestions = false;
+      });
+    }
+  }
+
+  Future<void> _selectRestaurantSuggestion(
+    RestaurantPlaceSuggestion suggestion, {
+    String? preservedQuery,
+    bool keepKeyboardOpen = false,
+    bool preserveBranchCycle = false,
+  }) async {
+    _autocompleteDebounce?.cancel();
+    _autocompleteRequestId++;
+    if (!keepKeyboardOpen) FocusManager.instance.primaryFocus?.unfocus();
+    if (!preserveBranchCycle) _suggestionCycle.clear();
+    final searchText = preservedQuery ?? suggestion.mainText;
+    setState(() {
+      _searchController.text = searchText;
+      _searchController.selection = TextSelection.collapsed(
+        offset: searchText.length,
+      );
+      _searchQuery = searchText;
+      _placeSuggestions = const [];
+      _isLoadingSuggestions = false;
+      _isLoadingRestaurants = true;
+      _latestRecommendationResponse = null;
+    });
+    try {
+      final details = await _restaurantService.getDetails(suggestion.placeId);
+      final restaurant = details.restaurant;
+      final markerIcons = await _createMarkerIcons([restaurant]);
+      if (!mounted) return;
+      setState(() {
+        _restaurants = [restaurant];
+        _markerIcons = markerIcons;
+        _selectedRestaurant = restaurant;
+        _isLoadingRestaurants = false;
+      });
+      _focusRestaurant(restaurant);
+    } on RestaurantServiceException catch (error) {
+      if (!mounted) return;
+      setState(() => _isLoadingRestaurants = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    }
+  }
+
   Future<void> _clearSearch() async {
+    _autocompleteDebounce?.cancel();
+    _autocompleteRequestId++;
+    _suggestionCycle.clear();
     _searchController.clear();
     if (_searchQuery.isEmpty) return;
-    setState(() => _searchQuery = '');
+    setState(() {
+      _searchQuery = '';
+      _placeSuggestions = const [];
+      _isLoadingSuggestions = false;
+    });
     await _loadNearbyRestaurants();
   }
 
@@ -464,10 +637,15 @@ class _HomeScreenState extends State<HomeScreen> {
         _ratingOption = 'any';
         _distanceOption = 'any';
         _strictHalal = false;
+        _cuisineConstraintActive = false;
+        _budgetConstraintActive = false;
+        _ratingConstraintActive = false;
+        _distanceConstraintActive = false;
       } else {
         _strictHalal = filter.label == 'Halal Restaurants';
         _activeCuisineIds = cuisineId == null ? const [] : [cuisineId];
         _cuisineId = cuisineId ?? 'all';
+        _cuisineConstraintActive = cuisineId != null;
         if (_strictHalal) {
           _budgetOption = 'any';
           _ratingOption = 'any';
@@ -487,29 +665,53 @@ class _HomeScreenState extends State<HomeScreen> {
         _isLoadingRestaurants = true;
         _showSearchThisArea = false;
         _selectedRestaurant = null;
+        _latestRecommendationResponse = null;
       });
     }
 
     try {
-      final restaurants = await _restaurantService.findNearby(
-        latitude: searchCenter.latitude,
-        longitude: searchCenter.longitude,
-        radiusMeters: distanceKm * 1000,
-        query: _searchQuery,
-        cuisineIds: _activeCuisineIds,
-        minimumRating: double.tryParse(_ratingOption),
-        maxBudget: _optionAmount(_budgetOption)?.toDouble(),
-        strictHalal: _strictHalal,
-      );
+      RecommendationResponse? recommendationResponse;
+      final List<Restaurant> restaurants;
+      if (FeatureFlags.recommendationPipelineV1) {
+        recommendationResponse = await _recommendationService.recommend(
+          _recommendationRequest(searchCenter),
+        );
+        restaurants =
+            DirectoryRecommendationAdapter.orderedItems(recommendationResponse)
+                .map(DirectoryRecommendationAdapter.restaurant)
+                .toList(growable: false);
+      } else {
+        final legacyRadiusKm =
+            _searchQuery.isNotEmpty && !_distanceConstraintActive
+            ? _textSearchMetroRadiusKm
+            : distanceKm;
+        restaurants = await _restaurantService.findNearby(
+          latitude: searchCenter.latitude,
+          longitude: searchCenter.longitude,
+          radiusMeters: legacyRadiusKm * 1000,
+          query: _searchQuery,
+          cuisineIds: _activeCuisineIds,
+          minimumRating: double.tryParse(_ratingOption),
+          maxBudget: _optionAmount(_budgetOption)?.toDouble(),
+          strictHalal: _strictHalal,
+        );
+      }
       final markerIcons = await _createMarkerIcons(restaurants);
+      final exactMatch = findExactRestaurantNameMatch(
+        restaurants,
+        _searchQuery,
+      );
 
       if (!mounted || requestId != _restaurantRequestId) return;
 
       setState(() {
         _restaurants = restaurants;
+        _latestRecommendationResponse = recommendationResponse;
         _markerIcons = markerIcons;
+        _selectedRestaurant = exactMatch;
         _isLoadingRestaurants = false;
       });
+      if (exactMatch != null) _focusRestaurant(exactMatch);
     } on RestaurantServiceException catch (error) {
       if (!mounted || requestId != _restaurantRequestId) return;
 
@@ -521,7 +723,68 @@ class _HomeScreenState extends State<HomeScreen> {
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
+    } on RecommendationServiceException catch (error) {
+      if (!mounted || requestId != _restaurantRequestId) return;
+      setState(() {
+        _restaurants = const [];
+        _markerIcons = const {};
+        _isLoadingRestaurants = false;
+      });
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
     }
+  }
+
+  void _focusRestaurant(Restaurant restaurant) {
+    final controller = _mapController;
+    if (controller == null) return;
+    _suppressNextCameraIdleSearch = true;
+    _pendingSearchTarget = null;
+    controller.animateCamera(
+      CameraUpdate.newLatLngZoom(
+        LatLng(restaurant.latitude, restaurant.longitude),
+        17,
+      ),
+    );
+  }
+
+  RecommendationRequest _recommendationRequest(LatLng searchCenter) {
+    final cuisineId = _cuisineConstraintActive && _activeCuisineIds.isNotEmpty
+        ? _activeCuisineIds.first
+        : 'all';
+    return DirectoryRecommendationAdapter.request(
+      origin: RecommendationOrigin(
+        source: _originSource,
+        latitude: searchCenter.latitude,
+        longitude: searchCenter.longitude,
+        label: _originSource == RecommendationOriginSource.mapPosition
+            ? 'Selected map position'
+            : _areaName,
+      ),
+      selectedCuisineId: cuisineId,
+      halalFilterId: 'halal',
+      budgetMyr: _budgetConstraintActive
+          ? _optionAmount(_budgetOption)?.toDouble()
+          : null,
+      maximumDistanceKm: _distanceConstraintActive
+          ? _optionAmount(_distanceOption)?.toDouble()
+          : null,
+      minimumRating: _ratingConstraintActive
+          ? double.tryParse(_ratingOption)
+          : null,
+      halalRequired: _strictHalal,
+      searchQuery: _searchQuery,
+    );
+  }
+
+  DirectoryLaunchContext? _directoryLaunchContext() {
+    final response = _latestRecommendationResponse;
+    if (!FeatureFlags.recommendationPipelineV1 || response == null) return null;
+    return DirectoryLaunchContext.fromRequest(
+      request: _recommendationRequest(_cameraTarget),
+      response: response,
+    );
   }
 
   Set<Marker> get _restaurantMarkers {
@@ -750,7 +1013,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: TextField(
                       controller: _searchController,
                       textInputAction: TextInputAction.search,
-                      onChanged: (_) => setState(() {}),
+                      onChanged: _onSearchChanged,
                       onSubmitted: _submitSearch,
                       textAlignVertical: TextAlignVertical.center,
                       style: const TextStyle(
@@ -936,6 +1199,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
 
+          if (_isLoadingSuggestions || _placeSuggestions.isNotEmpty)
+            Positioned(
+              top: topInset + 116,
+              left: 16,
+              right: 96,
+              child: _RestaurantSearchSuggestions(
+                suggestions: _placeSuggestions,
+                isLoading: _isLoadingSuggestions,
+                onSelected: _selectRestaurantSuggestion,
+              ),
+            ),
+
           if (_isRefineOpen)
             Positioned(
               top: topInset + 120,
@@ -1018,9 +1293,12 @@ class _HomeScreenState extends State<HomeScreen> {
         selectedIndex: 0,
         onSelected: (index) async {
           if (index == 1) {
-            await Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const DirectoryScreen()));
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    DirectoryScreen(initialContext: _directoryLaunchContext()),
+              ),
+            );
             if (mounted) {
               await Future.wait([
                 _initializeMapLocation(),
@@ -1089,6 +1367,91 @@ class _HomeFilter {
 
   final String label;
   final String emoji;
+}
+
+class _RestaurantSearchSuggestions extends StatelessWidget {
+  const _RestaurantSearchSuggestions({
+    required this.suggestions,
+    required this.isLoading,
+    required this.onSelected,
+  });
+
+  final List<RestaurantPlaceSuggestion> suggestions;
+  final bool isLoading;
+  final ValueChanged<RestaurantPlaceSuggestion> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 6,
+      shadowColor: Colors.black26,
+      borderRadius: BorderRadius.circular(16),
+      clipBehavior: Clip.antiAlias,
+      child: isLoading && suggestions.isEmpty
+          ? const SizedBox(
+              height: 52,
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppTheme.brown,
+                  ),
+                ),
+              ),
+            )
+          : ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 260),
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                shrinkWrap: true,
+                itemCount: suggestions.length,
+                separatorBuilder: (_, _) => const Divider(
+                  height: 1,
+                  indent: 42,
+                  color: Color(0xFFF1F5F9),
+                ),
+                itemBuilder: (context, index) {
+                  final suggestion = suggestions[index];
+                  return ListTile(
+                    dense: true,
+                    leading: const Icon(
+                      Icons.restaurant_rounded,
+                      size: 19,
+                      color: AppTheme.brown,
+                    ),
+                    title: Text(
+                      suggestion.mainText,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.darkText,
+                      ),
+                    ),
+                    subtitle: suggestion.secondaryText == null
+                        ? null
+                        : Text(
+                            suggestion.secondaryText!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: AppTheme.bodyFont,
+                              fontSize: 10,
+                              color: AppTheme.mutedText,
+                            ),
+                          ),
+                    onTap: () => onSelected(suggestion),
+                  );
+                },
+              ),
+            ),
+    );
+  }
 }
 
 class _RefineOption {

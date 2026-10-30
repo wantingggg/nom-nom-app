@@ -3,9 +3,17 @@ import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import 'login_screen.dart';
 import '../../services/auth_service.dart';
+import '../../services/user_profile_service.dart';
 
 class SignupScreen extends StatefulWidget {
-  const SignupScreen({super.key});
+  const SignupScreen({
+    this.initialCuisinePreferences = const [],
+    this.initialHalalRequired = false,
+    super.key,
+  });
+
+  final List<String> initialCuisinePreferences;
+  final bool initialHalalRequired;
 
   @override
   State<SignupScreen> createState() => _SignupScreenState();
@@ -42,6 +50,12 @@ class _SignupScreenState extends State<SignupScreen> {
         password: _passwordController.text,
       );
 
+      await UserProfileService().saveFoodPreferences(
+        halalRequired: widget.initialHalalRequired,
+        cuisinePreferences: widget.initialCuisinePreferences,
+        dietaryPreferences: const [],
+      );
+
       if (!mounted) return;
 
       ScaffoldMessenger.of(context).showSnackBar(
@@ -54,9 +68,9 @@ class _SignupScreenState extends State<SignupScreen> {
     } on AuthException catch (error) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(error.message)),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
     }
   }
 
@@ -214,7 +228,10 @@ class _MascotHero extends StatelessWidget {
             right: 0,
             child: Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFFFFF3D6),
                   border: Border.all(color: const Color(0xFFF4CF7D)),
@@ -414,7 +431,7 @@ class _SignUpForm extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 18),
-           const Align(
+          const Align(
             alignment: Alignment.centerLeft,
             child: Text(
               'Confirm Password',

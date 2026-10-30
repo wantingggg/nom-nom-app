@@ -107,8 +107,18 @@ class _SplashScreenState extends State<SplashScreen> {
                 height: 52,
                 child: FilledButton(
                   onPressed: () {
+                    final cuisineIds = _selectedMoodIds
+                        .where((id) => id != 'halal')
+                        .toList(growable: false);
                     Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const SignupScreen()),
+                      MaterialPageRoute(
+                        builder: (_) => SignupScreen(
+                          initialCuisinePreferences: cuisineIds,
+                          initialHalalRequired: _selectedMoodIds.contains(
+                            'halal',
+                          ),
+                        ),
+                      ),
                     );
                   },
                   style: FilledButton.styleFrom(

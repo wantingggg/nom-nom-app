@@ -10,6 +10,7 @@ class DirectoryRecommendationAdapter {
     required String selectedCuisineId,
     required String halalFilterId,
     required double? budgetMyr,
+    required double? maximumDistanceKm,
     required double? minimumRating,
     required bool halalRequired,
     required String searchQuery,
@@ -27,7 +28,9 @@ class DirectoryRecommendationAdapter {
         budget: budgetMyr == null
             ? const RecommendationBudgetFilter.any()
             : RecommendationBudgetFilter.upTo(amountMyr: budgetMyr),
-        distance: const RecommendationDistanceFilter.any(),
+        distance: maximumDistanceKm == null
+            ? const RecommendationDistanceFilter.any()
+            : RecommendationDistanceFilter.within(maximumDistanceKm),
         minimumRating: minimumRating,
         halalRequired: halalRequired || selectedCuisineId == halalFilterId,
       ),
@@ -83,6 +86,19 @@ class DirectoryRecommendationAdapter {
   }
 }
 
+DirectoryLoadResult directoryLoadResultFromResponse(
+  RecommendationResponse response,
+) {
+  final items = DirectoryRecommendationAdapter.orderedItems(response);
+  return DirectoryLoadResult(
+    restaurants: items
+        .map(DirectoryRecommendationAdapter.restaurant)
+        .toList(growable: false),
+    recommendations: {for (final item in items) item.restaurant.placeId: item},
+    response: response,
+  );
+}
+
 class DirectoryLoadResult {
   const DirectoryLoadResult({
     required this.restaurants,
@@ -107,13 +123,5 @@ Future<DirectoryLoadResult> loadDirectoryRestaurants({
     );
   }
 
-  final response = await loadRecommendations();
-  final items = DirectoryRecommendationAdapter.orderedItems(response);
-  return DirectoryLoadResult(
-    restaurants: items
-        .map(DirectoryRecommendationAdapter.restaurant)
-        .toList(growable: false),
-    recommendations: {for (final item in items) item.restaurant.placeId: item},
-    response: response,
-  );
+  return directoryLoadResultFromResponse(await loadRecommendations());
 }

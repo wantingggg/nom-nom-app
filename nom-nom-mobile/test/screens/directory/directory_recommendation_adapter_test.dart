@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/models/recommendation_request.dart';
 import 'package:nom_nom_mobile/models/recommendation_response.dart';
 import 'package:nom_nom_mobile/models/restaurant.dart';
+import 'package:nom_nom_mobile/screens/directory/directory_launch_context.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_recommendation_adapter.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
 
@@ -108,6 +109,7 @@ void main() {
       selectedCuisineId: 'japanese',
       halalFilterId: 'halal',
       budgetMyr: 25,
+      maximumDistanceKm: 2,
       minimumRating: 4,
       halalRequired: true,
       searchQuery: '  ramen  ',
@@ -121,7 +123,7 @@ void main() {
       'amountMyr': 25.0,
       'mode': 'flexible',
     });
-    expect(directory['distance'], {'kind': 'any'});
+    expect(directory['distance'], {'kind': 'within', 'maxKm': 2.0});
     expect(directory['minimumRating'], 4.0);
     expect(directory['halalRequired'], isTrue);
     expect(json['searchQuery'], 'ramen');
@@ -138,6 +140,7 @@ void main() {
       selectedCuisineId: 'halal',
       halalFilterId: 'halal',
       budgetMyr: null,
+      maximumDistanceKm: null,
       minimumRating: null,
       halalRequired: false,
       searchQuery: '',
@@ -150,6 +153,48 @@ void main() {
     expect(directory['distance'], {'kind': 'any'});
     expect(directory['halalRequired'], isTrue);
     expect(json.containsKey('searchQuery'), isFalse);
+  });
+
+  test('Map launch context preserves hard filters and result snapshot', () {
+    final request = DirectoryRecommendationAdapter.request(
+      origin: const RecommendationOrigin(
+        source: RecommendationOriginSource.mapPosition,
+        latitude: 3.08,
+        longitude: 101.61,
+        label: 'Selected map position',
+      ),
+      selectedCuisineId: 'local_food',
+      halalFilterId: 'halal',
+      budgetMyr: 25,
+      maximumDistanceKm: 2,
+      minimumRating: null,
+      halalRequired: false,
+      searchQuery: 'nasi',
+    );
+    final snapshot = response(
+      main: [item(id: 'main', budgetGroup: 'main')],
+      alternatives: [item(id: 'alternative', budgetGroup: 'alternative')],
+    );
+
+    final context = DirectoryLaunchContext.fromRequest(
+      request: request,
+      response: snapshot,
+    );
+    final result = directoryLoadResultFromResponse(context.response);
+
+    expect(context.origin.source, RecommendationOriginSource.mapPosition);
+    expect(context.selectedCuisineId, 'local_food');
+    expect(context.budgetMyr, 25);
+    expect(context.maximumDistanceKm, 2);
+    expect(context.minimumRating, isNull);
+    expect(context.halalRequired, isFalse);
+    expect(context.searchQuery, 'nasi');
+    expect(result.restaurants.map((value) => value.id), [
+      'main',
+      'alternative',
+    ]);
+    expect(result.recommendations['main']?.budgetGroup, 'main');
+    expect(result.recommendations['alternative']?.budgetGroup, 'alternative');
   });
 
   test('feature flag OFF executes only the existing loader', () async {

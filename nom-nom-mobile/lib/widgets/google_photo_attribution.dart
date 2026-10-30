@@ -5,9 +5,14 @@ import '../models/restaurant.dart';
 import '../theme/app_theme.dart';
 
 class GooglePhotoAttributionLabel extends StatelessWidget {
-  const GooglePhotoAttributionLabel({required this.attributions, super.key});
+  const GooglePhotoAttributionLabel({
+    required this.attributions,
+    this.textColor = AppTheme.mutedText,
+    super.key,
+  });
 
   final List<RestaurantPhotoAttribution> attributions;
+  final Color textColor;
 
   Uri? get _safeUri {
     for (final attribution in attributions) {
@@ -29,21 +34,19 @@ class GooglePhotoAttributionLabel extends StatelessWidget {
         .join(', ');
     if (names.isEmpty) return const SizedBox.shrink();
     final uri = _safeUri;
-    final label = Container(
+    final label = Padding(
       key: const ValueKey('google-photo-attribution'),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.68),
-        borderRadius: BorderRadius.circular(4),
-      ),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Text(
-        'Photo: $names',
+        'Photo by $names',
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(
+        style: TextStyle(
           fontFamily: AppTheme.bodyFont,
-          fontSize: 9,
-          color: Colors.white,
+          fontSize: 8,
+          color: textColor,
+          decoration: uri == null ? null : TextDecoration.underline,
+          decorationColor: textColor,
         ),
       ),
     );

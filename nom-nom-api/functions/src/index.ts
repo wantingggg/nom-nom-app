@@ -11,6 +11,7 @@ import {
   orchestrateRecommendation,
   toPublicRecommendationResponse,
 } from "./recommendation/index.js";
+import {normalizeRestaurantPlaceSuggestions} from "./place-autocomplete.js";
 
 const placesApiKey = defineSecret("PLACES_API_KEY");
 const adminApp = getApps()[0] ?? initializeApp();
@@ -19,6 +20,8 @@ const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
 const textSearchUrl =
   "https://places.googleapis.com/v1/places:searchText";
+const autocompleteUrl =
+  "https://places.googleapis.com/v1/places:autocomplete";
 
 const nearbyFieldMask = [
   "places.id",
@@ -53,6 +56,68 @@ interface PhotoUrlInput {
 interface RestaurantDetailsInput {
   placeId?: unknown;
 }
+
+interface RestaurantAutocompleteInput {
+  query?: unknown;
+}
+
+export const restaurantAutocomplete = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 10,
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "You must be signed in to search for a restaurant.",
+      );
+    }
+    const input = (request.data ?? {}) as RestaurantAutocompleteInput;
+    const query = optionalString(input.query, 100);
+    if (query == null || query.length < 2) return {suggestions: []};
+
+    const response = await fetch(autocompleteUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": placesApiKey.value(),
+        "X-Goog-FieldMask": [
+          "suggestions.placePrediction.placeId",
+          "suggestions.placePrediction.text.text",
+          "suggestions.placePrediction.structuredFormat.mainText.text",
+          "suggestions.placePrediction.structuredFormat.secondaryText.text",
+        ].join(","),
+      },
+      body: JSON.stringify({
+        input: query,
+        includedRegionCodes: ["my"],
+        includedPrimaryTypes: [
+          "restaurant",
+          "cafe",
+          "bakery",
+          "dessert_shop",
+          "meal_takeaway",
+        ],
+        languageCode: "en",
+        regionCode: "MY",
+      }),
+    });
+    const body = await response.json() as unknown;
+    if (!response.ok) {
+      logger.warn("Places Autocomplete request failed", {
+        status: response.status,
+      });
+      throw new HttpsError(
+        "unavailable",
+        "Restaurant suggestions are temporarily unavailable.",
+      );
+    }
+    return {suggestions: normalizeRestaurantPlaceSuggestions(body)};
+  },
+);
 
 interface GooglePlace {
   id?: string;

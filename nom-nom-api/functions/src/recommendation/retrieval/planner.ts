@@ -17,6 +17,7 @@ export const defaultRetrievalConfig: RetrievalConfig = {
 };
 
 export const googleNearbyRadiusCapMeters = 50000;
+export const textSearchMetroBiasRadiusMeters = 25000;
 
 export interface DiscoveryRadiusDecision {
   requestedRadiusMeters: number;
@@ -87,6 +88,8 @@ export function planRetrieval(
 ): RetrievalStrategy[] {
   const origin = request.preferences.origin;
   const radius = discoveryRadiusMeters(request.preferences, config);
+  const textRadius = request.preferences.hard.maximumDistanceKm === null ?
+    Math.max(radius, textSearchMetroBiasRadiusMeters) : radius;
   const types = includedTypes(request.preferences);
   const maximumCalls = request.mode === "directory" ?
     config.directoryMaximumCalls : config.aiMaximumCalls;
@@ -107,7 +110,7 @@ export function planRetrieval(
       locationBias: {
         circle: {
           center: {latitude: origin.latitude, longitude: origin.longitude},
-          radius,
+          radius: textRadius,
         },
       },
       ...(textIncludedType === undefined ? {} : {

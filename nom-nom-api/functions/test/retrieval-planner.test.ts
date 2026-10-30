@@ -8,6 +8,7 @@ import {
   defaultRetrievalConfig,
   discoveryRadiusMeters,
   planRetrieval,
+  textSearchMetroBiasRadiusMeters,
 } from "../src/recommendation/retrieval/planner.js";
 
 /** Creates minimal interpreted preferences for retrieval planning. */
@@ -82,6 +83,33 @@ test("AI query uses bounded complementary text and nearby pools", () => {
     ["text-query", "nearby-distance", "nearby-popularity"],
   );
   assert.ok(strategies.length <= defaultRetrievalConfig.aiMaximumCalls);
+});
+
+test("text search covers the local metro when distance is not hard", () => {
+  const strategies = planRetrieval({
+    mode: "directory",
+    preferences: preferences(),
+    searchQuery: "Village Park Restaurant",
+  });
+  assert.equal(
+    strategies[0].textBody?.locationBias.circle.radius,
+    textSearchMetroBiasRadiusMeters,
+  );
+});
+
+test("hard distance remains the text search boundary", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "directory",
+    preferences: preferences({
+      hard: {
+        ...base.hard,
+        maximumDistanceKm: {value: 2, sources: ["directory"]},
+      },
+    }),
+    searchQuery: "Village Park Restaurant",
+  });
+  assert.equal(strategies[0].textBody?.locationBias.circle.radius, 2000);
 });
 
 test("Halal and cuisine are not combined into an accidental type AND", () => {
