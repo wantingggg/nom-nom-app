@@ -63,8 +63,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Timer? _autocompleteDebounce;
   int _autocompleteRequestId = 0;
   List<RestaurantPlaceSuggestion> _placeSuggestions = const [];
-  final RestaurantSuggestionCycle _suggestionCycle =
-      RestaurantSuggestionCycle();
   bool _isLoadingSuggestions = false;
   DateTime? _preservePreviewUntil;
   int _restaurantRequestId = 0;
@@ -486,33 +484,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _submitSearch(String value) async {
     final query = value.trim();
     _autocompleteDebounce?.cancel();
-    final requestId = ++_autocompleteRequestId;
-    var suggestion = _suggestionCycle.next(query);
-
-    if (suggestion == null && query.length >= 2) {
-      setState(() => _isLoadingSuggestions = true);
-      try {
-        final suggestions = await _restaurantService.autocompleteRestaurants(
-          query,
-        );
-        if (!mounted || requestId != _autocompleteRequestId) return;
-        _suggestionCycle.update(query, suggestions);
-        suggestion = _suggestionCycle.next(query);
-      } catch (_) {
-        if (!mounted || requestId != _autocompleteRequestId) return;
-      }
-    }
-
-    if (suggestion != null) {
-      await _selectRestaurantSuggestion(
-        suggestion,
-        preservedQuery: query,
-        keepKeyboardOpen: true,
-        preserveBranchCycle: true,
-      );
-      return;
-    }
-
+    _autocompleteRequestId++;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _searchQuery = query;
@@ -525,7 +497,6 @@ class _HomeScreenState extends State<HomeScreen> {
   void _onSearchChanged(String value) {
     _autocompleteDebounce?.cancel();
     final query = value.trim();
-    _suggestionCycle.clear();
     setState(() {
       _isRefineOpen = false;
       if (query.length < 2) {
@@ -553,7 +524,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _placeSuggestions = suggestions;
         _isLoadingSuggestions = false;
       });
-      _suggestionCycle.update(query, suggestions);
     } catch (_) {
       if (!mounted || requestId != _autocompleteRequestId) return;
       setState(() {
@@ -564,16 +534,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _selectRestaurantSuggestion(
-    RestaurantPlaceSuggestion suggestion, {
-    String? preservedQuery,
-    bool keepKeyboardOpen = false,
-    bool preserveBranchCycle = false,
-  }) async {
+    RestaurantPlaceSuggestion suggestion,
+  ) async {
     _autocompleteDebounce?.cancel();
     _autocompleteRequestId++;
-    if (!keepKeyboardOpen) FocusManager.instance.primaryFocus?.unfocus();
-    if (!preserveBranchCycle) _suggestionCycle.clear();
-    final searchText = preservedQuery ?? suggestion.mainText;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final searchText = suggestion.mainText;
     setState(() {
       _searchController.text = searchText;
       _searchController.selection = TextSelection.collapsed(
@@ -587,7 +553,20 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     try {
       final details = await _restaurantService.getDetails(suggestion.placeId);
-      final restaurant = details.restaurant;
+      final restaurant = validateSelectedRestaurant(
+        suggestion,
+        details.restaurant,
+      );
+      if (restaurant == null) {
+        if (!mounted) return;
+        setState(() => _isLoadingRestaurants = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Please select a supported restaurant or cafe.'),
+          ),
+        );
+        return;
+      }
       final markerIcons = await _createMarkerIcons([restaurant]);
       if (!mounted) return;
       setState(() {
@@ -609,7 +588,6 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _clearSearch() async {
     _autocompleteDebounce?.cancel();
     _autocompleteRequestId++;
-    _suggestionCycle.clear();
     _searchController.clear();
     if (_searchQuery.isEmpty) return;
     setState(() {
@@ -1203,7 +1181,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Positioned(
               top: topInset + 116,
               left: 16,
-              right: 96,
+              right: 120,
               child: _RestaurantSearchSuggestions(
                 suggestions: _placeSuggestions,
                 isLoading: _isLoadingSuggestions,
@@ -1410,7 +1388,8 @@ class _RestaurantSearchSuggestions extends StatelessWidget {
                 itemCount: suggestions.length,
                 separatorBuilder: (_, _) => const Divider(
                   height: 1,
-                  indent: 42,
+                  indent: 12,
+                  endIndent: 12,
                   color: Color(0xFFF1F5F9),
                 ),
                 itemBuilder: (context, index) {

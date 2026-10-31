@@ -76,6 +76,21 @@ class NomNomResetMascot extends StatelessWidget {
   }
 }
 
+class NomNomEmptyMascot extends StatelessWidget {
+  const NomNomEmptyMascot({super.key, this.size = 100});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_empty.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
 class NomNomLocationMascot extends StatelessWidget {
   const NomNomLocationMascot({super.key, this.width = 260});
 

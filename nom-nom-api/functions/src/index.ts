@@ -2,7 +2,9 @@ import {defineSecret} from "firebase-functions/params";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {getApps, initializeApp} from "firebase-admin/app";
+import {getAuth} from "firebase-admin/auth";
 import {getFirestore} from "firebase-admin/firestore";
+import {handleAccountDeletion} from "./account-deletion.js";
 import {
   GooglePlacesClient,
   RecommendationProfileError,
@@ -11,17 +13,16 @@ import {
   orchestrateRecommendation,
   toPublicRecommendationResponse,
 } from "./recommendation/index.js";
-import {normalizeRestaurantPlaceSuggestions} from "./place-autocomplete.js";
+import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 
 const placesApiKey = defineSecret("PLACES_API_KEY");
 const adminApp = getApps()[0] ?? initializeApp();
+const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
 const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
 const textSearchUrl =
   "https://places.googleapis.com/v1/places:searchText";
-const autocompleteUrl =
-  "https://places.googleapis.com/v1/places:autocomplete";
 
 const nearbyFieldMask = [
   "places.id",
@@ -61,6 +62,25 @@ interface RestaurantAutocompleteInput {
   query?: unknown;
 }
 
+export const deleteAccountV1 = onCall(
+  {
+    region: "asia-southeast1",
+    maxInstances: 3,
+    timeoutSeconds: 30,
+  },
+  (request) => handleAccountDeletion({
+    userId: request.auth?.uid ?? null,
+    authTimeSeconds: typeof request.auth?.token.auth_time === "number" ?
+      request.auth.token.auth_time : null,
+  }, {
+    deleteUserData: async (userId) => {
+      const userDocument = firestore.collection("users").doc(userId);
+      await firestore.recursiveDelete(userDocument);
+    },
+    deleteAuthUser: (userId) => adminAuth.deleteUser(userId),
+  }),
+);
+
 export const restaurantAutocomplete = onCall(
   {
     region: "asia-southeast1",
@@ -68,54 +88,14 @@ export const restaurantAutocomplete = onCall(
     maxInstances: 3,
     timeoutSeconds: 10,
   },
-  async (request) => {
-    if (!request.auth) {
-      throw new HttpsError(
-        "unauthenticated",
-        "You must be signed in to search for a restaurant.",
-      );
-    }
+  (request) => {
     const input = (request.data ?? {}) as RestaurantAutocompleteInput;
-    const query = optionalString(input.query, 100);
-    if (query == null || query.length < 2) return {suggestions: []};
-
-    const response = await fetch(autocompleteUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": placesApiKey.value(),
-        "X-Goog-FieldMask": [
-          "suggestions.placePrediction.placeId",
-          "suggestions.placePrediction.text.text",
-          "suggestions.placePrediction.structuredFormat.mainText.text",
-          "suggestions.placePrediction.structuredFormat.secondaryText.text",
-        ].join(","),
-      },
-      body: JSON.stringify({
-        input: query,
-        includedRegionCodes: ["my"],
-        includedPrimaryTypes: [
-          "restaurant",
-          "cafe",
-          "bakery",
-          "dessert_shop",
-          "meal_takeaway",
-        ],
-        languageCode: "en",
-        regionCode: "MY",
-      }),
+    return handleRestaurantAutocomplete({
+      authenticated: request.auth != null,
+      query: input.query,
+    }, {
+      apiKey: placesApiKey.value(),
     });
-    const body = await response.json() as unknown;
-    if (!response.ok) {
-      logger.warn("Places Autocomplete request failed", {
-        status: response.status,
-      });
-      throw new HttpsError(
-        "unavailable",
-        "Restaurant suggestions are temporarily unavailable.",
-      );
-    }
-    return {suggestions: normalizeRestaurantPlaceSuggestions(body)};
   },
 );
 

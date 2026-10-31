@@ -19,38 +19,47 @@ Restaurant? findExactRestaurantNameMatch(
   return null;
 }
 
-class RestaurantSuggestionCycle {
-  String _query = '';
-  List<RestaurantPlaceSuggestion> _suggestions = const [];
-  int _nextIndex = 0;
+const _supportedFoodTypes = {
+  'restaurant',
+  'food',
+  'cafe',
+  'coffee_shop',
+  'bakery',
+  'dessert_shop',
+  'ice_cream_shop',
+  'meal_takeaway',
+  'meal_delivery',
+};
 
-  void update(String query, List<RestaurantPlaceSuggestion> suggestions) {
-    final normalizedQuery = _normalizedRestaurantName(query);
-    final sameResults =
-        normalizedQuery == _query &&
-        suggestions.length == _suggestions.length &&
-        suggestions.indexed.every(
-          (entry) => entry.$2.placeId == _suggestions[entry.$1].placeId,
-        );
-    if (sameResults) return;
+bool isSupportedFoodRestaurant(Restaurant restaurant) {
+  final types = <String>{
+    if (restaurant.primaryType != null) restaurant.primaryType!,
+    ...restaurant.types,
+  };
+  return types.any(
+    (type) =>
+        _supportedFoodTypes.contains(type) || type.endsWith('_restaurant'),
+  );
+}
 
-    _query = normalizedQuery;
-    _suggestions = List.unmodifiable(suggestions);
-    _nextIndex = 0;
+bool hasValidRestaurantLocation(Restaurant restaurant) {
+  return restaurant.latitude.isFinite &&
+      restaurant.longitude.isFinite &&
+      restaurant.latitude >= -90 &&
+      restaurant.latitude <= 90 &&
+      restaurant.longitude >= -180 &&
+      restaurant.longitude <= 180 &&
+      !(restaurant.latitude == 0 && restaurant.longitude == 0);
+}
+
+Restaurant? validateSelectedRestaurant(
+  RestaurantPlaceSuggestion suggestion,
+  Restaurant restaurant,
+) {
+  if (restaurant.id != suggestion.placeId ||
+      !isSupportedFoodRestaurant(restaurant) ||
+      !hasValidRestaurantLocation(restaurant)) {
+    return null;
   }
-
-  RestaurantPlaceSuggestion? next(String query) {
-    if (_normalizedRestaurantName(query) != _query || _suggestions.isEmpty) {
-      return null;
-    }
-    final suggestion = _suggestions[_nextIndex % _suggestions.length];
-    _nextIndex = (_nextIndex + 1) % _suggestions.length;
-    return suggestion;
-  }
-
-  void clear() {
-    _query = '';
-    _suggestions = const [];
-    _nextIndex = 0;
-  }
+  return restaurant;
 }

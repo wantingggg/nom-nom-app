@@ -1,4 +1,5 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 
 /// An authentication error with a message that is ready to show in the UI.
 class AuthException implements Exception {
@@ -45,10 +46,7 @@ class AuthService {
     }
   }
 
-  Future<User> signIn({
-    required String email,
-    required String password,
-  }) async {
+  Future<User> signIn({required String email, required String password}) async {
     try {
       final credential = await _auth.signInWithEmailAndPassword(
         email: email.trim(),
@@ -78,7 +76,9 @@ class AuthService {
     final user = _auth.currentUser;
 
     if (user == null) {
-      throw const AuthException('Please sign in before requesting verification.');
+      throw const AuthException(
+        'Please sign in before requesting verification.',
+      );
     }
 
     try {
@@ -89,6 +89,39 @@ class AuthService {
   }
 
   Future<void> signOut() => _auth.signOut();
+
+  Future<void> deleteAccount({required String password}) async {
+    final user = _auth.currentUser;
+    final email = user?.email;
+    if (user == null || email == null) {
+      throw const AuthException('Please sign in again to delete your account.');
+    }
+
+    try {
+      final credential = EmailAuthProvider.credential(
+        email: email,
+        password: password,
+      );
+      await user.reauthenticateWithCredential(credential);
+      await user.getIdToken(true);
+      final functions = FirebaseFunctions.instanceFor(
+        region: 'asia-southeast1',
+      );
+      final result = await functions.httpsCallable('deleteAccountV1').call();
+      if (result.data is! Map || result.data['status'] != 'deleted') {
+        throw const AuthException(
+          'Your account could not be deleted. Please try again.',
+        );
+      }
+      await _auth.signOut();
+    } on FirebaseAuthException catch (error) {
+      throw AuthException(_messageFor(error));
+    } on FirebaseFunctionsException catch (error) {
+      throw AuthException(
+        error.message ?? 'Your account could not be deleted. Please try again.',
+      );
+    }
+  }
 
   String _messageFor(FirebaseAuthException error) {
     switch (error.code) {
@@ -104,6 +137,8 @@ class AuthService {
       case 'wrong-password':
       case 'invalid-credential':
         return 'Incorrect email or password.';
+      case 'requires-recent-login':
+        return 'Please sign in again before deleting your account.';
       case 'operation-not-allowed':
         return 'Email/password sign-in is not enabled in Firebase.';
       case 'network-request-failed':

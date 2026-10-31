@@ -67,7 +67,6 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   String _budgetOption = 'any';
   String _ratingOption = 'any';
   bool _strictHalal = false;
-  bool _profileHalalRequired = false;
   double? _hardMaximumDistanceKm;
   bool _filtersOpen = false;
   bool _isLoading = true;
@@ -111,7 +110,6 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           ? rawCuisines.whereType<String>().toList(growable: false)
           : const [];
       _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
-      _profileHalalRequired = profile['halalRequired'] == true;
       _radiusKm = savedDistance?.clamp(1, 50) ?? 5;
       _searchCenter = area?.location ?? _fallbackCenter;
       if (area != null) {
@@ -341,7 +339,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       RecommendationResponseStatus.ahpSolverFailure ||
       RecommendationResponseStatus.ahpValidationFailure =>
         'These recommendations could not be ranked. Please try again.',
-      _ => 'No restaurants match these filters nearby.',
+      RecommendationResponseStatus.ranked ||
+      RecommendationResponseStatus.unranked ||
+      RecommendationResponseStatus.noEligibleCandidates => null,
     };
   }
 
@@ -517,30 +517,6 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                         onApply: _applyFilters,
                       ),
                     ],
-                    if (_profileHalalRequired) ...[
-                      const SizedBox(height: 10),
-                      const Row(
-                        children: [
-                          Icon(
-                            Icons.verified_user_outlined,
-                            size: 16,
-                            color: AppTheme.brown,
-                          ),
-                          SizedBox(width: 7),
-                          Expanded(
-                            child: Text(
-                              'Halal restaurants required by your Profile',
-                              style: TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: AppTheme.brown,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
                     const SizedBox(height: 20),
                     Row(
                       children: [
@@ -598,10 +574,18 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               SliverFillRemaining(
                 hasScrollBody: false,
                 child: _DirectoryEmptyState(
-                  message:
-                      _errorMessage ??
-                      'No restaurants match these filters nearby.',
+                  title: _errorMessage != null
+                      ? 'Could not load restaurants'
+                      : _searchQuery.isNotEmpty
+                      ? 'No results for "$_searchQuery"'
+                      : 'No restaurants found',
+                  message: _errorMessage != null
+                      ? _errorMessage!
+                      : _searchQuery.isNotEmpty
+                      ? 'Try another restaurant name or cuisine.'
+                      : 'Try adjusting your filters or search area.',
                   onRetry: _loadRestaurants,
+                  isError: _errorMessage != null,
                 ),
               )
             else
@@ -1763,10 +1747,17 @@ class _AttributeChip extends StatelessWidget {
 }
 
 class _DirectoryEmptyState extends StatelessWidget {
-  const _DirectoryEmptyState({required this.message, required this.onRetry});
+  const _DirectoryEmptyState({
+    required this.title,
+    required this.message,
+    required this.onRetry,
+    required this.isError,
+  });
 
+  final String title;
   final String message;
   final VoidCallback onRetry;
+  final bool isError;
 
   @override
   Widget build(BuildContext context) {
@@ -1775,8 +1766,19 @@ class _DirectoryEmptyState extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const NomNomMascot(size: 72),
+          const NomNomEmptyMascot(size: 108),
           const SizedBox(height: 14),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.darkText,
+            ),
+          ),
+          const SizedBox(height: 6),
           Text(
             message,
             textAlign: TextAlign.center,
@@ -1786,12 +1788,14 @@ class _DirectoryEmptyState extends StatelessWidget {
               color: AppTheme.mutedText,
             ),
           ),
-          const SizedBox(height: 14),
-          OutlinedButton.icon(
-            onPressed: onRetry,
-            icon: const Icon(Icons.refresh_rounded, size: 18),
-            label: const Text('Try again'),
-          ),
+          if (isError) ...[
+            const SizedBox(height: 14),
+            OutlinedButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Try again'),
+            ),
+          ],
         ],
       ),
     );

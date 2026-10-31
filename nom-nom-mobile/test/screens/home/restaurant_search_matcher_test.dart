@@ -47,41 +47,70 @@ void main() {
     expect(findExactRestaurantNameMatch(restaurants, '   '), isNull);
   });
 
-  test('cycles through partial-name branch suggestions on each submit', () {
-    const suggestions = [
-      RestaurantPlaceSuggestion(
-        placeId: 'village-park-damansara',
-        displayText: 'Village Park Restaurant, Damansara Utama',
-        mainText: 'Village Park Restaurant',
-        secondaryText: 'Damansara Utama, Petaling Jaya',
-      ),
-      RestaurantPlaceSuggestion(
-        placeId: 'village-park-subang',
-        displayText: 'Village Park Restaurant, Subang Jaya',
-        mainText: 'Village Park Restaurant',
-        secondaryText: 'Subang Jaya, Selangor',
-      ),
-    ];
-    final cycle = RestaurantSuggestionCycle()
-      ..update('village park', suggestions);
+  test('accepts cuisine-specific restaurant subtypes', () {
+    const restaurant = Restaurant(
+      id: 'village-park',
+      name: 'Village Park Restaurant',
+      address: 'Petaling Jaya',
+      latitude: 3.13,
+      longitude: 101.62,
+      userRatingCount: 100,
+      primaryType: 'malaysian_restaurant',
+      types: ['malaysian_restaurant', 'restaurant', 'food'],
+    );
 
-    expect(cycle.next('village park')?.placeId, 'village-park-damansara');
-    expect(cycle.next('village park')?.placeId, 'village-park-subang');
-    expect(cycle.next('village park')?.placeId, 'village-park-damansara');
+    expect(isSupportedFoodRestaurant(restaurant), isTrue);
+    expect(hasValidRestaurantLocation(restaurant), isTrue);
   });
 
-  test('branch cycle resets when the partial search changes', () {
-    const suggestions = [
-      RestaurantPlaceSuggestion(
-        placeId: 'first',
-        displayText: 'First branch',
-        mainText: 'Restaurant',
-      ),
-    ];
-    final cycle = RestaurantSuggestionCycle()..update('village', suggestions);
+  test('rejects non-food places and invalid coordinates', () {
+    const place = Restaurant(
+      id: 'shopping-centre',
+      name: 'Shopping Centre',
+      address: 'Selangor',
+      latitude: 0,
+      longitude: 0,
+      userRatingCount: 100,
+      primaryType: 'shopping_mall',
+      types: ['shopping_mall', 'point_of_interest'],
+    );
 
-    expect(cycle.next('different search'), isNull);
-    cycle.clear();
-    expect(cycle.next('village'), isNull);
+    expect(isSupportedFoodRestaurant(place), isFalse);
+    expect(hasValidRestaurantLocation(place), isFalse);
+  });
+
+  test('selection preserves the exact tapped branch Place ID', () {
+    const suggestion = RestaurantPlaceSuggestion(
+      placeId: 'village-park-damansara',
+      displayText: 'Village Park Restaurant, Damansara Utama',
+      mainText: 'Village Park Restaurant',
+      secondaryText: 'Damansara Utama, Petaling Jaya',
+    );
+    const selectedBranch = Restaurant(
+      id: 'village-park-damansara',
+      name: 'Village Park Restaurant',
+      address: 'Damansara Utama, Petaling Jaya',
+      latitude: 3.134,
+      longitude: 101.622,
+      userRatingCount: 100,
+      primaryType: 'malaysian_restaurant',
+      types: ['malaysian_restaurant'],
+    );
+    const wrongBranch = Restaurant(
+      id: 'village-park-other',
+      name: 'Village Park Restaurant',
+      address: 'Another branch',
+      latitude: 3.1,
+      longitude: 101.6,
+      userRatingCount: 50,
+      primaryType: 'malaysian_restaurant',
+      types: ['malaysian_restaurant'],
+    );
+
+    expect(
+      validateSelectedRestaurant(suggestion, selectedBranch)?.id,
+      suggestion.placeId,
+    );
+    expect(validateSelectedRestaurant(suggestion, wrongBranch), isNull);
   });
 }

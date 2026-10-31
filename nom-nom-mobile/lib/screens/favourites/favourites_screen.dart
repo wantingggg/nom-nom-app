@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-
 import '../../models/malaysian_area.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
@@ -399,9 +398,10 @@ class _FavouriteCuisineFilters extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 4),
             labelPadding: EdgeInsets.zero,
             backgroundColor: Colors.white,
-            selectedColor: AppTheme.darkText,
+            selectedColor: AppTheme.brown,
+            surfaceTintColor: Colors.transparent,
             side: BorderSide(
-              color: selected ? AppTheme.darkText : const Color(0xFFE2E8F0),
+              color: selected ? AppTheme.brown : const Color(0xFFE2E8F0),
             ),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20),

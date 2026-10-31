@@ -31,6 +31,225 @@ class ProfilePreferencesScreen extends StatefulWidget {
 
 class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
   bool _isSigningOut = false;
+  bool _isDeletingAccount = false;
+
+  Future<bool> _showAccountConfirmation({
+    required String title,
+    required String message,
+    required String confirmLabel,
+    bool destructive = false,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.38),
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: AppTheme.brandName.copyWith(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Text(
+                message,
+                style: AppTheme.splashDescription.copyWith(
+                  fontSize: 14,
+                  height: 1.55,
+                ),
+              ),
+              const SizedBox(height: 28),
+              Row(
+                children: [
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(false),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: AppTheme.darkText,
+                          side: const BorderSide(color: Color(0xFFE5E0DA)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          textStyle: AppTheme.primaryButtonLabel.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: SizedBox(
+                      height: 48,
+                      child: FilledButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(true),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: destructive
+                              ? const Color(0xFFBA4E49)
+                              : AppTheme.brown,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          textStyle: AppTheme.primaryButtonLabel.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        child: Text(confirmLabel),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    return confirmed ?? false;
+  }
+
+  Future<void> _confirmSignOut() async {
+    final confirmed = await _showAccountConfirmation(
+      title: 'Log out?',
+      message: 'Are you sure you want to log out of your account?',
+      confirmLabel: 'Log Out',
+    );
+    if (confirmed && mounted) await _signOut();
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    final confirmed = await _showAccountConfirmation(
+      title: 'Delete account?',
+      message:
+          'Your account and saved data will be permanently deleted. '
+          'This cannot be undone.',
+      confirmLabel: 'Delete Account',
+      destructive: true,
+    );
+    if (!confirmed || !mounted) return;
+
+    final password = await _requestPasswordForDeletion();
+    if (password == null || !mounted) return;
+
+    setState(() => _isDeletingAccount = true);
+    try {
+      await AuthService().deleteAccount(password: password);
+      if (!mounted) return;
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const SplashScreen()),
+        (route) => false,
+      );
+    } on AuthException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.message)));
+    } finally {
+      if (mounted) setState(() => _isDeletingAccount = false);
+    }
+  }
+
+  Future<String?> _requestPasswordForDeletion() async {
+    final controller = TextEditingController();
+    final formKey = GlobalKey<FormState>();
+    final password = await showDialog<String>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.38),
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.white,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+          child: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Confirm password',
+                  style: AppTheme.brandName.copyWith(
+                    fontSize: 27,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Enter your password to permanently delete your account.',
+                  style: AppTheme.splashDescription.copyWith(fontSize: 13),
+                ),
+                const SizedBox(height: 18),
+                TextFormField(
+                  controller: controller,
+                  autofocus: true,
+                  obscureText: true,
+                  textInputAction: TextInputAction.done,
+                  decoration: InputDecoration(
+                    hintText: 'Password',
+                    filled: true,
+                    fillColor: AppTheme.background,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: const BorderSide(color: Color(0xFFE5E0DA)),
+                    ),
+                  ),
+                  validator: (value) => value == null || value.isEmpty
+                      ? 'Please enter your password.'
+                      : null,
+                  onFieldSubmitted: (_) {
+                    if (formKey.currentState?.validate() == true) {
+                      Navigator.of(dialogContext).pop(controller.text);
+                    }
+                  },
+                ),
+                const SizedBox(height: 22),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => Navigator.of(dialogContext).pop(),
+                        child: const Text('Cancel'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () {
+                          if (formKey.currentState?.validate() == true) {
+                            Navigator.of(dialogContext).pop(controller.text);
+                          }
+                        },
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFBA4E49),
+                        ),
+                        child: const Text('Continue'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    controller.dispose();
+    return password;
+  }
 
   Future<void> _signOut() async {
     setState(() => _isSigningOut = true);
@@ -47,12 +266,6 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
         setState(() => _isSigningOut = false);
       }
     }
-  }
-
-  void _showNotReadyMessage(String feature) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('$feature will be added next.')));
   }
 
   @override
@@ -143,7 +356,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                 width: double.infinity,
                 height: 46,
                 child: OutlinedButton.icon(
-                  onPressed: _isSigningOut ? null : _signOut,
+                  onPressed: _isSigningOut ? null : _confirmSignOut,
                   icon: const Icon(Icons.logout, size: 18),
                   label: Text(_isSigningOut ? 'Logging out...' : 'Log Out'),
                   style: OutlinedButton.styleFrom(
@@ -160,7 +373,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
               const SizedBox(height: 6),
               Center(
                 child: TextButton(
-                  onPressed: () => _showNotReadyMessage('Delete account'),
+                  onPressed: _isDeletingAccount ? null : _confirmDeleteAccount,
                   style: TextButton.styleFrom(
                     foregroundColor: const Color(0xFFA65550),
                     minimumSize: const Size(48, 44),
@@ -168,7 +381,11 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                       letterSpacing: 0.3,
                     ),
                   ),
-                  child: const Text('Delete Account'),
+                  child: Text(
+                    _isDeletingAccount
+                        ? 'Deleting account...'
+                        : 'Delete Account',
+                  ),
                 ),
               ),
             ],

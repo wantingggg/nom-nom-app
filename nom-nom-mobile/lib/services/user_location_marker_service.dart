@@ -152,28 +152,28 @@ class UserLocationMarkerService {
     canvas.drawCircle(point(5, 5), 2.1 * unit, stroke);
 
     final bowl = Path()
-      ..moveTo(point(8, 16).dx, point(8, 16).dy)
-      ..lineTo(point(10, 14).dx, point(10, 14).dy)
-      ..lineTo(point(28, 14).dx, point(28, 14).dy)
-      ..lineTo(point(30, 16).dx, point(30, 16).dy)
-      ..lineTo(point(27, 28).dx, point(27, 28).dy)
+      ..moveTo(point(7, 16).dx, point(7, 16).dy)
+      ..lineTo(point(9, 14).dx, point(9, 14).dy)
+      ..lineTo(point(29, 14).dx, point(29, 14).dy)
+      ..lineTo(point(31, 16).dx, point(31, 16).dy)
+      ..lineTo(point(28, 27).dx, point(28, 27).dy)
       ..cubicTo(
-        point(25, 32).dx,
-        point(25, 32).dy,
-        point(13, 32).dx,
-        point(13, 32).dy,
-        point(10, 28).dx,
-        point(10, 28).dy,
+        point(26, 30).dx,
+        point(26, 30).dy,
+        point(12, 30).dx,
+        point(12, 30).dy,
+        point(9, 27).dx,
+        point(9, 27).dy,
       )
       ..close();
     canvas.drawPath(bowl, Paint()..color = cream);
     canvas.drawPath(bowl, stroke);
 
     final lid = Path()
-      ..moveTo(point(10, 14).dx, point(10, 14).dy)
+      ..moveTo(point(9, 14).dx, point(9, 14).dy)
       ..cubicTo(
-        point(12, 8).dx,
-        point(12, 8).dy,
+        point(11, 8).dx,
+        point(11, 8).dy,
         point(17, 8).dx,
         point(17, 8).dy,
         point(19, 10).dx,
@@ -182,10 +182,10 @@ class UserLocationMarkerService {
       ..cubicTo(
         point(22, 8).dx,
         point(22, 8).dy,
-        point(27, 9).dx,
-        point(27, 9).dy,
-        point(28, 14).dx,
-        point(28, 14).dy,
+        point(28, 9).dx,
+        point(28, 9).dy,
+        point(29, 14).dx,
+        point(29, 14).dy,
       )
       ..close();
     canvas.drawPath(lid, Paint()..color = Colors.white);
@@ -193,29 +193,29 @@ class UserLocationMarkerService {
     canvas.drawCircle(point(19, 9), 2.2 * unit, Paint()..color = red);
 
     canvas.drawOval(
-      Rect.fromCenter(center: point(15, 21), width: 2.4, height: 3.4),
+      Rect.fromCenter(center: point(14.5, 20.5), width: 2.4, height: 3.4),
       Paint()..color = navy,
     );
     canvas.drawOval(
-      Rect.fromCenter(center: point(23, 21), width: 2.4, height: 3.4),
+      Rect.fromCenter(center: point(23.5, 20.5), width: 2.4, height: 3.4),
       Paint()..color = navy,
     );
     canvas.drawOval(
-      Rect.fromCenter(center: point(11.5, 24), width: 4.5, height: 2.8),
+      Rect.fromCenter(center: point(10.5, 23.5), width: 4.5, height: 2.8),
       Paint()..color = blush,
     );
     canvas.drawOval(
-      Rect.fromCenter(center: point(26.5, 24), width: 4.5, height: 2.8),
+      Rect.fromCenter(center: point(27.5, 23.5), width: 4.5, height: 2.8),
       Paint()..color = blush,
     );
     canvas.drawPath(
       Path()
-        ..moveTo(point(16, 24).dx, point(16, 24).dy)
+        ..moveTo(point(15.5, 23.5).dx, point(15.5, 23.5).dy)
         ..quadraticBezierTo(
-          point(19, 28).dx,
-          point(19, 28).dy,
-          point(22, 24).dx,
-          point(22, 24).dy,
+          point(19, 27).dx,
+          point(19, 27).dy,
+          point(22.5, 23.5).dx,
+          point(22.5, 23.5).dy,
         ),
       stroke..strokeWidth = 1.4 * unit,
     );
@@ -234,11 +234,11 @@ class UserLocationMarkerService {
       stroke,
     );
     canvas.drawOval(
-      Rect.fromCenter(center: point(15, 34), width: 5, height: 2.6),
+      Rect.fromCenter(center: point(14.5, 32), width: 5, height: 2.6),
       Paint()..color = navy,
     );
     canvas.drawOval(
-      Rect.fromCenter(center: point(24, 34), width: 5, height: 2.6),
+      Rect.fromCenter(center: point(24.5, 32), width: 5, height: 2.6),
       Paint()..color = navy,
     );
   }
