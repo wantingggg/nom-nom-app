@@ -29,6 +29,7 @@ import '../directory/directory_launch_context.dart';
 import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
 import 'restaurant_details_screen.dart';
+import 'home_search_coordinator.dart';
 import 'restaurant_search_matcher.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -58,6 +59,9 @@ class _HomeScreenState extends State<HomeScreen> {
   LatLng? _pendingSearchTarget;
   Restaurant? _selectedRestaurant;
   bool _isLoadingRestaurants = false;
+  bool _lastRestaurantSearchWasEmpty = false;
+  String? _restaurantLoadError;
+  LatLng? _lastRestaurantSearchCenter;
   bool _showSearchThisArea = false;
   bool _suppressNextCameraIdleSearch = false;
   Timer? _autocompleteDebounce;
@@ -65,7 +69,8 @@ class _HomeScreenState extends State<HomeScreen> {
   List<RestaurantPlaceSuggestion> _placeSuggestions = const [];
   bool _isLoadingSuggestions = false;
   DateTime? _preservePreviewUntil;
-  int _restaurantRequestId = 0;
+  final HomeSearchCoordinator<List<Restaurant>> _searchCoordinator =
+      HomeSearchCoordinator<List<Restaurant>>();
   bool _hasManualArea = false;
   String _areaName = 'Bandar Sunway';
   bool _isRefineOpen = false;
@@ -369,7 +374,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _searchThisArea() async {
     final target = _pendingSearchTarget;
-    if (target == null || _isLoadingRestaurants) return;
+    if (target == null) return;
 
     setState(() {
       _cameraTarget = target;
@@ -458,7 +463,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
-  void _applyRefineFilters() {
+  Future<void> _applyRefineFilters() async {
     final cuisine = _cuisineOptions.firstWhere(
       (option) => option.value == _cuisineId,
     );
@@ -466,6 +471,11 @@ class _HomeScreenState extends State<HomeScreen> {
       (filter) => filter.label == cuisine.label,
     );
 
+    final visibleCenter = _pendingSearchTarget;
+    final searchCenter = selectHomeSearchCenter(
+      committedCenter: _cameraTarget,
+      visibleCenter: visibleCenter,
+    );
     setState(() {
       _activeCuisineIds = _cuisineId == 'all' ? const [] : [_cuisineId];
       _cuisineConstraintActive = _cuisineId != 'all';
@@ -475,10 +485,16 @@ class _HomeScreenState extends State<HomeScreen> {
       _selectedFilter = matchingHomeFilter.isEmpty
           ? 'All Bites'
           : matchingHomeFilter.first.label;
+      _cameraTarget = searchCenter;
+      if (visibleCenter != null) {
+        _originSource = RecommendationOriginSource.mapPosition;
+      }
+      _pendingSearchTarget = null;
+      _showSearchThisArea = false;
       _isRefineOpen = false;
     });
 
-    _loadNearbyRestaurants();
+    await _loadNearbyRestaurants(center: searchCenter);
   }
 
   Future<void> _submitSearch(String value) async {
@@ -634,7 +650,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadNearbyRestaurants({LatLng? center}) async {
-    final requestId = ++_restaurantRequestId;
+    final requestId = _searchCoordinator.begin();
     final searchCenter = center ?? _cameraTarget;
     final distanceKm = _optionAmount(_distanceOption)?.toDouble() ?? 5;
 
@@ -643,7 +659,9 @@ class _HomeScreenState extends State<HomeScreen> {
         _isLoadingRestaurants = true;
         _showSearchThisArea = false;
         _selectedRestaurant = null;
-        _latestRecommendationResponse = null;
+        _restaurantLoadError = null;
+        _lastRestaurantSearchWasEmpty = false;
+        _lastRestaurantSearchCenter = searchCenter;
       });
     }
 
@@ -680,7 +698,14 @@ class _HomeScreenState extends State<HomeScreen> {
         _searchQuery,
       );
 
-      if (!mounted || requestId != _restaurantRequestId) return;
+      if (!mounted ||
+          !_searchCoordinator.completeSuccess(
+            requestId,
+            restaurants,
+            isEmpty: restaurants.isEmpty,
+          )) {
+        return;
+      }
 
       setState(() {
         _restaurants = restaurants;
@@ -688,30 +713,38 @@ class _HomeScreenState extends State<HomeScreen> {
         _markerIcons = markerIcons;
         _selectedRestaurant = exactMatch;
         _isLoadingRestaurants = false;
+        _lastRestaurantSearchWasEmpty = restaurants.isEmpty;
+        _restaurantLoadError = null;
       });
       if (exactMatch != null) _focusRestaurant(exactMatch);
     } on RestaurantServiceException catch (error) {
-      if (!mounted || requestId != _restaurantRequestId) return;
+      if (!mounted || !_searchCoordinator.completeFailure(requestId)) return;
 
       setState(() {
-        _restaurants = const [];
-        _markerIcons = const {};
         _isLoadingRestaurants = false;
+        _lastRestaurantSearchWasEmpty = false;
+        _restaurantLoadError = error.message;
       });
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
     } on RecommendationServiceException catch (error) {
-      if (!mounted || requestId != _restaurantRequestId) return;
+      if (!mounted || !_searchCoordinator.completeFailure(requestId)) return;
       setState(() {
-        _restaurants = const [];
-        _markerIcons = const {};
         _isLoadingRestaurants = false;
+        _lastRestaurantSearchWasEmpty = false;
+        _restaurantLoadError = error.message;
       });
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(error.message)));
     }
+  }
+
+  Future<void> _retryRestaurantSearch() async {
+    await _loadNearbyRestaurants(
+      center: _lastRestaurantSearchCenter ?? _cameraTarget,
+    );
   }
 
   void _focusRestaurant(Restaurant restaurant) {
@@ -1227,6 +1260,24 @@ class _HomeScreenState extends State<HomeScreen> {
                 size: 56,
                 onTap: () =>
                     _moveToCurrentLocation(force: true, saveAsPreference: true),
+              ),
+            ),
+
+          if (!_isLoadingRestaurants &&
+              _selectedRestaurant == null &&
+              (_restaurantLoadError != null || _lastRestaurantSearchWasEmpty))
+            Positioned(
+              left: 20,
+              right: 20,
+              bottom: 88,
+              child: _MapSearchStatusCard(
+                message: _restaurantLoadError != null
+                    ? (_restaurants.isEmpty
+                          ? 'Could not load restaurants in this area.'
+                          : 'Could not refresh this area. Showing previous results.')
+                    : 'No restaurants match these filters in this area.',
+                isError: _restaurantLoadError != null,
+                onRetry: _retryRestaurantSearch,
               ),
             ),
 
@@ -2245,6 +2296,60 @@ class _RestaurantPhotoFallback extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _MapSearchStatusCard extends StatelessWidget {
+  const _MapSearchStatusCard({
+    required this.message,
+    required this.isError,
+    required this.onRetry,
+  });
+
+  final String message;
+  final bool isError;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      elevation: 4,
+      shadowColor: Colors.black26,
+      borderRadius: BorderRadius.circular(8),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+        child: Row(
+          children: [
+            Icon(
+              isError ? Icons.cloud_off_outlined : Icons.search_off_rounded,
+              size: 19,
+              color: AppTheme.brown,
+            ),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.darkText,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Try again',
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh_rounded),
+              color: AppTheme.brown,
+              iconSize: 20,
+              visualDensity: VisualDensity.compact,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

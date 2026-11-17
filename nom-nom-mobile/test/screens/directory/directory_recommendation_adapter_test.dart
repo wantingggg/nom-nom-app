@@ -155,6 +155,30 @@ void main() {
     expect(json.containsKey('searchQuery'), isFalse);
   });
 
+  test('Home neutral filters keep only the explicit 1 km constraint', () {
+    final request = DirectoryRecommendationAdapter.request(
+      origin: const RecommendationOrigin(
+        source: RecommendationOriginSource.mapPosition,
+        latitude: 3.08,
+        longitude: 101.61,
+      ),
+      selectedCuisineId: 'all',
+      halalFilterId: 'halal',
+      budgetMyr: null,
+      maximumDistanceKm: 1,
+      minimumRating: null,
+      halalRequired: false,
+      searchQuery: '',
+    );
+    final directory = request.toJson()['directory'] as Map<String, dynamic>;
+
+    expect(directory.containsKey('cuisineIds'), isFalse);
+    expect(directory['budget'], {'kind': 'any'});
+    expect(directory['distance'], {'kind': 'within', 'maxKm': 1.0});
+    expect(directory.containsKey('minimumRating'), isFalse);
+    expect(directory['halalRequired'], isFalse);
+  });
+
   test('Map launch context preserves hard filters and result snapshot', () {
     final request = DirectoryRecommendationAdapter.request(
       origin: const RecommendationOrigin(

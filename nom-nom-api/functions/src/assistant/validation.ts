@@ -1,0 +1,426 @@
+/* eslint-disable valid-jsdoc, require-jsdoc, max-len, indent */
+import {
+  AhpCriterion,
+  AhpPriorityStatement,
+  cuisineIds,
+  CuisineId,
+} from "../recommendation/contracts.js";
+import {
+  AssistantExplanationTarget,
+  AssistantInterpretation,
+  AssistantInterpretationIssue,
+  AssistantOperationKind,
+  AssistantPreferenceField,
+  AssistantPreferenceOperation,
+  assistantIntentKinds,
+} from "./contracts.js";
+
+const ahpCriteria: readonly AhpCriterion[] = [
+  "cuisine_match",
+  "distance",
+  "price",
+  "rating",
+  "popularity",
+];
+
+export class AssistantInterpretationValidationError extends Error {}
+
+function object(value: unknown, field: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new AssistantInterpretationValidationError(`${field} must be an object.`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function strictObject(
+  value: unknown,
+  field: string,
+  keys: readonly string[],
+): Record<string, unknown> {
+  const result = object(value, field);
+  const unexpected = Object.keys(result).filter((key) => !keys.includes(key));
+  if (unexpected.length > 0) {
+    throw new AssistantInterpretationValidationError(
+      `${field} contains unsupported fields: ${unexpected.join(", ")}.`,
+    );
+  }
+  return result;
+}
+
+function enumValue<T extends string>(
+  value: unknown,
+  field: string,
+  values: readonly T[],
+): T {
+  if (typeof value !== "string" || !values.includes(value as T)) {
+    throw new AssistantInterpretationValidationError(`${field} is not supported.`);
+  }
+  return value as T;
+}
+
+function text(value: unknown, field: string, maximum: number): string {
+  if (typeof value !== "string" || value.trim().length === 0 ||
+    value.length > maximum) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be a non-empty string up to ${maximum} characters.`,
+    );
+  }
+  return value.trim();
+}
+
+function number(
+  value: unknown,
+  field: string,
+  minimum: number,
+  maximum: number,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value) ||
+    value < minimum || value > maximum) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be between ${minimum} and ${maximum}.`,
+    );
+  }
+  return value;
+}
+
+function cuisineList(value: unknown, field: string): CuisineId[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > 13) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must contain between 1 and 13 cuisines.`,
+    );
+  }
+  const parsed = value.map((entry, index) => enumValue(
+    entry,
+    `${field}[${index}]`,
+    cuisineIds,
+  ));
+  if (new Set(parsed).size !== parsed.length) {
+    throw new AssistantInterpretationValidationError(`${field} contains duplicates.`);
+  }
+  return parsed;
+}
+
+function criterion(value: unknown, field: string): AhpCriterion {
+  return enumValue(value, field, ahpCriteria);
+}
+
+function criteria(value: unknown, field: string): AhpCriterion[] {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 5) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must contain between 2 and 5 criteria.`,
+    );
+  }
+  const parsed = value.map((entry, index) => criterion(
+    entry,
+    `${field}[${index}]`,
+  ));
+  if (new Set(parsed).size !== parsed.length) {
+    throw new AssistantInterpretationValidationError(`${field} contains duplicates.`);
+  }
+  return parsed;
+}
+
+function priority(value: unknown, field: string): AhpPriorityStatement {
+  const raw = strictObject(value, field, [
+    "kind", "criteria", "criterion", "otherCriterion", "ratio",
+  ]);
+  const kind = enumValue(raw.kind, `${field}.kind`, [
+    "most_important",
+    "more_important_than",
+    "much_more_important_than",
+    "times_as_important",
+    "equally_important",
+  ] as const);
+  if (kind === "most_important" || kind === "equally_important") {
+    return {kind, criteria: criteria(raw.criteria, `${field}.criteria`)};
+  }
+  const parsedCriterion = criterion(raw.criterion, `${field}.criterion`);
+  const parsedOtherCriterion = criterion(
+    raw.otherCriterion,
+    `${field}.otherCriterion`,
+  );
+  if (parsedCriterion === parsedOtherCriterion) {
+    throw new AssistantInterpretationValidationError(
+      `${field} cannot compare a criterion with itself.`,
+    );
+  }
+  if (kind === "times_as_important") {
+    return {
+      kind,
+      criterion: parsedCriterion,
+      otherCriterion: parsedOtherCriterion,
+      ratio: number(raw.ratio, `${field}.ratio`, 1, 9),
+    };
+  }
+  if (kind === "more_important_than") {
+    return {
+      kind,
+      criterion: parsedCriterion,
+      otherCriterion: parsedOtherCriterion,
+      ...(raw.ratio === undefined ? {} : {
+        ratio: number(raw.ratio, `${field}.ratio`, 1, 9),
+      }),
+    };
+  }
+  return {
+    kind,
+    criterion: parsedCriterion,
+    otherCriterion: parsedOtherCriterion,
+  };
+}
+
+function priorities(value: unknown, field: string): AhpPriorityStatement[] {
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be an array of up to 20 statements.`,
+    );
+  }
+  return value.map((entry, index) => priority(entry, `${field}[${index}]`));
+}
+
+const operationKinds = ["set", "replace", "remove", "keep"] as const;
+const preferenceFields = [
+  "soft_cuisines",
+  "soft_budget_myr",
+  "soft_preferred_distance_km",
+  "soft_price_preference",
+  "soft_distance_preference",
+  "hard_cuisines",
+  "hard_budget",
+  "hard_max_distance_km",
+  "hard_minimum_rating",
+  "hard_halal_required",
+  "hard_open_now_required",
+  "ahp_priorities",
+  "search_query",
+] as const;
+
+function operationValue(field: AssistantPreferenceField, value: unknown):
+  AssistantPreferenceOperation["value"] {
+  switch (field) {
+    case "soft_cuisines": return cuisineList(value, `${field}.value`);
+    case "soft_budget_myr": return number(value, `${field}.value`, 0.01, 10000);
+    case "soft_preferred_distance_km":
+    case "hard_max_distance_km":
+      return number(value, `${field}.value`, 0.01, 500);
+    case "soft_price_preference":
+      return enumValue(value, `${field}.value`, ["lower"] as const);
+    case "soft_distance_preference":
+      return enumValue(value, `${field}.value`, ["closer"] as const);
+    case "hard_cuisines": {
+      const raw = strictObject(value, `${field}.value`, ["cuisineIds", "matchMode"]);
+      return {
+        cuisineIds: cuisineList(raw.cuisineIds, `${field}.value.cuisineIds`),
+        matchMode: enumValue(
+          raw.matchMode,
+          `${field}.value.matchMode`,
+          ["any", "all"] as const,
+        ),
+      };
+    }
+    case "hard_budget": {
+      const raw = strictObject(value, `${field}.value`, ["amountMyr", "mode"]);
+      return {
+        amountMyr: number(raw.amountMyr, `${field}.value.amountMyr`, 0.01, 10000),
+        mode: enumValue(
+          raw.mode,
+          `${field}.value.mode`,
+          ["flexible", "strict"] as const,
+        ),
+      };
+    }
+    case "hard_minimum_rating":
+      return number(value, `${field}.value`, 0, 5);
+    case "hard_halal_required":
+    case "hard_open_now_required":
+      if (value !== true) {
+        throw new AssistantInterpretationValidationError(
+          `${field}.value must be true; use remove to clear the conversational requirement.`,
+        );
+      }
+      return true;
+    case "ahp_priorities": return priorities(value, `${field}.value`);
+    case "search_query": return text(value, `${field}.value`, 120);
+  }
+}
+
+function operation(value: unknown, index: number): AssistantPreferenceOperation {
+  const fieldName = `operations[${index}]`;
+  const raw = strictObject(value, fieldName, [
+    "kind", "field", "value", "evidenceText",
+  ]);
+  const kind = enumValue<AssistantOperationKind>(
+    raw.kind,
+    `${fieldName}.kind`,
+    operationKinds,
+  );
+  const field = enumValue<AssistantPreferenceField>(
+    raw.field,
+    `${fieldName}.field`,
+    preferenceFields,
+  );
+  const evidenceText = raw.evidenceText === undefined ? undefined :
+    text(raw.evidenceText, `${fieldName}.evidenceText`, 160);
+  if (kind === "remove" || kind === "keep") {
+    if (raw.value !== undefined) {
+      throw new AssistantInterpretationValidationError(
+        `${fieldName}.value is not allowed for ${kind}.`,
+      );
+    }
+    return {kind, field, ...(evidenceText === undefined ? {} : {evidenceText})};
+  }
+  if (raw.value === undefined) {
+    throw new AssistantInterpretationValidationError(
+      `${fieldName}.value is required for ${kind}.`,
+    );
+  }
+  return {
+    kind,
+    field,
+    value: operationValue(field, raw.value),
+    ...(evidenceText === undefined ? {} : {evidenceText}),
+  };
+}
+
+function issue(value: unknown, field: string): AssistantInterpretationIssue {
+  const raw = strictObject(value, field, ["code", "message", "fields"]);
+  if (!Array.isArray(raw.fields) || raw.fields.length === 0 ||
+    raw.fields.length > preferenceFields.length) {
+    throw new AssistantInterpretationValidationError(
+      `${field}.fields must be a non-empty array.`,
+    );
+  }
+  return {
+    code: text(raw.code, `${field}.code`, 80),
+    message: text(raw.message, `${field}.message`, 240),
+    fields: raw.fields.map((entry, index) => enumValue(
+      entry,
+      `${field}.fields[${index}]`,
+      preferenceFields,
+    )),
+  };
+}
+
+function issues(value: unknown, field: string): AssistantInterpretationIssue[] {
+  if (!Array.isArray(value) || value.length > 10) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be an array of up to 10 issues.`,
+    );
+  }
+  return value.map((entry, index) => issue(entry, `${field}[${index}]`));
+}
+
+function explanation(value: unknown): AssistantExplanationTarget | null {
+  if (value === null) return null;
+  const raw = strictObject(value, "explanationTarget", ["kind", "placeId", "topic"]);
+  const kind = enumValue(raw.kind, "explanationTarget.kind", [
+    "restaurant_reason", "match_score", "ranking_method", "evidence_limit",
+  ] as const);
+  if (kind === "restaurant_reason") {
+    return {kind, placeId: text(raw.placeId, "explanationTarget.placeId", 240)};
+  }
+  if (kind === "match_score") {
+    return raw.placeId === undefined ? {kind} : {
+      kind,
+      placeId: text(raw.placeId, "explanationTarget.placeId", 240),
+    };
+  }
+  if (kind === "evidence_limit") {
+    return {
+      kind,
+      topic: enumValue(
+        raw.topic,
+        "explanationTarget.topic",
+        ["price", "halal", "opening_hours"] as const,
+      ),
+    };
+  }
+  return {kind};
+}
+
+/** Validates untrusted Gemini output before it can affect conversation state. */
+export function validateAssistantInterpretation(
+  value: unknown,
+): AssistantInterpretation {
+  const raw = strictObject(value, "interpretation", [
+    "schemaVersion",
+    "language",
+    "intent",
+    "operations",
+    "ambiguities",
+    "contradictions",
+    "clarificationQuestion",
+    "explanationTarget",
+  ]);
+  if (raw.schemaVersion !== 1 || raw.language !== "en") {
+    throw new AssistantInterpretationValidationError(
+      "Only assistant schema version 1 in English is supported.",
+    );
+  }
+  const intent = enumValue(raw.intent, "intent", assistantIntentKinds);
+  if (!Array.isArray(raw.operations) || raw.operations.length > 20) {
+    throw new AssistantInterpretationValidationError(
+      "operations must be an array of up to 20 operations.",
+    );
+  }
+  const operations = raw.operations.map(operation);
+  const duplicateFields = operations.map((item) => item.field).filter(
+    (field, index, values) => values.indexOf(field) !== index,
+  );
+  if (duplicateFields.length > 0) {
+    throw new AssistantInterpretationValidationError(
+      `Each field may appear at most once per turn: ${[...new Set(duplicateFields)].join(", ")}.`,
+    );
+  }
+  const ambiguities = issues(raw.ambiguities, "ambiguities");
+  const contradictions = issues(raw.contradictions, "contradictions");
+  const clarificationQuestion = raw.clarificationQuestion === null ? null :
+    text(raw.clarificationQuestion, "clarificationQuestion", 240);
+  const explanationTarget = explanation(raw.explanationTarget);
+
+  if ((ambiguities.length > 0 || contradictions.length > 0 ||
+      intent === "clarify") && clarificationQuestion === null) {
+    throw new AssistantInterpretationValidationError(
+      "A clarification question is required for ambiguity, contradiction, or clarify intent.",
+    );
+  }
+  if (ambiguities.length > 0 || contradictions.length > 0) {
+    if (operations.some((item) => item.kind !== "keep")) {
+      throw new AssistantInterpretationValidationError(
+        "Ambiguous or contradictory interpretations cannot mutate preferences.",
+      );
+    }
+  }
+  if (intent === "explain") {
+    if (explanationTarget === null || operations.length > 0) {
+      throw new AssistantInterpretationValidationError(
+        "Explain intent requires an explanation target and no preference operations.",
+      );
+    }
+  } else if (explanationTarget !== null) {
+    throw new AssistantInterpretationValidationError(
+      "Explanation targets are allowed only for explain intent.",
+    );
+  }
+  if (intent === "reset" && operations.length > 0) {
+    throw new AssistantInterpretationValidationError(
+      "Reset intent cannot include preference operations.",
+    );
+  }
+  if (intent === "refine" && operations.length === 0) {
+    throw new AssistantInterpretationValidationError(
+      "Refine intent requires at least one operation.",
+    );
+  }
+
+  return {
+    schemaVersion: 1,
+    language: "en",
+    intent,
+    operations,
+    ambiguities,
+    contradictions,
+    clarificationQuestion,
+    explanationTarget,
+  };
+}

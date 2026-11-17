@@ -392,6 +392,83 @@ test("Google Places client passes AbortSignal to fetch", async () => {
   assert.equal(fetchSignal?.aborted, true);
 });
 
+test("Google Places client retries one transient 5xx response", async () => {
+  let calls = 0;
+  const diagnostics: Array<{status?: number; willRetry: boolean}> = [];
+  const client = new GooglePlacesClient("test-key", async () => {
+    calls += 1;
+    if (calls === 1) {
+      return {ok: false, status: 503, text: async () => "unavailable"};
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({places: [{id: "recovered"}]}),
+    };
+  }, {
+    retryDelayMs: 0,
+    onDiagnostic: (value) => diagnostics.push(value),
+  });
+
+  const result = await client.searchNearby({
+    includedTypes: ["restaurant"],
+    maxResultCount: 20,
+    locationRestriction: {
+      circle: {center: {latitude: 3, longitude: 101}, radius: 1000},
+    },
+    rankPreference: "DISTANCE",
+  }, "places.id");
+
+  assert.equal(calls, 2);
+  assert.deepEqual(result.places, [{id: "recovered"}]);
+  assert.deepEqual(diagnostics, [{
+    kind: "upstream_http",
+    method: "places:searchNearby",
+    attempt: 1,
+    status: 503,
+    willRetry: true,
+  }]);
+});
+
+test("Google Places does not retry permanent HTTP failures", async () => {
+  for (const status of [400, 429]) {
+    let calls = 0;
+    const client = new GooglePlacesClient("test-key", async () => {
+      calls += 1;
+      return {ok: false, status, text: async () => "hidden upstream body"};
+    }, {retryDelayMs: 0});
+
+    await assert.rejects(client.searchNearby({
+      includedTypes: ["restaurant"],
+      maxResultCount: 20,
+      locationRestriction: {
+        circle: {center: {latitude: 3, longitude: 101}, radius: 1000},
+      },
+      rankPreference: "DISTANCE",
+    }, "places.id"));
+    assert.equal(calls, 1);
+  }
+});
+
+test("Google Places client retries one network failure", async () => {
+  let calls = 0;
+  const client = new GooglePlacesClient("test-key", async () => {
+    calls += 1;
+    if (calls === 1) throw new TypeError("fetch failed");
+    return {ok: true, status: 200, text: async () => "{}"};
+  }, {retryDelayMs: 0});
+
+  await client.searchNearby({
+    includedTypes: ["restaurant"],
+    maxResultCount: 20,
+    locationRestriction: {
+      circle: {center: {latitude: 3, longitude: 101}, radius: 1000},
+    },
+    rankPreference: "DISTANCE",
+  }, "places.id");
+  assert.equal(calls, 2);
+});
+
 test("runtime validation rejects client profile and unsupported enums", () => {
   assert.throws(() => validateRecommendationCallableRequest({
     mode: "directory",

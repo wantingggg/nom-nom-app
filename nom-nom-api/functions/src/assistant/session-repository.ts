@@ -1,0 +1,218 @@
+/* eslint-disable require-jsdoc, valid-jsdoc, max-len */
+import {randomUUID} from "node:crypto";
+import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {
+  AssistantConversationState,
+  AssistantSessionRecord,
+} from "./contracts.js";
+
+export const ASSISTANT_SESSION_RETENTION_DAYS = 30;
+
+export class AssistantSessionNotFoundError extends Error {}
+export class AssistantSessionConflictError extends Error {}
+
+export interface AssistantSessionCommit {
+  expectedRevision: number;
+  state: AssistantConversationState;
+  lastRecommendation: AssistantSessionRecord["lastRecommendation"];
+  userMessage: string;
+  assistantMessage: string;
+  responseKind: string;
+  now: Date;
+}
+
+export interface AssistantSessionRepository {
+  create(userId: string, now: Date): Promise<AssistantSessionRecord>;
+  list(userId: string, limit: number): Promise<AssistantSessionRecord[]>;
+  load(userId: string, sessionId: string): Promise<AssistantSessionRecord | null>;
+  loadMessages(
+    userId: string,
+    sessionId: string,
+    limit: number,
+  ): Promise<Array<{
+    role: "user" | "assistant";
+    text: string;
+    responseKind: string | null;
+    createdAt: Date;
+  }>>;
+  commit(
+    userId: string,
+    sessionId: string,
+    value: AssistantSessionCommit,
+  ): Promise<AssistantSessionRecord>;
+  delete(userId: string, sessionId: string): Promise<boolean>;
+}
+
+function expiry(now: Date): Date {
+  return new Date(
+    now.getTime() + ASSISTANT_SESSION_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+  );
+}
+
+function date(value: unknown, field: string): Date {
+  if (value instanceof Timestamp) return value.toDate();
+  if (value instanceof Date) return value;
+  throw new Error(`Stored assistant session ${field} is invalid.`);
+}
+
+function record(
+  sessionId: string,
+  value: Record<string, unknown>,
+): AssistantSessionRecord {
+  if (typeof value.revision !== "number" ||
+      typeof value.state !== "object" || value.state === null) {
+    throw new Error("Stored assistant session is malformed.");
+  }
+  return {
+    sessionId,
+    revision: value.revision,
+    state: value.state as AssistantConversationState,
+    lastRecommendation: (value.lastRecommendation ?? null) as
+      AssistantSessionRecord["lastRecommendation"],
+    createdAt: date(value.createdAt, "createdAt"),
+    updatedAt: date(value.updatedAt, "updatedAt"),
+    expiresAt: date(value.expiresAt, "expiresAt"),
+  };
+}
+
+/** Firestore persistence scoped below the authenticated user's document. */
+export class FirestoreAssistantSessionRepository implements
+  AssistantSessionRepository {
+  constructor(private readonly firestore: Firestore) {}
+
+  private sessions(userId: string) {
+    return this.firestore.collection("users").doc(userId)
+      .collection("assistantSessions");
+  }
+
+  async create(userId: string, now: Date): Promise<AssistantSessionRecord> {
+    const sessionId = randomUUID();
+    const ref = this.sessions(userId).doc(sessionId);
+    const value = {
+      schemaVersion: 1,
+      revision: 0,
+      state: {
+        schemaVersion: 1,
+        revision: 0,
+        soft: {},
+        hard: {},
+        ahpPriorities: [],
+      } satisfies AssistantConversationState,
+      lastRecommendation: null,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: expiry(now),
+    };
+    await ref.create(value);
+    return record(sessionId, value);
+  }
+
+  async load(
+    userId: string,
+    sessionId: string,
+  ): Promise<AssistantSessionRecord | null> {
+    const snapshot = await this.sessions(userId).doc(sessionId).get();
+    return snapshot.exists ? record(sessionId, snapshot.data() ?? {}) : null;
+  }
+
+  async list(userId: string, limit: number): Promise<AssistantSessionRecord[]> {
+    const snapshot = await this.sessions(userId)
+      .orderBy("updatedAt", "desc")
+      .limit(limit)
+      .get();
+    return snapshot.docs.map((document) =>
+      record(document.id, document.data()));
+  }
+
+  async loadMessages(
+    userId: string,
+    sessionId: string,
+    limit: number,
+  ): Promise<Array<{
+    role: "user" | "assistant";
+    text: string;
+    responseKind: string | null;
+    createdAt: Date;
+  }>> {
+    const snapshot = await this.sessions(userId).doc(sessionId)
+      .collection("assistantMessages")
+      .orderBy("createdAt", "asc")
+      .limit(limit)
+      .get();
+    return snapshot.docs.flatMap((document) => {
+      const data = document.data();
+      if ((data.role !== "user" && data.role !== "assistant") ||
+          typeof data.text !== "string") return [];
+      return [{
+        role: data.role,
+        text: data.text,
+        responseKind: typeof data.responseKind === "string" ?
+          data.responseKind : null,
+        createdAt: date(data.createdAt, "message.createdAt"),
+        order: typeof data.order === "number" ? data.order : 0,
+      }];
+    }).sort((left, right) =>
+      left.createdAt.getTime() - right.createdAt.getTime() ||
+      left.order - right.order,
+    ).map(({order, ...message}) => message);
+  }
+
+  async commit(
+    userId: string,
+    sessionId: string,
+    value: AssistantSessionCommit,
+  ): Promise<AssistantSessionRecord> {
+    const sessionRef = this.sessions(userId).doc(sessionId);
+    const userMessageRef = sessionRef.collection("assistantMessages").doc();
+    const assistantMessageRef = sessionRef.collection("assistantMessages").doc();
+    return this.firestore.runTransaction(async (transaction) => {
+      const snapshot = await transaction.get(sessionRef);
+      if (!snapshot.exists) throw new AssistantSessionNotFoundError();
+      const current = record(sessionId, snapshot.data() ?? {});
+      if (current.revision !== value.expectedRevision) {
+        throw new AssistantSessionConflictError(
+          "The conversation was updated by another request.",
+        );
+      }
+      const next: AssistantSessionRecord = {
+        ...current,
+        revision: current.revision + 1,
+        state: value.state,
+        lastRecommendation: value.lastRecommendation,
+        updatedAt: value.now,
+        expiresAt: expiry(value.now),
+      };
+      transaction.update(sessionRef, {
+        revision: next.revision,
+        state: next.state,
+        lastRecommendation: next.lastRecommendation,
+        updatedAt: next.updatedAt,
+        expiresAt: next.expiresAt,
+      });
+      transaction.create(userMessageRef, {
+        role: "user",
+        text: value.userMessage,
+        order: 0,
+        createdAt: value.now,
+        expiresAt: next.expiresAt,
+      });
+      transaction.create(assistantMessageRef, {
+        role: "assistant",
+        text: value.assistantMessage,
+        responseKind: value.responseKind,
+        order: 1,
+        createdAt: value.now,
+        expiresAt: next.expiresAt,
+      });
+      return next;
+    });
+  }
+
+  async delete(userId: string, sessionId: string): Promise<boolean> {
+    const ref = this.sessions(userId).doc(sessionId);
+    const snapshot = await ref.get();
+    if (!snapshot.exists) return false;
+    await this.firestore.recursiveDelete(ref);
+    return true;
+  }
+}

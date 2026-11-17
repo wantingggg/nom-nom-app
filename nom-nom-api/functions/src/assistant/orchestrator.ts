@@ -1,0 +1,546 @@
+/* eslint-disable max-len, require-jsdoc, valid-jsdoc, indent */
+import {
+  PublicRecommendationItem,
+  PublicRecommendationResponse,
+  RecommendationOrchestratorDependencies,
+  RecommendationProfileError,
+  RecommendationRetrievalError,
+  RecommendationValidationError,
+  SearchOrigin,
+  orchestrateRecommendation,
+  parseSavedProfilePreferences,
+  toPublicRecommendationResponse,
+  validateRecommendationCallableRequest,
+} from "../recommendation/index.js";
+import {
+  AssistantGroundedExplanation,
+  AssistantGroundingContext,
+  AssistantSessionRecord,
+  AssistantSessionSummary,
+  AssistantTurnRequest,
+  AssistantTurnResponse,
+  AssistantInterpretationTransport,
+} from "./contracts.js";
+import {
+  AssistantConversationConflictError,
+  reduceAssistantConversation,
+} from "./reducer.js";
+import {
+  AssistantSessionConflictError,
+  AssistantSessionNotFoundError,
+  AssistantSessionRepository,
+} from "./session-repository.js";
+import {interpretAssistantMessage} from "./transport.js";
+import {AssistantInterpretationValidationError} from "./validation.js";
+import {VertexAssistantTransportError} from "./vertex-transport.js";
+
+type JsonObject = Record<string, unknown>;
+type SessionTurnResponse = Exclude<
+  AssistantTurnResponse,
+  {status: "session_created" | "session_deleted"}
+>;
+type WithoutSession<T> = T extends unknown ? Omit<T, "session"> : never;
+type SessionTurnResponseBody = WithoutSession<SessionTurnResponse>;
+
+export class AssistantRequestValidationError extends Error {}
+export class AssistantConfigurationError extends Error {}
+export class AssistantTurnFailure extends Error {
+  constructor(
+    readonly kind: "timeout" | "unavailable" | "profile" |
+      "retrieval" | "internal",
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export interface AssistantOrchestratorDependencies {
+  transport: AssistantInterpretationTransport;
+  sessions: AssistantSessionRepository;
+  recommendation: RecommendationOrchestratorDependencies;
+  now?: () => Date;
+  interpretationTimeoutMs?: number;
+}
+
+interface ValidatedTurnRequest {
+  action: "turn";
+  sessionId: string;
+  expectedRevision: number;
+  message: string;
+  origin?: SearchOrigin;
+}
+
+function object(value: unknown, field: string): JsonObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new AssistantRequestValidationError(`${field} must be an object.`);
+  }
+  return value as JsonObject;
+}
+
+function strictKeys(
+  value: JsonObject,
+  supported: readonly string[],
+): void {
+  const unexpected = Object.keys(value).filter(
+    (key) => !supported.includes(key),
+  );
+  if (unexpected.length > 0) {
+    throw new AssistantRequestValidationError(
+      `Request contains unsupported fields: ${unexpected.join(", ")}.`,
+    );
+  }
+}
+
+function sessionId(value: unknown): string {
+  if (typeof value !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new AssistantRequestValidationError("sessionId is invalid.");
+  }
+  return value;
+}
+
+/** Strictly validates the public assistant callable payload. */
+export function validateAssistantTurnRequest(value: unknown): AssistantTurnRequest {
+  const raw = object(value, "request");
+  if (raw.action === "new_chat") {
+    strictKeys(raw, ["action"]);
+    return {action: "new_chat"};
+  }
+  if (raw.action === "list_chats") {
+    strictKeys(raw, ["action"]);
+    return {action: "list_chats"};
+  }
+  if (raw.action === "resume_chat") {
+    strictKeys(raw, ["action", "sessionId"]);
+    return {action: "resume_chat", sessionId: sessionId(raw.sessionId)};
+  }
+  if (raw.action === "delete_session") {
+    strictKeys(raw, ["action", "sessionId"]);
+    return {action: "delete_session", sessionId: sessionId(raw.sessionId)};
+  }
+  if (raw.action !== "turn") {
+    throw new AssistantRequestValidationError("action is unsupported.");
+  }
+  strictKeys(raw, [
+    "action", "sessionId", "expectedRevision", "message", "origin",
+  ]);
+  if (typeof raw.expectedRevision !== "number" ||
+      !Number.isInteger(raw.expectedRevision) || raw.expectedRevision < 0) {
+    throw new AssistantRequestValidationError(
+      "expectedRevision must be a non-negative integer.",
+    );
+  }
+  if (typeof raw.message !== "string" || raw.message.trim().length === 0 ||
+      raw.message.length > 1000) {
+    throw new AssistantRequestValidationError(
+      "message must contain between 1 and 1000 characters.",
+    );
+  }
+  let origin: SearchOrigin | undefined;
+  if (raw.origin !== undefined) {
+    try {
+      origin = validateRecommendationCallableRequest({
+        mode: "ai",
+        origin: raw.origin,
+      }).origin;
+    } catch (error) {
+      throw new AssistantRequestValidationError(
+        error instanceof Error ? error.message : "origin is invalid.",
+      );
+    }
+  }
+  return {
+    action: "turn",
+    sessionId: sessionId(raw.sessionId),
+    expectedRevision: raw.expectedRevision,
+    message: raw.message.trim(),
+    ...(origin === undefined ? {} : {origin}),
+  } as ValidatedTurnRequest;
+}
+
+function summary(session: AssistantSessionRecord): AssistantSessionSummary {
+  return {
+    sessionId: session.sessionId,
+    revision: session.revision,
+    updatedAt: session.updatedAt.toISOString(),
+    expiresAt: session.expiresAt.toISOString(),
+  };
+}
+
+function allResults(
+  response: PublicRecommendationResponse | null,
+): PublicRecommendationItem[] {
+  return response === null ? [] : [
+    ...response.mainResults,
+    ...response.alternatives,
+  ];
+}
+
+function grounding(
+  response: PublicRecommendationResponse | null,
+): AssistantGroundingContext {
+  return {
+    restaurants: allResults(response).map((item) => ({
+      placeId: item.restaurant.placeId,
+      name: item.restaurant.name,
+    })),
+  };
+}
+
+function caveatText(value: PublicRecommendationItem["caveats"][number]): string {
+  const values: Record<typeof value, string> = {
+    rating_unavailable: "Google rating is unavailable.",
+    review_count_unavailable: "Google review count is unavailable.",
+    price_unavailable: "Google price information is unavailable.",
+    opening_hours_unavailable: "Current opening information is unavailable.",
+    halal_status_unavailable: "Halal status is unavailable; it is not treated as verified.",
+  };
+  return values[value];
+}
+
+/** Builds explanations only from stored recommendation evidence. */
+export function buildGroundedExplanation(
+  target: NonNullable<
+    Parameters<typeof reduceAssistantConversation>[1]["explanationTarget"]
+  >,
+  recommendation: PublicRecommendationResponse | null,
+): AssistantGroundedExplanation | null {
+  if (target === null) return null;
+  const results = allResults(recommendation);
+  if (target.kind === "ranking_method") {
+    return {
+      kind: target.kind,
+      title: "How Nom Nom ranks restaurants",
+      points: [
+        "Nom Nom first applies mandatory restaurant filters.",
+        "AHP supplies the criterion weights and TOPSIS compares the eligible restaurants.",
+        "Main budget matches are displayed before uncertain alternatives.",
+      ],
+      placeId: null,
+    };
+  }
+  if (target.kind === "evidence_limit") {
+    const points = {
+      price: "Google price ranges are approximate evidence, not guaranteed per-person meal prices.",
+      halal: "Google-listed Halal is not the same as JAKIM certification.",
+      opening_hours: "Opening status reflects the Google information available at search time.",
+    } as const;
+    return {
+      kind: target.kind,
+      title: "Evidence limitation",
+      points: [points[target.topic]],
+      placeId: null,
+    };
+  }
+  const item = target.placeId === undefined ? undefined : results.find(
+    (value) => value.restaurant.placeId === target.placeId,
+  );
+  if (target.kind === "restaurant_reason") {
+    if (item === undefined) return null;
+    return {
+      kind: target.kind,
+      title: `Why ${item.restaurant.name ?? "this restaurant"} was recommended`,
+      points: [
+        ...item.explanations.map((value) => value.text),
+        ...item.caveats.map(caveatText),
+      ],
+      placeId: item.restaurant.placeId,
+    };
+  }
+  const points = [
+    "The Match value is TOPSIS relative closeness within the eligible candidate set.",
+    "It is a comparative ranking score, not the percentage of preferences satisfied.",
+  ];
+  if (item !== undefined) {
+    points.push(item.relativeCloseness === null ?
+      "This result has no meaningful relative score and is shown as Not ranked." :
+      `Its stored relative closeness is ${item.relativeCloseness.toFixed(4)}.`);
+  }
+  return {
+    kind: target.kind,
+    title: "What the Match value means",
+    points,
+    placeId: item?.restaurant.placeId ?? null,
+  };
+}
+
+async function interpretWithDeadline(
+  dependencies: AssistantOrchestratorDependencies,
+  message: string,
+  session: AssistantSessionRecord,
+) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      interpretAssistantMessage(dependencies.transport, {
+        message,
+        state: session.state,
+        language: "en",
+        grounding: grounding(session.lastRecommendation),
+        signal: controller.signal,
+      }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new VertexAssistantTransportError(
+            "timeout",
+            "Gemini interpretation timed out.",
+          ));
+        }, dependencies.interpretationTimeoutMs ?? 10000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function assistantMessage(response: AssistantTurnResponse): string {
+  switch (response.status) {
+    case "clarification": return response.question;
+    case "explanation": return response.explanation.title;
+    case "recommendation": return "Restaurant recommendations are ready.";
+    case "no_results": return "No restaurants matched the mandatory requirements.";
+    case "priority_conflict": return "The requested priorities conflict.";
+    case "controlled_error": return response.error.message;
+    case "session_created": return "New chat created.";
+    case "session_list": return "Chats loaded.";
+    case "session_loaded": return "Chat loaded.";
+    case "session_deleted": return "Chat deleted.";
+  }
+}
+
+function mapFailure(error: unknown): never {
+  if (error instanceof AssistantSessionConflictError ||
+      error instanceof AssistantSessionNotFoundError ||
+      error instanceof AssistantRequestValidationError) throw error;
+  if (error instanceof VertexAssistantTransportError) {
+    throw new AssistantTurnFailure(error.kind === "timeout" ? "timeout" :
+      "unavailable", error.message);
+  }
+  if (error instanceof AssistantInterpretationValidationError ||
+      error instanceof AssistantConversationConflictError) {
+    throw new AssistantTurnFailure(
+      "unavailable",
+      "The assistant could not safely interpret that request.",
+    );
+  }
+  if (error instanceof RecommendationProfileError) {
+    throw new AssistantTurnFailure("profile", error.message);
+  }
+  if (error instanceof RecommendationRetrievalError) {
+    throw new AssistantTurnFailure(
+      error.kind === "timeout" ? "timeout" : "retrieval",
+      error.message,
+    );
+  }
+  if (error instanceof RecommendationValidationError) {
+    throw new AssistantTurnFailure("internal", error.message);
+  }
+  throw new AssistantTurnFailure(
+    "internal",
+    "The assistant could not complete this request.",
+  );
+}
+
+/** Executes one authenticated assistant session action. */
+export async function orchestrateAssistantTurn(
+  userId: string,
+  rawRequest: unknown,
+  dependencies: AssistantOrchestratorDependencies,
+): Promise<AssistantTurnResponse> {
+  const request = validateAssistantTurnRequest(rawRequest);
+  const now = dependencies.now?.() ?? new Date();
+  if (request.action === "new_chat") {
+    return {
+      status: "session_created",
+      session: summary(await dependencies.sessions.create(userId, now)),
+    };
+  }
+  if (request.action === "list_chats") {
+    const sessions = await dependencies.sessions.list(userId, 20);
+    return {
+      status: "session_list",
+      sessions: sessions
+        .filter((session) => session.expiresAt.getTime() > now.getTime())
+        .map(summary),
+    };
+  }
+  if (request.action === "resume_chat") {
+    const session = await dependencies.sessions.load(userId, request.sessionId);
+    if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+      throw new AssistantSessionNotFoundError();
+    }
+    const messages = await dependencies.sessions.loadMessages(
+      userId,
+      request.sessionId,
+      100,
+    );
+    return {
+      status: "session_loaded",
+      session: summary(session),
+      messages: messages.map((message) => ({
+        ...message,
+        createdAt: message.createdAt.toISOString(),
+      })),
+      lastRecommendation: session.lastRecommendation,
+    };
+  }
+  if (request.action === "delete_session") {
+    const deleted = await dependencies.sessions.delete(userId, request.sessionId);
+    if (!deleted) throw new AssistantSessionNotFoundError();
+    return {status: "session_deleted", sessionId: request.sessionId};
+  }
+
+  try {
+    const session = await dependencies.sessions.load(userId, request.sessionId);
+    if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+      throw new AssistantSessionNotFoundError();
+    }
+    if (session.revision !== request.expectedRevision) {
+      throw new AssistantSessionConflictError(
+        "The conversation was updated by another request.",
+      );
+    }
+    const loadedProfile = await dependencies.recommendation.loadProfile(userId);
+    const profile = parseSavedProfilePreferences(loadedProfile);
+    const interpretation = await interpretWithDeadline(
+      dependencies,
+      request.message,
+      session,
+    );
+    let reduced;
+    try {
+      reduced = reduceAssistantConversation(session.state, interpretation, {
+        profileHalalRequired: profile.halalRequired === true,
+      });
+    } catch (error) {
+      if (!(error instanceof AssistantConversationConflictError)) throw error;
+      const body: SessionTurnResponseBody = {
+        status: "clarification",
+        question: "Those importance preferences conflict. Which criterion should take priority?",
+        issues: [{
+          code: "priority_conflict",
+          message: "The interpreted AHP relationships cannot all be true.",
+          fields: ["ahp_priorities"],
+        }],
+      };
+      const provisional = {
+        ...body,
+        session: summary({...session, revision: session.revision + 1}),
+      } as AssistantTurnResponse;
+      const committed = await dependencies.sessions.commit(
+        userId,
+        session.sessionId,
+        {
+          expectedRevision: request.expectedRevision,
+          state: session.state,
+          lastRecommendation: session.lastRecommendation,
+          userMessage: request.message,
+          assistantMessage: assistantMessage(provisional),
+          responseKind: provisional.status,
+          now,
+        },
+      );
+      return {...body, session: summary(committed)} as AssistantTurnResponse;
+    }
+
+    let responseWithoutSession: SessionTurnResponseBody;
+    const nextState = reduced.state;
+    let lastRecommendation = session.lastRecommendation;
+    if (reduced.kind === "clarification_required") {
+      responseWithoutSession = {
+        status: "clarification",
+        question: reduced.question,
+        issues: [...reduced.ambiguities, ...reduced.contradictions],
+      };
+    } else if (reduced.kind === "explanation") {
+      const explanation = buildGroundedExplanation(
+        reduced.target,
+        session.lastRecommendation,
+      );
+      responseWithoutSession = explanation === null ? {
+        status: "clarification",
+        question: "Which restaurant from the latest recommendations do you mean?",
+        issues: [],
+      } : {status: "explanation", explanation};
+    } else if (interpretation.intent === "reset") {
+      responseWithoutSession = {
+        status: "clarification",
+        question: "Your chat preferences are cleared. What would you like to eat?",
+        issues: [],
+      };
+      lastRecommendation = null;
+    } else if (request.origin === undefined) {
+      responseWithoutSession = {
+        status: "clarification",
+        question: "Which location should I search around?",
+        issues: [{
+          code: "search_origin_required",
+          message: "A current or selected search location is required.",
+          fields: ["search_query"],
+        }],
+      };
+    } else {
+      const internal = await orchestrateRecommendation(userId, {
+        mode: "ai",
+        origin: request.origin,
+        chatbot: reduced.chatbot,
+        ...(nextState.searchQuery === undefined ? {} : {
+          searchQuery: nextState.searchQuery,
+        }),
+      }, {
+        ...dependencies.recommendation,
+        loadProfile: async () => loadedProfile,
+      });
+      const recommendation = toPublicRecommendationResponse(internal);
+      lastRecommendation = recommendation;
+      if (recommendation.status === "priority_conflict") {
+        responseWithoutSession = {
+          status: "priority_conflict",
+          recommendation,
+          notices: reduced.notices,
+        };
+      } else if (recommendation.status === "ahp_solver_failure" ||
+          recommendation.status === "ahp_validation_failure") {
+        responseWithoutSession = {
+          status: "controlled_error",
+          error: {
+            code: recommendation.status,
+            message: recommendation.error?.message ??
+              "The recommendation priorities could not be validated.",
+          },
+        };
+      } else {
+        responseWithoutSession = {
+          status: recommendation.status === "no_eligible_candidates" ?
+            "no_results" : "recommendation",
+          recommendation,
+          notices: reduced.notices,
+        };
+      }
+    }
+
+    const provisional = {
+      ...responseWithoutSession,
+      session: summary({...session, revision: session.revision + 1}),
+    } as AssistantTurnResponse;
+    const committed = await dependencies.sessions.commit(
+      userId,
+      session.sessionId,
+      {
+        expectedRevision: request.expectedRevision,
+        state: nextState,
+        lastRecommendation,
+        userMessage: request.message,
+        assistantMessage: assistantMessage(provisional),
+        responseKind: provisional.status,
+        now,
+      },
+    );
+    return {...responseWithoutSession, session: summary(committed)} as
+      AssistantTurnResponse;
+  } catch (error) {
+    return mapFailure(error);
+  }
+}

@@ -23,6 +23,8 @@ import {
   RetrievalMode,
 } from "./retrieval/contracts.js";
 import {retrieveRecommendationCandidates} from "./retrieval/retrieve.js";
+import {GooglePlacesTransportError}
+  from "./retrieval/google-places-client.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -579,6 +581,12 @@ export function parseSavedProfilePreferences(
 
 function retrievalError(error: unknown): RecommendationRetrievalError {
   if (error instanceof RecommendationRetrievalError) return error;
+  if (error instanceof GooglePlacesTransportError && error.status === 429) {
+    return new RecommendationRetrievalError(
+      "rate_limited",
+      "Google Places is temporarily rate limited.",
+    );
+  }
   const message = error instanceof Error ? error.message : "";
   if (/\(429\)|RESOURCE_EXHAUSTED|rate.?limit/i.test(message)) {
     return new RecommendationRetrievalError(

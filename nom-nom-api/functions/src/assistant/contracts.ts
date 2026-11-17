@@ -1,0 +1,229 @@
+import {
+  AhpPriorityStatement,
+  ChatbotPreferences,
+  CuisineId,
+} from "../recommendation/contracts.js";
+import {PublicRecommendationResponse}
+  from "../recommendation/public-response.js";
+
+export const assistantIntentKinds = [
+  "recommend",
+  "refine",
+  "explain",
+  "reset",
+  "clarify",
+] as const;
+
+export type AssistantIntent = typeof assistantIntentKinds[number];
+export type AssistantOperationKind = "set" | "replace" | "remove" | "keep";
+
+export type AssistantPreferenceField =
+  | "soft_cuisines"
+  | "soft_budget_myr"
+  | "soft_preferred_distance_km"
+  | "soft_price_preference"
+  | "soft_distance_preference"
+  | "hard_cuisines"
+  | "hard_budget"
+  | "hard_max_distance_km"
+  | "hard_minimum_rating"
+  | "hard_halal_required"
+  | "hard_open_now_required"
+  | "ahp_priorities"
+  | "search_query";
+
+export interface HardCuisineValue {
+  cuisineIds: CuisineId[];
+  matchMode: "any" | "all";
+}
+
+export interface HardBudgetValue {
+  amountMyr: number;
+  mode: "flexible" | "strict";
+}
+
+export type AssistantOperationValue =
+  | CuisineId[]
+  | number
+  | boolean
+  | "lower"
+  | "closer"
+  | HardCuisineValue
+  | HardBudgetValue
+  | AhpPriorityStatement[]
+  | string;
+
+export interface AssistantPreferenceOperation {
+  kind: AssistantOperationKind;
+  field: AssistantPreferenceField;
+  value?: AssistantOperationValue;
+  evidenceText?: string;
+}
+
+export interface AssistantInterpretationIssue {
+  code: string;
+  message: string;
+  fields: AssistantPreferenceField[];
+}
+
+export type AssistantExplanationTarget =
+  | {kind: "restaurant_reason"; placeId: string}
+  | {kind: "match_score"; placeId?: string}
+  | {kind: "ranking_method"}
+  | {kind: "evidence_limit"; topic: "price" | "halal" | "opening_hours"};
+
+export interface AssistantInterpretation {
+  schemaVersion: 1;
+  language: "en";
+  intent: AssistantIntent;
+  operations: AssistantPreferenceOperation[];
+  ambiguities: AssistantInterpretationIssue[];
+  contradictions: AssistantInterpretationIssue[];
+  clarificationQuestion: string | null;
+  explanationTarget: AssistantExplanationTarget | null;
+}
+
+export interface AssistantConversationState {
+  schemaVersion: 1;
+  revision: number;
+  soft: {
+    cuisineIds?: CuisineId[];
+    budgetMyr?: number;
+    preferredDistanceKm?: number;
+    preferLowerPrice?: boolean;
+    preferCloser?: boolean;
+  };
+  hard: {
+    cuisine?: HardCuisineValue;
+    budget?: HardBudgetValue;
+    maxDistanceKm?: number;
+    minimumRating?: number;
+    halalRequired?: boolean;
+    openNowRequired?: boolean;
+  };
+  ahpPriorities: AhpPriorityStatement[];
+  searchQuery?: string;
+}
+
+export interface AssistantReducerContext {
+  profileHalalRequired: boolean;
+}
+
+export type AssistantReducerResult =
+  | {
+    kind: "applied";
+    state: AssistantConversationState;
+    chatbot: ChatbotPreferences;
+    effectiveHalalRequired: boolean;
+    notices: string[];
+  }
+  | {
+    kind: "clarification_required";
+    state: AssistantConversationState;
+    question: string;
+    ambiguities: AssistantInterpretationIssue[];
+    contradictions: AssistantInterpretationIssue[];
+  }
+  | {
+    kind: "explanation";
+    state: AssistantConversationState;
+    target: AssistantExplanationTarget;
+  };
+
+export interface AssistantTransportInput {
+  message: string;
+  state: AssistantConversationState;
+  language: "en";
+  grounding?: AssistantGroundingContext;
+  signal?: AbortSignal;
+}
+
+export interface AssistantGroundingRestaurant {
+  placeId: string;
+  name: string | null;
+}
+
+export interface AssistantGroundingContext {
+  restaurants: AssistantGroundingRestaurant[];
+}
+
+export interface AssistantInterpretationTransport {
+  interpret(input: AssistantTransportInput): Promise<unknown>;
+}
+
+export interface AssistantSessionRecord {
+  sessionId: string;
+  revision: number;
+  state: AssistantConversationState;
+  lastRecommendation: PublicRecommendationResponse | null;
+  createdAt: Date;
+  updatedAt: Date;
+  expiresAt: Date;
+}
+
+export type AssistantTurnRequest =
+  | {action: "new_chat"}
+  | {action: "list_chats"}
+  | {action: "resume_chat"; sessionId: string}
+  | {action: "delete_session"; sessionId: string}
+  | {
+    action: "turn";
+    sessionId: string;
+    expectedRevision: number;
+    message: string;
+    origin?: unknown;
+  };
+
+export interface AssistantSessionSummary {
+  sessionId: string;
+  revision: number;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface AssistantSessionMessage {
+  role: "user" | "assistant";
+  text: string;
+  createdAt: string;
+  responseKind: string | null;
+}
+
+export type AssistantTurnResponse =
+  | {status: "session_created"; session: AssistantSessionSummary}
+  | {status: "session_list"; sessions: AssistantSessionSummary[]}
+  | {
+    status: "session_loaded";
+    session: AssistantSessionSummary;
+    messages: AssistantSessionMessage[];
+    lastRecommendation: PublicRecommendationResponse | null;
+  }
+  | {status: "session_deleted"; sessionId: string}
+  | {
+    status: "clarification";
+    session: AssistantSessionSummary;
+    question: string;
+    issues: AssistantInterpretationIssue[];
+  }
+  | {
+    status: "recommendation" | "no_results" | "priority_conflict";
+    session: AssistantSessionSummary;
+    recommendation: PublicRecommendationResponse;
+    notices: string[];
+  }
+  | {
+    status: "explanation";
+    session: AssistantSessionSummary;
+    explanation: AssistantGroundedExplanation;
+  }
+  | {
+    status: "controlled_error";
+    session: AssistantSessionSummary;
+    error: {code: string; message: string};
+  };
+
+export interface AssistantGroundedExplanation {
+  kind: AssistantExplanationTarget["kind"];
+  title: string;
+  points: string[];
+  placeId: string | null;
+}

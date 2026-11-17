@@ -14,11 +14,21 @@ import {
   toPublicRecommendationResponse,
 } from "./recommendation/index.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
+import {
+  AssistantRequestValidationError,
+  AssistantSessionConflictError,
+  AssistantSessionNotFoundError,
+  AssistantTurnFailure,
+  FirestoreAssistantSessionRepository,
+  VertexAssistantInterpretationTransport,
+  orchestrateAssistantTurn,
+} from "./assistant/index.js";
 
 const placesApiKey = defineSecret("PLACES_API_KEY");
 const adminApp = getApps()[0] ?? initializeApp();
 const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
+const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
 const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
 const textSearchUrl =
@@ -211,7 +221,21 @@ export const recommendRestaurantsV1 = onCall(
               .doc(userId).get();
             return {exists: snapshot.exists, data: snapshot.data()};
           },
-          placesTransport: new GooglePlacesClient(placesApiKey.value()),
+          placesTransport: new GooglePlacesClient(
+            placesApiKey.value(),
+            globalThis.fetch,
+            {
+              onDiagnostic: (diagnostic) => {
+                logger.warn("Google Places recommendation request issue", {
+                  kind: diagnostic.kind,
+                  method: diagnostic.method,
+                  attempt: diagnostic.attempt,
+                  status: diagnostic.status,
+                  willRetry: diagnostic.willRetry,
+                });
+              },
+            },
+          ),
         },
       );
       return toPublicRecommendationResponse(internal);
@@ -241,6 +265,79 @@ export const recommendRestaurantsV1 = onCall(
       throw new HttpsError(
         "internal",
         "Recommendations could not be prepared. Please try again.",
+      );
+    }
+  },
+);
+
+export const assistantTurnV1 = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 45,
+    memory: "512MiB",
+  },
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError(
+        "unauthenticated",
+        "You must be signed in to use the AI Assistant.",
+      );
+    }
+    const projectId = process.env.GCLOUD_PROJECT ??
+      process.env.GOOGLE_CLOUD_PROJECT;
+    if (!projectId) {
+      logger.error("AI Assistant project configuration is unavailable");
+      throw new HttpsError(
+        "failed-precondition",
+        "The AI Assistant is not configured.",
+      );
+    }
+    try {
+      return await orchestrateAssistantTurn(request.auth.uid, request.data, {
+        transport: new VertexAssistantInterpretationTransport({projectId}),
+        sessions: assistantSessions,
+        recommendation: {
+          loadProfile: async (userId) => {
+            const snapshot = await firestore.collection("users")
+              .doc(userId).get();
+            return {exists: snapshot.exists, data: snapshot.data()};
+          },
+          placesTransport: new GooglePlacesClient(
+            placesApiKey.value(),
+            globalThis.fetch,
+          ),
+        },
+      });
+    } catch (error) {
+      if (error instanceof AssistantRequestValidationError) {
+        throw new HttpsError("invalid-argument", error.message);
+      }
+      if (error instanceof AssistantSessionNotFoundError) {
+        throw new HttpsError("not-found", "The chat session was not found.");
+      }
+      if (error instanceof AssistantSessionConflictError) {
+        throw new HttpsError(
+          "aborted",
+          "This chat changed in another request. Refresh and try again.",
+        );
+      }
+      if (error instanceof AssistantTurnFailure) {
+        const code = error.kind === "timeout" ? "deadline-exceeded" :
+          error.kind === "profile" ? "failed-precondition" :
+            error.kind === "internal" ? "internal" : "unavailable";
+        logger.warn("AI Assistant turn failed", {
+          kind: error.kind,
+        });
+        throw new HttpsError(code, error.message);
+      }
+      logger.error("AI Assistant callable failed", {
+        error: error instanceof Error ? error.message : "unknown_error",
+      });
+      throw new HttpsError(
+        "internal",
+        "The AI Assistant could not complete this request.",
       );
     }
   },
