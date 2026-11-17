@@ -12,6 +12,7 @@ import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 import '../home/home_screen.dart';
 import '../directory/directory_screen.dart';
 import '../favourites/favourites_screen.dart';
+import '../assistant/assistant_screen.dart';
 
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
@@ -402,6 +403,10 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
           } else if (index == 1) {
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+            );
+          } else if (index == 2) {
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(builder: (_) => const AssistantScreen()),
             );
           } else if (index == 3) {
             Navigator.of(context).pushReplacement(

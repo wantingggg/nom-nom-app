@@ -14,6 +14,7 @@ import '../../models/restaurant.dart';
 import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../profile/profile_preferences_screen.dart';
+import '../assistant/assistant_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
 import '../../services/recommendation_service.dart';
@@ -1334,6 +1335,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 _loadFavouriteIds(),
               ]);
             }
+          } else if (index == 2) {
+            await Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const AssistantScreen()));
+            if (mounted) await _initializeMapLocation();
           } else if (index == 3) {
             await Navigator.of(
               context,

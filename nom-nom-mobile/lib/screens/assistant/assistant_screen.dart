@@ -1,0 +1,859 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import '../../config/feature_flags.dart';
+import '../../models/recommendation_request.dart';
+import '../../models/recommendation_response.dart';
+import '../../models/assistant_models.dart';
+import '../../models/restaurant.dart';
+import '../../services/assistant_service.dart';
+import '../../services/location_service.dart';
+import '../../services/restaurant_service.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/nom_nom_mascot.dart';
+import '../directory/directory_screen.dart';
+import '../favourites/favourites_screen.dart';
+import '../home/home_screen.dart';
+import '../home/restaurant_details_screen.dart';
+import '../profile/profile_preferences_screen.dart';
+import 'assistant_controller.dart';
+
+class AssistantScreen extends StatefulWidget {
+  const AssistantScreen({super.key, this.service});
+  final AssistantService? service;
+
+  @override
+  State<AssistantScreen> createState() => _AssistantScreenState();
+}
+
+class _AssistantScreenState extends State<AssistantScreen> {
+  late final AssistantController _controller;
+  final _textController = TextEditingController();
+  final _scrollController = ScrollController();
+  final _focusNode = FocusNode();
+  RecommendationOrigin? _origin;
+  String? _startupError;
+
+  static const _prompts = [
+    '🍣 Halal Japanese under RM40 near me',
+    '🍰 Popular dessert places nearby',
+    '🥢 Something closer and highly rated',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AssistantController(widget.service ?? AssistantService());
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      await _controller.initialize();
+      unawaited(_loadOrigin());
+    } on AssistantServiceException catch (error) {
+      _startupError = error.message;
+    } catch (_) {
+      _startupError = 'Nom Nom AI could not be loaded. Please try again.';
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadOrigin() async {
+    try {
+      final position = await LocationService().requestCurrentPosition();
+      _origin = RecommendationOrigin(
+        source: RecommendationOriginSource.gps,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        label: 'Current location',
+      );
+    } catch (_) {
+      _origin = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _textController.dispose();
+    _scrollController.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  Future<void> _send([String? suggested]) async {
+    final message = (suggested ?? _textController.text).trim();
+    if (message.isEmpty || _controller.isBusy) return;
+    _textController.clear();
+    setState(() {});
+    await _controller.sendMessage(message, origin: _origin);
+    if (!mounted) return;
+    setState(() {});
+    await _scrollToBottom();
+  }
+
+  Future<void> _scrollToBottom() async {
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    if (!_scrollController.hasClients) return;
+    await _scrollController.animateTo(
+      _scrollController.position.maxScrollExtent,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOut,
+    );
+  }
+
+  Future<void> _confirmNewChat() async {
+    if (_controller.entries.isNotEmpty) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+          title: const Text('Start a new chat?'),
+          content: const Text(
+            'Your current chat will remain in History, and a fresh conversation will begin.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: FilledButton.styleFrom(backgroundColor: AppTheme.brown),
+              child: const Text('New Chat'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    setState(() => _controller.isBusy = true);
+    try {
+      await _controller.newChat();
+    } finally {
+      _controller.isBusy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _showHistory() async {
+    await _controller.refreshSessions();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      showDragHandle: true,
+      builder: (sheetContext) => SafeArea(
+        child: SizedBox(
+          height: 390,
+          child: Column(
+            children: [
+              const Text(
+                'Chat History',
+                style: TextStyle(
+                  fontFamily: AppTheme.displayFont,
+                  fontSize: 22,
+                  color: AppTheme.darkText,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: _controller.sessions.length,
+                  itemBuilder: (_, index) {
+                    final session = _controller.sessions[index];
+                    return ListTile(
+                      leading: const Icon(Icons.chat_bubble_outline_rounded),
+                      title: Text(
+                        'Chat ${_controller.sessions.length - index}',
+                      ),
+                      subtitle: Text(_dateLabel(session.updatedAt)),
+                      trailing: IconButton(
+                        tooltip: 'Delete chat',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () async {
+                          Navigator.pop(sheetContext);
+                          await _controller.deleteChat(session.sessionId);
+                          if (mounted) setState(() {});
+                        },
+                      ),
+                      onTap: () async {
+                        Navigator.pop(sheetContext);
+                        await _controller.resume(session.sessionId);
+                        if (mounted) setState(() {});
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _dateLabel(DateTime value) =>
+      '${value.day}/${value.month}/${value.year} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: AppTheme.background,
+      resizeToAvoidBottomInset: true,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            _AssistantHeader(
+              onNewChat: _controller.isBusy ? null : _confirmNewChat,
+              onHistory: _showHistory,
+            ),
+            Expanded(child: _buildConversation()),
+            if (!_controller.isBusy && _controller.entries.isEmpty)
+              _PromptStrip(prompts: _prompts, onSelected: _send),
+            _Composer(
+              controller: _textController,
+              focusNode: _focusNode,
+              enabled: !_controller.isBusy && _controller.session != null,
+              onSend: _send,
+            ),
+          ],
+        ),
+      ),
+      bottomNavigationBar: AppBottomNavigation(
+        selectedIndex: 2,
+        onSelected: _navigate,
+      ),
+    );
+  }
+
+  Widget _buildConversation() {
+    if (!FeatureFlags.aiAssistantV1 && widget.service == null) {
+      return const _CenteredState(
+        mascot: NomNomThinkingMascot(size: 72),
+        title: 'AI Assistant is not enabled',
+        message: 'Enable the assistant feature flag to try this conversation.',
+      );
+    }
+    if (_startupError != null) {
+      return _CenteredState(
+        mascot: const NomNomThinkingMascot(size: 72),
+        title: 'Could not load your chat',
+        message: _startupError!,
+        onRetry: () {
+          setState(() => _startupError = null);
+          _initialize();
+        },
+      );
+    }
+    if (_controller.session == null) {
+      return const Center(
+        child: CircularProgressIndicator(color: AppTheme.brown),
+      );
+    }
+    return ListView(
+      controller: _scrollController,
+      padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
+      children: [
+        const _WelcomeBubble(),
+        ..._controller.entries.map(
+          (entry) => _MessageGroup(entry: entry, onRestaurantTap: _openDetails),
+        ),
+        if (_controller.isBusy) const _TypingBubble(),
+      ],
+    );
+  }
+
+  void _navigate(int index) {
+    if (index == 2) return;
+    final page = switch (index) {
+      0 => const HomeScreen(),
+      1 => const DirectoryScreen(),
+      3 => const FavouritesScreen(),
+      4 => const ProfilePreferencesScreen(),
+      _ => null,
+    };
+    if (page != null) {
+      Navigator.of(
+        context,
+      ).pushReplacement(MaterialPageRoute(builder: (_) => page));
+    }
+  }
+
+  Future<void> _openDetails(RecommendationResultItem item) async {
+    final source = item.restaurant;
+    final restaurant = Restaurant(
+      id: source.placeId,
+      name: source.name ?? 'Unnamed restaurant',
+      address: source.formattedAddress ?? '',
+      latitude: source.latitude,
+      longitude: source.longitude,
+      rating: source.rating,
+      userRatingCount: source.userRatingCount ?? 0,
+      priceLevel: source.priceLevel,
+      photoName: source.photoName,
+      photoAttributions: source.photoAttributions
+          .where((value) => value.displayName.isNotEmpty)
+          .map(
+            (value) => RestaurantPhotoAttribution(
+              displayName: value.displayName,
+              uri: value.uri,
+            ),
+          )
+          .toList(growable: false),
+      primaryType: source.primaryType,
+      types: source.types ?? const [],
+    );
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RestaurantDetailsScreen(
+          restaurant: restaurant,
+          distanceKm: item.distanceKm ?? 0,
+        ),
+      ),
+    );
+  }
+}
+
+class _AssistantHeader extends StatelessWidget {
+  const _AssistantHeader({required this.onNewChat, required this.onHistory});
+  final VoidCallback? onNewChat;
+  final VoidCallback onHistory;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 22, 12, 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  'AI Guide',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppTheme.brandName.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              const NomNomAiGuideMascot(size: 34),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Chat history',
+                onPressed: onHistory,
+                icon: const Icon(
+                  Icons.history_rounded,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+              IconButton(
+                tooltip: 'New chat',
+                onPressed: onNewChat,
+                icon: const Icon(
+                  Icons.refresh_rounded,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'Natural language food recommendation',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              color: AppTheme.mutedText,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WelcomeBubble extends StatelessWidget {
+  const _WelcomeBubble();
+  @override
+  Widget build(BuildContext context) => const Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: NomNomAiGuideMascot(size: 48),
+      ),
+      SizedBox(width: 12),
+      Expanded(
+        child: _Bubble(
+          text:
+              "Hi there! I'm Nom Nom, your AI food guide!\n\nTell me your cuisine, budget, location, Halal preference or dining purpose, and I'll help narrow down suitable restaurants.",
+          isUser: false,
+        ),
+      ),
+    ],
+  );
+}
+
+class _MessageGroup extends StatelessWidget {
+  const _MessageGroup({required this.entry, required this.onRestaurantTap});
+  final AssistantChatEntry entry;
+  final ValueChanged<RecommendationResultItem> onRestaurantTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final isUser = entry.role == 'user';
+    final recommendation = entry.recommendation;
+    final results = recommendation == null
+        ? const <RecommendationResultItem>[]
+        : [...recommendation.mainResults, ...recommendation.alternatives];
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: isUser
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: [
+          Align(
+            alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+            child: FractionallySizedBox(
+              widthFactor: isUser ? .82 : .9,
+              child: _Bubble(
+                text: entry.text,
+                isUser: isUser,
+                isError: entry.isError,
+              ),
+            ),
+          ),
+          if (entry.explanation case final explanation?) ...[
+            const SizedBox(height: 8),
+            _ExplanationCard(explanation: explanation),
+          ],
+          if (results.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...results
+                .take(5)
+                .map(
+                  (item) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _RecommendationCard(
+                      item: item,
+                      onTap: () => onRestaurantTap(item),
+                    ),
+                  ),
+                ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _Bubble extends StatelessWidget {
+  const _Bubble({
+    required this.text,
+    required this.isUser,
+    this.isError = false,
+  });
+  final String text;
+  final bool isUser;
+  final bool isError;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+    decoration: BoxDecoration(
+      color: isUser
+          ? AppTheme.brown
+          : isError
+          ? const Color(0xFFFFF1F1)
+          : Colors.white,
+      border: isUser ? null : Border.all(color: const Color(0xFFE2E8F0)),
+      borderRadius: BorderRadius.circular(22),
+      boxShadow: isUser
+          ? null
+          : [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: .04),
+                blurRadius: 3,
+                offset: const Offset(0, 2),
+              ),
+            ],
+    ),
+    child: Text(
+      text,
+      style: TextStyle(
+        fontSize: 14,
+        height: 1.55,
+        color: isUser ? Colors.white : AppTheme.darkText,
+      ),
+    ),
+  );
+}
+
+class _TypingBubble extends StatelessWidget {
+  const _TypingBubble();
+  @override
+  Widget build(BuildContext context) => const Padding(
+    padding: EdgeInsets.only(top: 16, left: 60),
+    child: Align(
+      alignment: Alignment.centerLeft,
+      child: SizedBox(
+        width: 22,
+        height: 22,
+        child: CircularProgressIndicator(strokeWidth: 2, color: AppTheme.brown),
+      ),
+    ),
+  );
+}
+
+class _ExplanationCard extends StatelessWidget {
+  const _ExplanationCard({required this.explanation});
+  final AssistantExplanation explanation;
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFF8E6),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: const Color(0xFFF4D998)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          explanation.title,
+          style: const TextStyle(
+            fontWeight: FontWeight.w700,
+            color: AppTheme.darkText,
+          ),
+        ),
+        const SizedBox(height: 6),
+        ...explanation.points.map<Widget>(
+          (point) => Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Text(
+              '• $point',
+              style: const TextStyle(
+                fontSize: 12,
+                height: 1.45,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _RecommendationCard extends StatelessWidget {
+  const _RecommendationCard({required this.item, required this.onTap});
+  final RecommendationResultItem item;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final restaurant = item.restaurant;
+    final attributions = restaurant.photoAttributions
+        .where((value) => value.displayName.isNotEmpty)
+        .map(
+          (value) => RestaurantPhotoAttribution(
+            displayName: value.displayName,
+            uri: value.uri,
+          ),
+        )
+        .toList(growable: false);
+    final match = item.relativeCloseness == null
+        ? 'Not ranked'
+        : '${(item.relativeCloseness! * 100).round()}% Match';
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: const Color(0xFFE2E8F0)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  _RestaurantThumbnail(photoName: restaurant.photoName),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                restaurant.name ?? 'Unnamed restaurant',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.darkText,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              match,
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.brown,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          [
+                            if (restaurant.rating != null)
+                              '⭐ ${restaurant.rating}',
+                            if (item.distanceKm != null)
+                              '${item.distanceKm!.toStringAsFixed(1)} km',
+                            if (item.budgetGroup == 'alternative')
+                              'Alternative',
+                          ].join('  ·  '),
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.mutedText,
+                          ),
+                        ),
+                        if (item.explanations.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            item.explanations.first.text,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.mutedText,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    color: AppTheme.mutedText,
+                  ),
+                ],
+              ),
+              if (attributions.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(left: 80, top: 3),
+                  child: GooglePhotoAttributionLabel(
+                    attributions: attributions,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RestaurantThumbnail extends StatelessWidget {
+  const _RestaurantThumbnail({this.photoName});
+  final String? photoName;
+  @override
+  Widget build(BuildContext context) {
+    if (photoName == null) return _fallback();
+    return FutureBuilder<String?>(
+      future: RestaurantService().getPhotoUrl(photoName!),
+      builder: (_, snapshot) {
+        final url = snapshot.data;
+        if (url == null) return _fallback();
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(12),
+          child: Image.network(
+            url,
+            width: 68,
+            height: 68,
+            fit: BoxFit.cover,
+            errorBuilder: (_, _, _) => _fallback(),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _fallback() => Container(
+    width: 68,
+    height: 68,
+    decoration: BoxDecoration(
+      color: const Color(0xFFFFF3D6),
+      borderRadius: BorderRadius.circular(12),
+    ),
+    alignment: Alignment.center,
+    child: const Icon(Icons.restaurant_rounded, color: AppTheme.brown),
+  );
+}
+
+class _PromptStrip extends StatelessWidget {
+  const _PromptStrip({required this.prompts, required this.onSelected});
+  final List<String> prompts;
+  final ValueChanged<String> onSelected;
+  @override
+  Widget build(BuildContext context) => Container(
+    height: 56,
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      border: Border(top: BorderSide(color: Color(0xFFF4D998))),
+    ),
+    child: ListView.separated(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      itemCount: prompts.length,
+      separatorBuilder: (_, _) => const SizedBox(width: 8),
+      itemBuilder: (_, index) => ActionChip(
+        onPressed: () => onSelected(prompts[index]),
+        label: Text(prompts[index]),
+        backgroundColor: Colors.white,
+        side: const BorderSide(color: Color(0xFFE2E8F0)),
+        labelStyle: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      ),
+    ),
+  );
+}
+
+class _Composer extends StatelessWidget {
+  const _Composer({
+    required this.controller,
+    required this.focusNode,
+    required this.enabled,
+    required this.onSend,
+  });
+  final TextEditingController controller;
+  final FocusNode focusNode;
+  final bool enabled;
+  final VoidCallback onSend;
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+    decoration: const BoxDecoration(
+      color: Colors.white,
+      border: Border(top: BorderSide(color: Color(0xFFF4D998))),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Expanded(
+          child: TextField(
+            controller: controller,
+            focusNode: focusNode,
+            enabled: enabled,
+            minLines: 1,
+            maxLines: 4,
+            maxLength: 1000,
+            textInputAction: TextInputAction.newline,
+            decoration: InputDecoration(
+              counterText: '',
+              hintText: "Ask Nom Nom (e.g. 'halal Japanese under RM40')",
+              hintStyle: const TextStyle(
+                fontSize: 12,
+                color: Color(0xFF94A3B8),
+              ),
+              filled: true,
+              fillColor: const Color(0xFFF8FAFC),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 13,
+              ),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24),
+                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        IconButton.filled(
+          tooltip: 'Send message',
+          onPressed: enabled ? onSend : null,
+          style: IconButton.styleFrom(
+            backgroundColor: AppTheme.brown,
+            disabledBackgroundColor: const Color(0xFFD6B4A3),
+            minimumSize: const Size(48, 48),
+          ),
+          icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
+        ),
+      ],
+    ),
+  );
+}
+
+class _CenteredState extends StatelessWidget {
+  const _CenteredState({
+    required this.mascot,
+    required this.title,
+    required this.message,
+    this.onRetry,
+  });
+  final Widget mascot;
+  final String title;
+  final String message;
+  final VoidCallback? onRetry;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(32, 20, 32, 90),
+    child: Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        mascot,
+        const SizedBox(height: 16),
+        Text(
+          title,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 16,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.darkText,
+          ),
+        ),
+        const SizedBox(height: 7),
+        Text(
+          message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 12,
+            height: 1.5,
+            color: AppTheme.mutedText,
+          ),
+        ),
+        if (onRetry != null) ...[
+          const SizedBox(height: 16),
+          OutlinedButton(onPressed: onRetry, child: const Text('Try again')),
+        ],
+      ],
+    ),
+  );
+}

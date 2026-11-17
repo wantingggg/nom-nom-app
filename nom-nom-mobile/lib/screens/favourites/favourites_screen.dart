@@ -15,6 +15,7 @@ import '../directory/directory_screen.dart';
 import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
+import '../assistant/assistant_screen.dart';
 
 class FavouritesScreen extends StatefulWidget {
   const FavouritesScreen({super.key});
@@ -216,7 +217,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: AppTheme.brandName.copyWith(
-                              fontSize: 25,
+                              fontSize: 20,
                               fontWeight: FontWeight.w400,
                             ),
                           ),
@@ -340,6 +341,10 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
           } else if (index == 1) {
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+            );
+          } else if (index == 2) {
+            Navigator.of(context).pushReplacement(
+              MaterialPageRoute(builder: (_) => const AssistantScreen()),
             );
           } else if (index == 4) {
             Navigator.of(context).push(

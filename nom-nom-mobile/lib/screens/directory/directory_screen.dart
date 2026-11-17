@@ -19,6 +19,7 @@ import '../../widgets/nom_nom_mascot.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
+import '../assistant/assistant_screen.dart';
 import 'directory_recommendation_adapter.dart';
 import 'directory_launch_context.dart';
 
@@ -621,6 +622,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         onSelected: (index) async {
           if (index == 0) {
             Navigator.of(context).pop();
+          } else if (index == 2) {
+            await Navigator.of(
+              context,
+            ).push(MaterialPageRoute(builder: (_) => const AssistantScreen()));
           } else if (index == 4) {
             await Navigator.of(context).push(
               MaterialPageRoute(
