@@ -446,6 +446,7 @@ class _LoginForm extends StatelessWidget {
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,
                 foregroundColor: Colors.white,
+                elevation: 3,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(22),
                 ),

@@ -128,6 +128,49 @@ export interface VertexAssistantTransportOptions {
   projectId: string;
   location?: string;
   model?: string;
+  onDiagnostic?: (diagnostic: VertexAssistantDiagnostic) => void;
+}
+
+export interface VertexAssistantDiagnostic {
+  stage: "vertex_generate_content";
+  httpStatus: number | null;
+  errorCode: string | null;
+  errorCategory: string;
+  modelId: string;
+  vertexLocation: string;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null ?
+    value as Record<string, unknown> : null;
+}
+
+function safeIdentifier(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(value) ?
+    value : null;
+}
+
+/** Builds the only upstream error fields permitted in production logs. */
+export function vertexAssistantDiagnostic(
+  error: unknown,
+  modelId: string,
+  vertexLocation: string,
+): VertexAssistantDiagnostic {
+  const value = record(error);
+  const statusValue = value?.status ?? value?.statusCode;
+  const httpStatus = typeof statusValue === "number" &&
+    Number.isInteger(statusValue) && statusValue >= 100 && statusValue <= 599 ?
+    statusValue : null;
+  const errorCode = safeIdentifier(value?.code);
+  const errorName = safeIdentifier(value?.name);
+  return {
+    stage: "vertex_generate_content",
+    httpStatus,
+    errorCode,
+    errorCategory: errorName ?? "upstream_error",
+    modelId,
+    vertexLocation,
+  };
 }
 
 /** Vertex-backed interpreter. Its output remains untrusted until Phase 1 validation. */
@@ -135,16 +178,20 @@ export class VertexAssistantInterpretationTransport implements
   AssistantInterpretationTransport {
   private readonly client: GoogleGenAI;
   private readonly model: string;
+  private readonly location: string;
+  private readonly onDiagnostic?: VertexAssistantTransportOptions["onDiagnostic"];
 
   constructor(options: VertexAssistantTransportOptions) {
     if (options.projectId.trim().length === 0) {
       throw new Error("A Google Cloud project id is required for Gemini.");
     }
     this.model = options.model ?? DEFAULT_ASSISTANT_MODEL;
+    this.location = options.location ?? DEFAULT_ASSISTANT_LOCATION;
+    this.onDiagnostic = options.onDiagnostic;
     this.client = new GoogleGenAI({
       enterprise: true,
       project: options.projectId,
-      location: options.location ?? DEFAULT_ASSISTANT_LOCATION,
+      location: this.location,
       apiVersion: "v1",
     });
   }
@@ -191,6 +238,15 @@ export class VertexAssistantInterpretationTransport implements
           "timeout",
           "Gemini interpretation timed out.",
         );
+      }
+      try {
+        this.onDiagnostic?.(vertexAssistantDiagnostic(
+          error,
+          this.model,
+          this.location,
+        ));
+      } catch {
+        // Diagnostic reporting must never replace the controlled user error.
       }
       throw new VertexAssistantTransportError(
         "unavailable",

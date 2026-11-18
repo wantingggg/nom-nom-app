@@ -296,7 +296,12 @@ export const assistantTurnV1 = onCall(
     }
     try {
       return await orchestrateAssistantTurn(request.auth.uid, request.data, {
-        transport: new VertexAssistantInterpretationTransport({projectId}),
+        transport: new VertexAssistantInterpretationTransport({
+          projectId,
+          onDiagnostic: (diagnostic) => {
+            logger.warn("Vertex AI interpretation request failed", diagnostic);
+          },
+        }),
         sessions: assistantSessions,
         recommendation: {
           loadProfile: async (userId) => {

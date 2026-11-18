@@ -286,7 +286,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
               Text(
                 'Profile & Preferences',
                 style: AppTheme.brandName.copyWith(
-                  fontSize: 24,
+                  fontSize: 20,
                   fontWeight: FontWeight.w400,
                 ),
               ),
@@ -454,7 +454,7 @@ class _ProfileCard extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(color: const Color(0xFFF59E0B), width: 2),
               ),
-              child: const NomNomProfileMascot(size: 36),
+              child: const NomNomProfileMascot(size: 48),
             ),
           ),
           const SizedBox(width: 14),

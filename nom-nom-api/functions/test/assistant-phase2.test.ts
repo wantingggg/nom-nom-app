@@ -13,6 +13,7 @@ import {
   createAssistantConversationState,
   orchestrateAssistantTurn,
   validateAssistantTurnRequest,
+  vertexAssistantDiagnostic,
 } from "../src/assistant/index.js";
 import {
   GooglePlacesPage,
@@ -22,6 +23,48 @@ import {
 const origin = {source: "gps" as const, latitude: 3, longitude: 101};
 const sessionId = "00000000-0000-4000-8000-000000000001";
 const now = new Date("2026-11-17T00:00:00.000Z");
+
+test("Vertex diagnostics contain only approved non-sensitive fields", () => {
+  const diagnostic = vertexAssistantDiagnostic({
+    name: "ApiError",
+    status: 403,
+    code: "PERMISSION_DENIED",
+    message: "prompt=private dining request at 3.123,101.456",
+    response: {
+      body: "secret response body",
+      headers: {authorization: "Bearer private-token"},
+    },
+    apiKey: "private-api-key",
+  }, "gemini-3.5-flash", "global");
+
+  assert.deepEqual(diagnostic, {
+    stage: "vertex_generate_content",
+    httpStatus: 403,
+    errorCode: "PERMISSION_DENIED",
+    errorCategory: "ApiError",
+    modelId: "gemini-3.5-flash",
+    vertexLocation: "global",
+  });
+  const serialized = JSON.stringify(diagnostic);
+  for (const sensitiveValue of [
+    "private dining", "3.123", "101.456", "secret response",
+    "private-token", "private-api-key",
+  ]) {
+    assert.equal(serialized.includes(sensitiveValue), false);
+  }
+});
+
+test("Vertex diagnostics reject unsafe error identifiers", () => {
+  const diagnostic = vertexAssistantDiagnostic({
+    name: "ApiError prompt=private",
+    statusCode: 503,
+    code: "PRIVATE TOKEN VALUE",
+  }, "gemini-3.5-flash", "global");
+
+  assert.equal(diagnostic.httpStatus, 503);
+  assert.equal(diagnostic.errorCode, null);
+  assert.equal(diagnostic.errorCategory, "upstream_error");
+});
 
 function interpretation(
   overrides: Partial<AssistantInterpretation> = {},

@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
@@ -960,8 +959,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     flex: 5,
                     child: Row(
                       children: [
-                        const NomNomProfileMascot(size: 28),
-                        const SizedBox(width: 5),
+                        const NomNomProfileMascot(size: 52),
                         Expanded(
                           child: Text(
                             'Nom Nom',

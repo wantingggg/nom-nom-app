@@ -117,7 +117,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                 ),
               ),
               const Spacer(),
-              const Center(child: NomNomLocationMascot(width: 290)),
+              const Center(child: NomNomLocationMascot(width: 310)),
               const Spacer(),
               SizedBox(
                 width: double.infinity,
@@ -127,6 +127,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
+                    elevation: 3,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(22),
                     ),

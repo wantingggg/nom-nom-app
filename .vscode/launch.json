@@ -1,0 +1,28 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "nom-nom-mobile",
+            "cwd": "nom-nom-mobile",
+            "request": "launch",
+            "type": "dart"
+        },
+        {
+            "name": "nom-nom-mobile (profile mode)",
+            "cwd": "nom-nom-mobile",
+            "request": "launch",
+            "type": "dart",
+            "flutterMode": "profile"
+        },
+        {
+            "name": "nom-nom-mobile (release mode)",
+            "cwd": "nom-nom-mobile",
+            "request": "launch",
+            "type": "dart",
+            "flutterMode": "release"
+        }
+    ]
+}

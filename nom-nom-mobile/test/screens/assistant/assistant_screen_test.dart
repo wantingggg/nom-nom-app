@@ -54,5 +54,9 @@ void main() {
     expect(find.text('Profile'), findsOneWidget);
     expect(find.byTooltip('New chat'), findsOneWidget);
     expect(find.byTooltip('Send message'), findsOneWidget);
+
+    final scaffoldRect = tester.getRect(find.byType(Scaffold).first);
+    final newChatCenter = tester.getCenter(find.byIcon(Icons.refresh_rounded));
+    expect(newChatCenter.dx, closeTo(scaffoldRect.right - 12 - 22, .1));
   });
 }

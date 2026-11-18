@@ -208,6 +208,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       body: SafeArea(
         bottom: false,
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _AssistantHeader(
               onNewChat: _controller.isBusy ? null : _confirmNewChat,
@@ -235,7 +236,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Widget _buildConversation() {
     if (!FeatureFlags.aiAssistantV1 && widget.service == null) {
       return const _CenteredState(
-        mascot: NomNomThinkingMascot(size: 72),
+        mascot: NomNomAiGuideMascot(size: 92),
         title: 'AI Assistant is not enabled',
         message: 'Enable the assistant feature flag to try this conversation.',
       );
@@ -327,15 +328,16 @@ class _AssistantHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 22, 12, 20),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Flexible(
-                child: Text(
+    return SizedBox(
+      width: double.infinity,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 22, 12, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Text(
                   'AI Guide',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -344,41 +346,70 @@ class _AssistantHeader extends StatelessWidget {
                     fontWeight: FontWeight.w400,
                   ),
                 ),
-              ),
-              const SizedBox(width: 7),
-              const NomNomAiGuideMascot(size: 34),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Chat history',
-                onPressed: onHistory,
-                icon: const Icon(
-                  Icons.history_rounded,
-                  color: AppTheme.mutedText,
+                const SizedBox(width: 7),
+                const NomNomAiGuideMascot(size: 34),
+                const Spacer(),
+                _HeaderActionButton(
+                  tooltip: 'Chat history',
+                  onTap: onHistory,
+                  icon: Icons.history_rounded,
                 ),
-              ),
-              IconButton(
-                tooltip: 'New chat',
-                onPressed: onNewChat,
-                icon: const Icon(
-                  Icons.refresh_rounded,
-                  color: AppTheme.mutedText,
+                const SizedBox(width: 8),
+                _HeaderActionButton(
+                  tooltip: 'New chat',
+                  onTap: onNewChat,
+                  icon: Icons.refresh_rounded,
                 ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          const Text(
-            'Natural language food recommendation',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 12,
-              color: AppTheme.mutedText,
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 3),
+            const Text(
+              'Natural language food recommendation',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
+}
+
+class _HeaderActionButton extends StatelessWidget {
+  const _HeaderActionButton({
+    required this.tooltip,
+    required this.onTap,
+    required this.icon,
+  });
+
+  final String tooltip;
+  final VoidCallback? onTap;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) => Tooltip(
+    message: tooltip,
+    child: Material(
+      color: Colors.white,
+      shape: const CircleBorder(side: BorderSide(color: Color(0xFFF4D998))),
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Icon(
+            icon,
+            size: 21,
+            color: onTap == null ? const Color(0xFFC7B8AE) : AppTheme.brown,
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 class _WelcomeBubble extends StatelessWidget {
@@ -718,10 +749,7 @@ class _PromptStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     height: 56,
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: Color(0xFFF4D998))),
-    ),
+    decoration: const BoxDecoration(color: Colors.transparent),
     child: ListView.separated(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
@@ -753,10 +781,7 @@ class _Composer extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
     padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
-    decoration: const BoxDecoration(
-      color: Colors.white,
-      border: Border(top: BorderSide(color: Color(0xFFF4D998))),
-    ),
+    decoration: const BoxDecoration(color: Colors.white),
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -769,25 +794,40 @@ class _Composer extends StatelessWidget {
             maxLines: 4,
             maxLength: 1000,
             textInputAction: TextInputAction.newline,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              color: AppTheme.darkText,
+            ),
             decoration: InputDecoration(
               counterText: '',
-              hintText: "Ask Nom Nom (e.g. 'halal Japanese under RM40')",
+              hintText: "Ask Nom Nom...",
               hintStyle: const TextStyle(
-                fontSize: 12,
-                color: Color(0xFF94A3B8),
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+                color: Color(0xFF8FA4C5),
               ),
+              isDense: true,
               filled: true,
-              fillColor: const Color(0xFFF8FAFC),
+              fillColor: Colors.white,
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
-                vertical: 13,
+                vertical: 12,
               ),
               border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
-                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: Color(0xFFF4D998)),
               ),
               enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: Color(0xFFF4D998)),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
+                borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+              ),
+              disabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(16),
                 borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
               ),
             ),
@@ -802,7 +842,7 @@ class _Composer extends StatelessWidget {
             disabledBackgroundColor: const Color(0xFFD6B4A3),
             minimumSize: const Size(48, 48),
           ),
-          icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
+          icon: const Icon(Icons.send_rounded, color: Colors.white, size: 18),
         ),
       ],
     ),

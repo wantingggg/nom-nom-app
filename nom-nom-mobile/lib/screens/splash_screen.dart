@@ -126,7 +126,7 @@ class _SplashScreenState extends State<SplashScreen> {
                     foregroundColor: Colors.white,
                     elevation: 3,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
+                      borderRadius: BorderRadius.circular(22),
                     ),
                     textStyle: AppTheme.primaryButtonLabel,
                   ),
