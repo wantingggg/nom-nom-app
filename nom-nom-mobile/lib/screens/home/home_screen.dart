@@ -24,6 +24,7 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/halal_evidence_label.dart';
 import '../directory/directory_screen.dart';
 import '../directory/directory_launch_context.dart';
 import '../directory/directory_recommendation_adapter.dart';
@@ -717,6 +718,14 @@ class _HomeScreenState extends State<HomeScreen> {
         _restaurantLoadError = null;
       });
       if (exactMatch != null) _focusRestaurant(exactMatch);
+      if (recommendationResponse?.retrievalWarnings.contains(
+            'halal_verification_unavailable',
+          ) ==
+          true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text(halalVerificationUnavailableMessage)),
+        );
+      }
     } on RestaurantServiceException catch (error) {
       if (!mounted || !_searchCoordinator.completeFailure(requestId)) return;
 
@@ -1304,6 +1313,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () {},
                 child: _RestaurantPreviewCard(
                   restaurant: _selectedRestaurant!,
+                  halalStatus: _halalStatusFor(_selectedRestaurant!),
                   distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
                   isFavourite: _favouriteIds.contains(_selectedRestaurant!.id),
                   isUpdatingFavourite: _updatingFavouriteIds.contains(
@@ -1386,12 +1396,25 @@ class _HomeScreenState extends State<HomeScreen> {
               preferredCuisineId: preferredCuisineId,
               maxBudget: _optionAmount(_budgetOption)?.toDouble(),
               halalPreferred: _strictHalal,
+              halalStatus: _halalStatusFor(restaurant),
             ),
           ),
         ),
       ),
     );
     if (mounted) await _loadFavouriteIds();
+  }
+
+  String? _halalStatusFor(Restaurant restaurant) {
+    final response = _latestRecommendationResponse;
+    if (response != null) {
+      for (final item in [...response.mainResults, ...response.alternatives]) {
+        if (item.restaurant.placeId == restaurant.id) return item.halalStatus;
+      }
+    }
+    return restaurant.types.contains('halal_restaurant')
+        ? 'google_listed_halal'
+        : null;
   }
 }
 
@@ -1960,6 +1983,7 @@ class _RoundActionButton extends StatelessWidget {
 class _RestaurantPreviewCard extends StatelessWidget {
   const _RestaurantPreviewCard({
     required this.restaurant,
+    required this.halalStatus,
     required this.distanceKm,
     required this.isFavourite,
     required this.isUpdatingFavourite,
@@ -1968,6 +1992,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
   });
 
   final Restaurant restaurant;
+  final String? halalStatus;
   final double distanceKm;
   final bool isFavourite;
   final bool isUpdatingFavourite;
@@ -2099,6 +2124,7 @@ class _RestaurantPreviewCard extends StatelessWidget {
                         color: const Color(0xFF94A3B8),
                       ),
                     ),
+                    HalalEvidenceLabel(status: halalStatus),
                   ],
                 ),
               ),

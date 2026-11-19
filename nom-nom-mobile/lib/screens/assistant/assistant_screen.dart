@@ -11,6 +11,7 @@ import '../../services/restaurant_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/halal_evidence_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../directory/directory_screen.dart';
 import '../favourites/favourites_screen.dart';
@@ -265,6 +266,26 @@ class _AssistantScreenState extends State<AssistantScreen> {
         ..._controller.entries.map(
           (entry) => _MessageGroup(entry: entry, onRestaurantTap: _openDetails),
         ),
+        if (_controller.recommendationRefreshRequired)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const _Bubble(
+                  text: 'Your previous recommendations need to be refreshed.',
+                  isUser: false,
+                ),
+                TextButton.icon(
+                  onPressed: _controller.isBusy
+                      ? null
+                      : () => _send('Please refresh my recommendations.'),
+                  icon: const Icon(Icons.refresh),
+                  label: const Text('Refresh recommendations'),
+                ),
+              ],
+            ),
+          ),
         if (_controller.isBusy) const _TypingBubble(),
       ],
     );
@@ -315,6 +336,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
         builder: (_) => RestaurantDetailsScreen(
           restaurant: restaurant,
           distanceKm: item.distanceKm ?? 0,
+          halalStatus: item.halalStatus,
         ),
       ),
     );
@@ -468,6 +490,17 @@ class _MessageGroup extends StatelessWidget {
             const SizedBox(height: 8),
             _ExplanationCard(explanation: explanation),
           ],
+          if (recommendation?.retrievalWarnings.contains(
+                'halal_verification_unavailable',
+              ) ==
+              true)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                halalVerificationUnavailableMessage,
+                style: TextStyle(fontSize: 12, color: AppTheme.mutedText),
+              ),
+            ),
           if (results.isNotEmpty) ...[
             const SizedBox(height: 10),
             ...results
@@ -573,7 +606,7 @@ class _ExplanationCard extends StatelessWidget {
           (point) => Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
-              '• $point',
+              '• ${point.startsWith('Listed in the official Halal directory when checked on ') ? halalEvidenceLabel('officially_verified') : point}',
               style: const TextStyle(
                 fontSize: 12,
                 height: 1.45,
@@ -669,10 +702,23 @@ class _RecommendationCard extends StatelessWidget {
                             color: AppTheme.mutedText,
                           ),
                         ),
-                        if (item.explanations.isNotEmpty) ...[
+                        HalalEvidenceLabel(status: item.halalStatus),
+                        if (item.explanations
+                            .where(
+                              (e) =>
+                                  e.code != 'officially_verified_halal' &&
+                                  e.code != 'google_listed_halal',
+                            )
+                            .isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Text(
-                            item.explanations.first.text,
+                            item.explanations
+                                .firstWhere(
+                                  (e) =>
+                                      e.code != 'officially_verified_halal' &&
+                                      e.code != 'google_listed_halal',
+                                )
+                                .text,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

@@ -29,6 +29,59 @@ class _Client implements AssistantCallableClient {
 }
 
 void main() {
+  testWidgets('offers a fresh search when saved results need refresh', (
+    tester,
+  ) async {
+    final client = _Client();
+    final session = {
+      'sessionId': '123e4567-e89b-42d3-a456-426614174000',
+      'revision': 1,
+      'updatedAt': '2026-11-18T10:00:00.000Z',
+      'expiresAt': '2026-12-18T10:00:00.000Z',
+    };
+    client.responses
+      ..clear()
+      ..addAll([
+        {
+          'status': 'session_list',
+          'sessions': [session],
+        },
+        {
+          'status': 'session_loaded',
+          'session': session,
+          'messages': <Object>[],
+          'recommendationRefreshRequired': true,
+        },
+        {
+          'status': 'clarification',
+          'session': session,
+          'question': 'Where should I search?',
+        },
+      ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AssistantScreen(
+          service: AssistantService(
+            callableClient: client,
+            authState: _Auth(),
+            enabled: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.text('Your previous recommendations need to be refreshed.'),
+      findsOneWidget,
+    );
+    await tester.ensureVisible(find.text('Refresh recommendations'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Refresh recommendations'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Where should I search?'), findsOneWidget);
+  });
   testWidgets('renders reference header, welcome, prompts and five-tab nav', (
     tester,
   ) async {

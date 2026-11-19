@@ -14,6 +14,7 @@ import {
   VertexAssistantTransportError,
   assistantInterpretationResponseSchema,
   assistantSystemInstruction,
+  buildGroundedExplanation,
   assistantProcessingDiagnostic,
   createAssistantConversationState,
   interpretAssistantMessage,
@@ -543,6 +544,66 @@ test("assistant recommendation reuses the engine and enforces Profile Halal", as
   assert.equal(setup.sessions.value?.revision, 1);
 });
 
+test("assistant uses official registry evidence for returned candidates", async () => {
+  const setup = dependencies([interpretation()], new MockPlaces([
+    place("official-outlet"), place("other-branch"),
+  ]), undefined, {halalRequired: true});
+  await setup.sessions.create("user-1", now);
+  const requested: string[][] = [];
+  const response = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0,
+    message: "Recommend somewhere for dinner", origin,
+  }, {
+    ...setup.dependencies,
+    recommendation: {
+      ...setup.dependencies.recommendation,
+      now: () => now,
+      halalVerificationRepository: {
+        loadByPlaceIds: async (ids) => {
+          requested.push(ids);
+          return new Map([["official-outlet", {
+            schemaVersion: 1,
+            status: "active",
+            googlePlaceId: "official-outlet",
+            matchStatus: "confirmed",
+            officialHolderName: "Test Holder",
+            officialPremiseName: "Test Outlet",
+            officialPremiseAddress: "Test Address",
+            branchDescriptor: "Test Unit",
+            sourceUrl: "https://www.halal.gov.my/",
+            evidenceReference: "private-reference",
+            reviewerId: "private-reviewer",
+            sourceCheckedAt: "2026-11-16T00:00:00.000Z",
+            certificateValidThrough: "2028-04-30",
+            nextReviewAt: "2027-02-14T00:00:00.000Z",
+            placeIdLastConfirmedAt: "2026-11-16T00:00:00.000Z",
+            certificationStatusCheck: "not_explicitly_shown",
+            reviewerAttestation: {
+              noKnownConflictingOfficialEvidence: true,
+              reviewerId: "private-reviewer",
+              sourceCheckedAt: "2026-11-16T00:00:00.000Z",
+              attestedAt: "2026-11-16T01:00:00.000Z",
+            },
+            verificationMethod: "manual_official_directory",
+          }]]);
+        },
+      },
+    },
+  });
+  assert.equal(response.status, "recommendation");
+  if (response.status !== "recommendation") return;
+  assert.deepEqual(response.recommendation.mainResults.map((item) =>
+    item.restaurant.placeId), ["official-outlet"]);
+  assert.equal(response.recommendation.mainResults[0].halalStatus,
+    "officially_verified");
+  const publicJson = JSON.stringify(response);
+  for (const privateValue of ["officialHalalCheckedAt", "2026-11-16T00:00:00.000Z",
+    "2028-04-30", "private-reviewer", "evidenceReference", "nextReviewAt"]) {
+    assert.equal(publicJson.includes(privateValue), false);
+  }
+  assert.deepEqual(requested, [["official-outlet", "other-branch"]]);
+});
+
 function resolvedLocation(
   expectedQuery: string,
   latitude: number,
@@ -825,6 +886,74 @@ test("grounded explanation uses stored evidence without another Places call", as
   assert.equal(response.explanation.placeId, "ramen");
   assert.ok(response.explanation.points.length > 0);
   assert.equal(places.calls, callsAfterRecommendation);
+});
+
+test("stored official evidence is never reused on resume or explanation", async () => {
+  const places = new MockPlaces([place("outlet")]);
+  const setup = dependencies([
+    interpretation(),
+    interpretation({
+      intent: "explain",
+      explanationTarget: {kind: "restaurant_reason", placeId: "outlet"},
+    }),
+  ], places);
+  await setup.sessions.create("user-1", now);
+  const first = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0,
+    message: "Recommend somewhere", origin,
+  }, setup.dependencies);
+  assert.equal(first.status, "recommendation");
+  assert.ok(setup.sessions.value?.lastRecommendation);
+  const stored = setup.sessions.value.lastRecommendation;
+  stored.mainResults[0].halalStatus = "officially_verified";
+  stored.mainResults[0].explanations.push({
+    code: "officially_verified_halal",
+    text: "Old verification must not be displayed.",
+    evidenceSource: "manual_official_directory",
+  });
+  const count = places.calls;
+  const resumed = await orchestrateAssistantTurn("user-1", {
+    action: "resume_chat", sessionId,
+  }, setup.dependencies);
+  assert.equal(resumed.status, "session_loaded");
+  if (resumed.status !== "session_loaded") return;
+  assert.equal(resumed.lastRecommendation, null);
+  assert.equal(resumed.recommendationRefreshRequired, true);
+  const explained = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 1,
+    message: "Why this restaurant?",
+  }, setup.dependencies);
+  assert.equal(explained.status, "clarification");
+  if (explained.status !== "clarification") return;
+  assert.match(explained.question, /search again/i);
+  assert.equal(setup.sessions.value?.lastRecommendation, null);
+  assert.equal(places.calls, count);
+});
+
+test("legacy stored response fields and official explanation dates are not returned", async () => {
+  const setup = dependencies([interpretation()], new MockPlaces([place("a")]));
+  await setup.sessions.create("user-1", now);
+  await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0, message: "Recommend", origin,
+  }, setup.dependencies);
+  const stored = setup.sessions.value?.lastRecommendation;
+  assert.ok(stored);
+  const item = stored.mainResults[0] as typeof stored.mainResults[number] & {
+    officialHalalCheckedAt?: string;
+  };
+  item.officialHalalCheckedAt = "2026-11-16T00:00:00.000Z";
+  item.explanations.push({code: "officially_verified_halal",
+    text: "Listed in the official Halal directory when checked on 2026-11-16; status may have changed since the check.",
+    evidenceSource: "manual_official_directory"});
+  const explained = buildGroundedExplanation({kind: "restaurant_reason", placeId: "a"}, stored);
+  assert.ok(explained);
+  assert.equal(JSON.stringify(explained).includes("2026-11-16"), false);
+  const resumed = await orchestrateAssistantTurn("user-1", {
+    action: "resume_chat", sessionId,
+  }, setup.dependencies);
+  assert.equal(JSON.stringify(resumed).includes("officialHalalCheckedAt"), false);
+  assert.equal(JSON.stringify(resumed).includes("2026-11-16"), false);
+  assert.equal(item.officialHalalCheckedAt, "2026-11-16T00:00:00.000Z");
 });
 
 test("successful zero eligible restaurants is a structured no-results response", async () => {

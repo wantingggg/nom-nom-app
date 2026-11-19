@@ -210,6 +210,39 @@ function allResults(
   ];
 }
 
+// Stored official evidence may have been revoked since the last request.
+function hasStoredOfficialEvidence(
+  response: PublicRecommendationResponse | null,
+): boolean {
+  return allResults(response).some((item) =>
+    item.halalStatus === "officially_verified");
+}
+
+// Older stored public responses may contain a now-private verification date.
+function cleanStoredRecommendation(
+  response: PublicRecommendationResponse | null,
+): PublicRecommendationResponse | null {
+  if (response === null) return null;
+  const cleanItem = (item: PublicRecommendationItem): PublicRecommendationItem => {
+    const clean = {...item} as PublicRecommendationItem & {
+      officialHalalCheckedAt?: unknown;
+    };
+    delete clean.officialHalalCheckedAt;
+    clean.explanations = item.explanations.map((explanation) =>
+      explanation.code === "officially_verified_halal" ? {
+        ...explanation,
+        text: "Listed in Malaysia's Official Halal Directory; " +
+          "status may have changed since verification.",
+      } : explanation);
+    return clean;
+  };
+  return {
+    ...response,
+    mainResults: response.mainResults.map(cleanItem),
+    alternatives: response.alternatives.map(cleanItem),
+  };
+}
+
 function grounding(
   response: PublicRecommendationResponse | null,
 ): AssistantGroundingContext {
@@ -275,7 +308,10 @@ export function buildGroundedExplanation(
       kind: target.kind,
       title: `Why ${item.restaurant.name ?? "this restaurant"} was recommended`,
       points: [
-        ...item.explanations.map((value) => value.text),
+        ...item.explanations.map((value) =>
+          value.code === "officially_verified_halal" ?
+            "Listed in Malaysia's Official Halal Directory; status may have changed since verification." :
+            value.text),
         ...item.caveats.map(caveatText),
       ],
       placeId: item.restaurant.placeId,
@@ -417,7 +453,11 @@ export async function orchestrateAssistantTurn(
         ...message,
         createdAt: message.createdAt.toISOString(),
       })),
-      lastRecommendation: session.lastRecommendation,
+      lastRecommendation: hasStoredOfficialEvidence(session.lastRecommendation) ?
+        null : cleanStoredRecommendation(session.lastRecommendation),
+      ...(hasStoredOfficialEvidence(session.lastRecommendation) ? {
+        recommendationRefreshRequired: true,
+      } : {}),
     };
   }
   if (request.action === "delete_session") {
@@ -427,10 +467,17 @@ export async function orchestrateAssistantTurn(
   }
 
   try {
-    const session = await dependencies.sessions.load(userId, request.sessionId);
-    if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+    const loadedSession = await dependencies.sessions.load(userId, request.sessionId);
+    if (loadedSession === null || loadedSession.expiresAt.getTime() <= now.getTime()) {
       throw new AssistantSessionNotFoundError();
     }
+    const refreshRequired = hasStoredOfficialEvidence(
+      loadedSession.lastRecommendation,
+    );
+    const session = refreshRequired ? {
+      ...loadedSession,
+      lastRecommendation: null,
+    } : loadedSession;
     if (session.revision !== request.expectedRevision) {
       throw new AssistantSessionConflictError(
         "The conversation was updated by another request.",
@@ -495,7 +542,9 @@ export async function orchestrateAssistantTurn(
       );
       responseWithoutSession = explanation === null ? {
         status: "clarification",
-        question: "Which restaurant from the latest recommendations do you mean?",
+        question: refreshRequired ?
+          "Please search again to refresh restaurant verification before explaining these results." :
+          "Which restaurant from the latest recommendations do you mean?",
         issues: [],
       } : {status: "explanation", explanation};
     } else if (interpretation.intent === "reset") {

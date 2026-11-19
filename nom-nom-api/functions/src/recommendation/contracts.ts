@@ -181,8 +181,8 @@ export type HalalEvidenceLevel =
 
 export interface ActiveOfficialHalalVerification {
   googlePlaceId: string;
-  authority: string;
-  certificateReference: string;
+  authority: string | null;
+  certificateReference: string | null;
   officialPremiseName: string;
   officialPremiseAddress: string;
   branchDescriptor: string;

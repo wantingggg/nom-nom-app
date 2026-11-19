@@ -7,6 +7,7 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/halal_evidence_label.dart';
 
 class RestaurantDetailsScreen extends StatefulWidget {
   const RestaurantDetailsScreen({
@@ -15,6 +16,7 @@ class RestaurantDetailsScreen extends StatefulWidget {
     this.preferredCuisineId,
     this.maxBudget,
     this.halalPreferred = false,
+    this.halalStatus,
     super.key,
   });
 
@@ -23,6 +25,7 @@ class RestaurantDetailsScreen extends StatefulWidget {
   final String? preferredCuisineId;
   final double? maxBudget;
   final bool halalPreferred;
+  final String? halalStatus;
 
   @override
   State<RestaurantDetailsScreen> createState() =>
@@ -89,6 +92,9 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
           final isGoogleListedHalal = restaurant.types.contains(
             'halal_restaurant',
           );
+          final halalStatus =
+              widget.halalStatus ??
+              (isGoogleListedHalal ? 'google_listed_halal' : null);
 
           return CustomScrollView(
             slivers: [
@@ -117,6 +123,7 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
                       openNow: details?.openNow,
                       isGoogleListedHalal: isGoogleListedHalal,
                     ),
+                    HalalEvidenceLabel(status: halalStatus),
                     const SizedBox(height: 22),
                     _RecommendationPanel(
                       restaurant: restaurant,
@@ -555,14 +562,6 @@ class _RestaurantHeading extends StatelessWidget {
                 color: AppTheme.darkText,
               ),
             ),
-            if (isGoogleListedHalal)
-              const _Pill(
-                text: 'Google-listed Halal',
-                icon: Icons.verified_user_outlined,
-                foreground: Color(0xFF047857),
-                background: Color(0xFFECFDF5),
-                border: Color(0xFF6EE7B7),
-              ),
           ],
         ),
         const SizedBox(height: 12),
@@ -721,13 +720,6 @@ class _SummaryPanel extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              if (isGoogleListedHalal)
-                const _Pill(
-                  text: 'Google-listed Halal',
-                  foreground: Color(0xFF047857),
-                  background: Color(0xFFECFDF5),
-                  border: Color(0xFF6EE7B7),
-                ),
               if ((restaurant.rating ?? 0) >= 4)
                 const _Pill(text: 'Highly Rated'),
               _Pill(text: restaurant.priceLabel),

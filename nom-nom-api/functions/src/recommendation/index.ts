@@ -6,6 +6,7 @@ export * from "./cuisine.js";
 export * from "./eligibility.js";
 export * from "./foundation.js";
 export * from "./halal-verification.js";
+export * from "./halal-verification-repository.js";
 export * from "./orchestrator.js";
 export * from "./preferences.js";
 export * from "./public-response.js";

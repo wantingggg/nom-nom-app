@@ -28,7 +28,16 @@ function record(
     officialPremiseAddress: "Unit TEST, Sunway Pyramid, Selangor",
     branchDescriptor: "Unit TEST, Sunway Pyramid",
     sourceUrl: "https://www.halal.gov.my/",
+    evidenceReference: "test-evidence",
+    reviewerId: "test-reviewer",
     sourceCheckedAt: "2026-11-19T00:00:00.000Z",
+    certificationStatusCheck: "not_explicitly_shown",
+    reviewerAttestation: {
+      noKnownConflictingOfficialEvidence: true,
+      reviewerId: "test-reviewer",
+      sourceCheckedAt: "2026-11-19T00:00:00.000Z",
+      attestedAt: "2026-11-19T01:00:00.000Z",
+    },
     certificateValidThrough: "2028-04-30",
     nextReviewAt: "2027-02-17T00:00:00.000Z",
     placeIdLastConfirmedAt: "2026-11-19T00:00:00.000Z",
@@ -107,6 +116,64 @@ test("overdue review is rejected despite valid certificate", () => {
   assert.equal(result, null);
 });
 
+test("optional issuer and certificate reference may be absent", () => {
+  const result = validateOfficialHalalVerification(
+    "place-sushi-king-sunway",
+    record({authority: null, certificateReference: null}),
+    now,
+  );
+  assert.equal(result?.authority, null);
+  assert.equal(result?.certificateReference, null);
+});
+
+test("explicit confirmation needs supporting status evidence", () => {
+  assert.equal(validateOfficialHalalVerification(
+    "place-sushi-king-sunway",
+    record({certificationStatusCheck: "explicitly_confirmed"}), now,
+  ), null);
+  const result = validateOfficialHalalVerification(
+    "place-sushi-king-sunway",
+    record({
+      certificationStatusCheck: "explicitly_confirmed",
+      certificationStatusEvidenceReference: "official-status-evidence",
+    }), now,
+  );
+  assert.notEqual(result, null);
+});
+
+test("missing, conflicting and unsupported status evidence is rejected", () => {
+  const badRecords: unknown[] = [
+    {...record(), certificationStatusCheck: undefined},
+    {...record(), certificationStatusCheck: "unknown"},
+    {...record(), certificationStatusCheck: "not_current"},
+    {...record(), reviewerAttestation: undefined},
+    {...record(), reviewerAttestation: {
+      ...record().reviewerAttestation,
+      noKnownConflictingOfficialEvidence: false,
+    }},
+    {...record(), reviewerAttestation: {
+      ...record().reviewerAttestation, reviewerId: "another-reviewer",
+    }},
+    {...record(), reviewerAttestation: {
+      ...record().reviewerAttestation,
+      sourceCheckedAt: "2026-11-18T00:00:00.000Z",
+    }},
+    {...record(), reviewerAttestation: {
+      ...record().reviewerAttestation,
+      attestedAt: "2026-11-18T00:00:00.000Z",
+    }},
+    {...record(), reviewerAttestation: {
+      ...record().reviewerAttestation,
+      attestedAt: "2026-11-21T00:00:00.000Z",
+    }},
+  ];
+  for (const value of badRecords) {
+    assert.equal(validateOfficialHalalVerification(
+      "place-sushi-king-sunway", value, now,
+    ), null);
+  }
+});
+
 test("pending, incomplete, and wrong-branch records are rejected", () => {
   assert.equal(validateOfficialHalalVerification(
     "place-sushi-king-sunway",
@@ -115,7 +182,7 @@ test("pending, incomplete, and wrong-branch records are rejected", () => {
   ), null);
   assert.equal(validateOfficialHalalVerification(
     "place-sushi-king-sunway",
-    record({certificateReference: null}),
+    record({evidenceReference: ""}),
     now,
   ), null);
   assert.equal(validateOfficialHalalVerification(
@@ -123,6 +190,48 @@ test("pending, incomplete, and wrong-branch records are rejected", () => {
     record(),
     now,
   ), null);
+});
+
+test("mandatory fields, official source and timestamps are enforced", () => {
+  const invalid: Array<Partial<HalalVerificationRecord>> = [
+    {reviewerId: ""},
+    {evidenceReference: ""},
+    {officialPremiseName: ""},
+    {officialPremiseAddress: ""},
+    {branchDescriptor: ""},
+    {sourceUrl: "https://halal.gov.my.example.com/"},
+    {sourceUrl: "http://www.halal.gov.my/"},
+    {sourceCheckedAt: "2026-11-19"},
+    {sourceCheckedAt: "2026-02-30T00:00:00.000Z"},
+    {placeIdLastConfirmedAt: null},
+    {nextReviewAt: null},
+    {matchStatus: "unmatched"},
+    {certificateValidThrough: "2028-02-30"},
+  ];
+  for (const override of invalid) {
+    assert.equal(validateOfficialHalalVerification(
+      "place-sushi-king-sunway", record(override), now,
+    ), null);
+  }
+});
+
+test("suspended and revoked records are never accepted", () => {
+  for (const status of ["suspended", "revoked"] as const) {
+    assert.equal(validateOfficialHalalVerification(
+      "place-sushi-king-sunway", record({status}), now,
+    ), null);
+  }
+});
+
+test("review deadline cannot precede the check or exceed expiry", () => {
+  for (const override of [
+    {nextReviewAt: "2026-11-19T00:00:00.000Z"},
+    {certificateValidThrough: "2026-12-01"},
+  ]) {
+    assert.equal(validateOfficialHalalVerification(
+      "place-sushi-king-sunway", record(override), now,
+    ), null);
+  }
 });
 
 test("repository enrichment attaches only an exact valid record", async () => {

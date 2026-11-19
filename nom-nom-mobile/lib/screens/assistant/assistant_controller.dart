@@ -26,6 +26,7 @@ class AssistantController {
   List<AssistantSessionSummary> sessions = const [];
   List<AssistantChatEntry> entries = const [];
   bool isBusy = false;
+  bool recommendationRefreshRequired = false;
   int _requestGeneration = 0;
 
   Future<void> initialize() async {
@@ -48,6 +49,7 @@ class AssistantController {
     final response = await service.send(const AssistantNewChatRequest());
     session = response.session;
     entries = const [];
+    recommendationRefreshRequired = false;
     await refreshSessions();
   }
 
@@ -61,6 +63,7 @@ class AssistantController {
     final response = await service.send(AssistantResumeChatRequest(sessionId));
     if (generation != _requestGeneration) return;
     session = response.session;
+    recommendationRefreshRequired = response.recommendationRefreshRequired;
     final lastRecommendationIndex = response.messages.lastIndexWhere(
       (message) =>
           message.role == 'assistant' &&
@@ -72,7 +75,9 @@ class AssistantController {
           (indexed) => AssistantChatEntry(
             role: indexed.$2.role,
             text: indexed.$2.text,
-            recommendation: indexed.$1 == lastRecommendationIndex
+            recommendation:
+                !recommendationRefreshRequired &&
+                    indexed.$1 == lastRecommendationIndex
                 ? response.lastRecommendation
                 : null,
           ),
@@ -116,6 +121,10 @@ class AssistantController {
       );
       if (generation != _requestGeneration) return false;
       session = response.session ?? session;
+      if (response.status == AssistantResponseStatus.recommendation ||
+          response.status == AssistantResponseStatus.noResults) {
+        recommendationRefreshRequired = false;
+      }
       entries = [...entries, _entryFor(response)];
       return true;
     } on AssistantServiceException catch (error) {

@@ -110,4 +110,5 @@ export interface RecommendationRetrievalResult {
 export type RetrievalLimitation =
   | "google_nearby_radius_capped"
   | "google_listed_halal_not_jakim_certification"
-  | "halal_type_discovery_not_exhaustive";
+  | "halal_type_discovery_not_exhaustive"
+  | "halal_verification_unavailable";

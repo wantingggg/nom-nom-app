@@ -198,6 +198,7 @@ export type AssistantTurnResponse =
     session: AssistantSessionSummary;
     messages: AssistantSessionMessage[];
     lastRecommendation: PublicRecommendationResponse | null;
+    recommendationRefreshRequired?: boolean;
   }
   | {status: "session_deleted"; sessionId: string}
   | {

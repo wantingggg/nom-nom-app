@@ -23,6 +23,31 @@ class _QueueClient implements AssistantCallableClient {
 }
 
 void main() {
+  test('resuming a stale session requires a fresh recommendation', () async {
+    final client = _QueueClient()
+      ..responses.addAll([
+        {
+          'status': 'session_loaded',
+          'session': _session(2),
+          'messages': <Object>[],
+          'recommendationRefreshRequired': true,
+        },
+        {
+          'status': 'clarification',
+          'session': _session(3),
+          'question': 'Where?',
+        },
+        {'status': 'session_created', 'session': _session(0)},
+        {'status': 'session_list', 'sessions': <Object>[]},
+      ]);
+    final controller = AssistantController(_service(client));
+    await controller.resume('123e4567-e89b-42d3-a456-426614174000');
+    expect(controller.recommendationRefreshRequired, isTrue);
+    await controller.sendMessage('Please refresh my recommendations.');
+    expect(controller.recommendationRefreshRequired, isTrue);
+    await controller.newChat();
+    expect(controller.recommendationRefreshRequired, isFalse);
+  });
   test('initializes by resuming most recent session', () async {
     final client = _QueueClient()
       ..responses.addAll([

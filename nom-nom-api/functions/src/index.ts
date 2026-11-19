@@ -7,6 +7,7 @@ import {getFirestore} from "firebase-admin/firestore";
 import {handleAccountDeletion} from "./account-deletion.js";
 import {
   GooglePlacesClient,
+  FirestoreHalalVerificationRepository,
   RecommendationProfileError,
   RecommendationRetrievalError,
   RecommendationValidationError,
@@ -34,6 +35,7 @@ const adminApp = getApps()[0] ?? initializeApp();
 const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
 const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
+const halalVerifications = new FirestoreHalalVerificationRepository(firestore);
 
 /**
  * Writes only the approved non-sensitive assistant diagnostic fields.
@@ -249,6 +251,7 @@ export const recommendRestaurantsV1 = onCall(
               },
             },
           ),
+          halalVerificationRepository: halalVerifications,
         },
       );
       return toPublicRecommendationResponse(internal);
@@ -338,6 +341,7 @@ export const assistantTurnV1 = onCall(
             return {exists: snapshot.exists, data: snapshot.data()};
           },
           placesTransport: placesClient,
+          halalVerificationRepository: halalVerifications,
         },
       });
     } catch (error) {

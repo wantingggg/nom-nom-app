@@ -15,6 +15,7 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/halal_evidence_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/restaurant_details_screen.dart';
@@ -348,7 +349,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
   void _showRetrievalWarnings(List<String> warnings) {
     if (!mounted || warnings.isEmpty) return;
-    final message = warnings.contains('google_nearby_radius_capped')
+    final message = warnings.contains('halal_verification_unavailable')
+        ? halalVerificationUnavailableMessage
+        : warnings.contains('google_nearby_radius_capped')
         ? 'Google search coverage was limited to 50 km.'
         : warnings.contains('halal_type_discovery_not_exhaustive')
         ? 'Google-listed Halal discovery may not include every restaurant.'
@@ -455,6 +458,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               preferredCuisineId: preferredCuisineId,
               maxBudget: _optionAmount(_budgetOption) ?? _profileBudget,
               halalPreferred: _strictHalal,
+              halalStatus: _recommendations[restaurant.id]?.halalStatus,
             ),
           ),
         ),
@@ -1341,9 +1345,11 @@ class DirectoryRestaurantCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cuisine = RestaurantCuisineClassifier.classify(restaurant);
-    final isHalal = recommendation == null
-        ? restaurant.types.contains('halal_restaurant')
-        : recommendation!.halalStatus == 'google_listed_halal';
+    final halalStatus =
+        recommendation?.halalStatus ??
+        (restaurant.types.contains('halal_restaurant')
+            ? 'google_listed_halal'
+            : null);
     final rating = recommendation == null
         ? restaurant.rating
         : recommendation!.restaurant.rating;
@@ -1358,8 +1364,17 @@ class DirectoryRestaurantCard extends StatelessWidget {
         : percentage == null
         ? 'Not ranked'
         : '$percentage% Match';
-    final tip = recommendation?.explanations.isNotEmpty == true
-        ? recommendation!.explanations.first.text
+    final explanations =
+        recommendation?.explanations
+            .where(
+              (e) =>
+                  e.code != 'officially_verified_halal' &&
+                  e.code != 'google_listed_halal',
+            )
+            .toList() ??
+        [];
+    final tip = explanations.isNotEmpty
+        ? explanations.first.text
         : _tip(cuisine.label, distanceKm, matchScore);
 
     return Material(
@@ -1475,7 +1490,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
               ),
               const SizedBox(height: 5),
               Text(
-                '${isHalal ? 'Google-listed Halal · ' : ''}${cuisine.label} · ${_shortArea(restaurant.address)}',
+                '${cuisine.label} · ${_shortArea(restaurant.address)}',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -1485,6 +1500,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   color: AppTheme.mutedText,
                 ),
               ),
+              HalalEvidenceLabel(status: halalStatus),
               const SizedBox(height: 9),
               Row(
                 children: [
@@ -1545,7 +1561,6 @@ class DirectoryRestaurantCard extends StatelessWidget {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  if (isHalal) const _AttributeChip('Halal Restaurant'),
                   _AttributeChip(cuisine.label),
                   if (rating != null && rating >= 4.3)
                     const _AttributeChip('Highly Rated'),

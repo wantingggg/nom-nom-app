@@ -51,6 +51,7 @@ export interface RecommendationOrchestratorDependencies {
   placesTransport: PlacesTransport;
   retrievalTimeoutMs?: number;
   halalVerificationRepository?: HalalVerificationRepository;
+  halalVerificationTimeoutMs?: number;
   now?: () => Date;
 }
 
@@ -742,9 +743,8 @@ export function explainRecommendation(
   ) {
     explanations.push({
       code: "officially_verified_halal",
-      text: "Official Halal directory record verified for this outlet by " +
-        `${official.authority}; valid through ` +
-        `${official.certificateValidThrough}.`,
+      text: "Listed in Malaysia's Official Halal Directory; " +
+        "status may have changed since verification.",
       evidenceSource: "manual_official_directory",
     });
   } else if (
@@ -810,14 +810,36 @@ export async function orchestrateRecommendation(
     throw retrievalError(error);
   }
   if (dependencies.halalVerificationRepository !== undefined) {
-    retrieval = {
-      ...retrieval,
-      candidates: await attachOfficialHalalVerifications(
-        retrieval.candidates,
-        dependencies.halalVerificationRepository,
-        dependencies.now?.() ?? new Date(),
-      ),
-    };
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const candidates = await Promise.race([
+        attachOfficialHalalVerifications(
+          retrieval.candidates,
+          dependencies.halalVerificationRepository,
+          dependencies.now?.() ?? new Date(),
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Verification timeout.")),
+            dependencies.halalVerificationTimeoutMs ?? 2000);
+        }),
+      ]);
+      retrieval = {...retrieval, candidates};
+    } catch (_) {
+      retrieval = {
+        ...retrieval,
+        candidates: retrieval.candidates.map((candidate) => {
+          const clean = {...candidate};
+          delete clean.officialHalalVerification;
+          return clean;
+        }),
+        limitations: [
+          ...retrieval.limitations,
+          "halal_verification_unavailable",
+        ],
+      };
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
   const cbf = integrateCbfEligibility(request, retrieval);
   const ranking = rankEligibleRecommendations(cbf);

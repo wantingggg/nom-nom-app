@@ -201,6 +201,7 @@ class AssistantResponse {
     this.messages = const [],
     this.recommendation,
     this.lastRecommendation,
+    this.recommendationRefreshRequired = false,
     this.question,
     this.issues = const [],
     this.explanation,
@@ -216,6 +217,7 @@ class AssistantResponse {
   final List<AssistantSessionMessage> messages;
   final RecommendationResponse? recommendation;
   final RecommendationResponse? lastRecommendation;
+  final bool recommendationRefreshRequired;
   final String? question;
   final List<AssistantIssue> issues;
   final AssistantExplanation? explanation;
@@ -257,6 +259,8 @@ class AssistantResponse {
               Map<String, dynamic>.from(map['lastRecommendation'] as Map),
             )
           : null,
+      recommendationRefreshRequired:
+          map['recommendationRefreshRequired'] == true,
       question: map['question'] as String?,
       issues: rawIssues is List
           ? rawIssues.map(AssistantIssue.fromJson).toList()

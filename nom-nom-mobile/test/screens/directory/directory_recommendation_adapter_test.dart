@@ -17,6 +17,7 @@ RecommendationResultItem item({
   int? reviewCount = 50,
   String? photoName,
   List<RecommendationPhotoAttribution> photoAttributions = const [],
+  String halalStatus = 'halal_unknown',
 }) {
   return RecommendationResultItem(
     restaurant: RecommendationRestaurantDisplay(
@@ -42,7 +43,7 @@ RecommendationResultItem item({
     ],
     priceAssessments: const [],
     distanceKm: 1.2,
-    halalStatus: 'halal_unknown',
+    halalStatus: halalStatus,
     budgetGroup: budgetGroup,
     topsisRank: rank,
     displayPosition: displayPosition,
@@ -423,5 +424,40 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('directory-details-card')));
     await tester.pump();
     expect(detailsTaps, 1);
+  });
+
+  testWidgets('directory card displays the official directory source', (
+    tester,
+  ) async {
+    final recommendation = item(
+      id: 'official',
+      budgetGroup: 'main',
+      halalStatus: 'officially_verified',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: DirectoryRestaurantCard(
+              restaurant: DirectoryRecommendationAdapter.restaurant(
+                recommendation,
+              ),
+              distanceKm: 1,
+              matchScore: 0,
+              recommendation: recommendation,
+              isFavourite: false,
+              isUpdatingFavourite: false,
+              onFavourite: () {},
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(
+      find.text("Listed in Malaysia's Official Halal Directory"),
+      findsOneWidget,
+    );
+    expect(find.text('Halal Restaurant'), findsNothing);
   });
 }

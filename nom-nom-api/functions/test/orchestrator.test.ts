@@ -276,7 +276,16 @@ test("official outlet evidence is attached before CBF filtering", async () => {
         officialPremiseAddress: "Unit TEST, Test Mall, Selangor",
         branchDescriptor: "Unit TEST, Test Mall",
         sourceUrl: "https://www.halal.gov.my/",
+        evidenceReference: "test-evidence",
+        reviewerId: "test-reviewer",
         sourceCheckedAt: "2026-11-19T00:00:00.000Z",
+        certificationStatusCheck: "not_explicitly_shown",
+        reviewerAttestation: {
+          noKnownConflictingOfficialEvidence: true,
+          reviewerId: "test-reviewer",
+          sourceCheckedAt: "2026-11-19T00:00:00.000Z",
+          attestedAt: "2026-11-19T01:00:00.000Z",
+        },
         certificateValidThrough: "2028-04-30",
         nextReviewAt: "2027-02-17T00:00:00.000Z",
         placeIdLastConfirmedAt: "2026-11-19T00:00:00.000Z",
@@ -294,7 +303,9 @@ test("official outlet evidence is attached before CBF filtering", async () => {
     "officially_verified",
   );
   assert.ok(response.mainResults[0].explanations.some(
-    (item) => item.code === "officially_verified_halal",
+    (item) => item.code === "officially_verified_halal" &&
+      !item.text.includes("2026-11-19") &&
+      item.text.includes("status may have changed"),
   ));
   assert.deepEqual(response.excluded.map(
     (item) => item.candidate.placeId), ["unknown-outlet"]);
