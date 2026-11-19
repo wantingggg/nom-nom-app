@@ -25,6 +25,11 @@ import {
 import {retrieveRecommendationCandidates} from "./retrieval/retrieve.js";
 import {GooglePlacesTransportError}
   from "./retrieval/google-places-client.js";
+import {cuisineDisplayNames} from "./cuisine.js";
+import {
+  attachOfficialHalalVerifications,
+  HalalVerificationRepository,
+} from "./halal-verification.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -45,6 +50,8 @@ export interface RecommendationOrchestratorDependencies {
   loadProfile(userId: string): Promise<RecommendationProfileLoadResult>;
   placesTransport: PlacesTransport;
   retrievalTimeoutMs?: number;
+  halalVerificationRepository?: HalalVerificationRepository;
+  now?: () => Date;
 }
 
 export type ExplanationCode =
@@ -61,6 +68,7 @@ export type ExplanationCode =
   | "google_rating_unavailable"
   | "google_popularity"
   | "google_popularity_unavailable"
+  | "officially_verified_halal"
   | "google_listed_halal"
   | "halal_status_unavailable";
 
@@ -682,13 +690,17 @@ export function explainRecommendation(
     .filter((value) => value.score > 0)
     .sort((left, right) => right.score - left.score)[0];
   if (cuisine !== undefined) {
+    const cuisineName = cuisineDisplayNames[cuisine.cuisineId];
+    const matchedCategory = cuisine.matchedValue?.replace(/_/g, " ");
     explanations.push(cuisine.kind === "structured_type" ? {
       code: "cuisine_structured_match",
-      text: "Google's restaurant categories match the cuisine preference.",
+      text: `Google lists the category "${matchedCategory}", which supports ` +
+        `the ${cuisineName} preference.`,
       evidenceSource: "google_places_type",
     } : {
       code: "cuisine_name_inference",
-      text: "The restaurant name suggests the preferred cuisine.",
+      text: `The restaurant name contains the approved ${cuisineName} ` +
+        `keyword "${cuisine.matchedValue}".`,
       evidenceSource: "curated_name_keyword",
     });
   }
@@ -723,17 +735,33 @@ export function explainRecommendation(
     text: `${count} Google rating${count === 1 ? "" : "s"}.`,
     evidenceSource: "google_places_user_rating_count",
   });
-  explanations.push(
-    item.evaluation.evidence.halalStatus === "google_listed_halal" ? {
+  const official = item.evaluation.candidate.officialHalalVerification;
+  if (
+    item.evaluation.evidence.halalStatus === "officially_verified" &&
+    official != null
+  ) {
+    explanations.push({
+      code: "officially_verified_halal",
+      text: "Official Halal directory record verified for this outlet by " +
+        `${official.authority}; valid through ` +
+        `${official.certificateValidThrough}.`,
+      evidenceSource: "manual_official_directory",
+    });
+  } else if (
+    item.evaluation.evidence.halalStatus === "google_listed_halal"
+  ) {
+    explanations.push({
       code: "google_listed_halal",
       text: "Google-listed Halal; this is not JAKIM certification.",
       evidenceSource: item.evaluation.evidence.halalEvidenceSource,
-    } : {
+    });
+  } else {
+    explanations.push({
       code: "halal_status_unavailable",
       text: "Halal status is unavailable from Google Places.",
       evidenceSource: "none",
-    },
-  );
+    });
+  }
   return explanations;
 }
 
@@ -780,6 +808,16 @@ export async function orchestrateRecommendation(
     dependencies.retrievalTimeoutMs ?? 12000);
   } catch (error) {
     throw retrievalError(error);
+  }
+  if (dependencies.halalVerificationRepository !== undefined) {
+    retrieval = {
+      ...retrieval,
+      candidates: await attachOfficialHalalVerifications(
+        retrieval.candidates,
+        dependencies.halalVerificationRepository,
+        dependencies.now?.() ?? new Date(),
+      ),
+    };
   }
   const cbf = integrateCbfEligibility(request, retrieval);
   const ranking = rankEligibleRecommendations(cbf);

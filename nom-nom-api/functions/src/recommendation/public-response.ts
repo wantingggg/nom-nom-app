@@ -67,7 +67,10 @@ export interface PublicRecommendationItem {
   cuisineEvidence: CuisineMatchEvidence[];
   priceAssessments: PublicPriceAssessment[];
   distanceKm: number | null;
-  halalStatus: "google_listed_halal" | "halal_unknown";
+  halalStatus:
+    | "officially_verified"
+    | "google_listed_halal"
+    | "halal_unknown";
   budgetGroup: Exclude<BudgetResultGroup, "excluded">;
   topsisRank: number | null;
   displayPosition: number;

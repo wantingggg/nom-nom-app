@@ -174,6 +174,24 @@ export interface GooglePhotoAttributionEvidence {
   uri: string | null;
 }
 
+export type HalalEvidenceLevel =
+  | "officially_verified"
+  | "google_listed_halal"
+  | "halal_unknown";
+
+export interface ActiveOfficialHalalVerification {
+  googlePlaceId: string;
+  authority: string;
+  certificateReference: string;
+  officialPremiseName: string;
+  officialPremiseAddress: string;
+  branchDescriptor: string;
+  sourceUrl: string;
+  sourceCheckedAt: string;
+  certificateValidThrough: string;
+  nextReviewAt: string;
+}
+
 export type GoogleBusinessStatus =
   | "OPERATIONAL"
   | "CLOSED_TEMPORARILY"
@@ -196,6 +214,8 @@ export interface RestaurantCandidate {
   photoName?: string | null;
   photoAttributions?: GooglePhotoAttributionEvidence[];
   openingHours?: GoogleOpeningHoursEvidence | null;
+  /** Server-validated evidence; never populated directly from Google Places. */
+  officialHalalVerification?: ActiveOfficialHalalVerification | null;
 }
 
 export interface GoogleOpeningHoursEvidence {
@@ -262,8 +282,11 @@ export interface CandidateEvidence {
   distanceKm: number | null;
   rating: number | null;
   userRatingCount: number | null;
-  halalStatus: "google_listed_halal" | "halal_unknown";
-  halalEvidenceSource: "google_places_type" | "none";
+  halalStatus: HalalEvidenceLevel;
+  halalEvidenceSource:
+    | "manual_official_directory"
+    | "google_places_type"
+    | "none";
   openingStatus: "open_now" | "closed_now" | "unknown";
   openingEvidenceSource: "google_current_opening_hours" | "none";
   budget: CandidateBudgetEvidence[];

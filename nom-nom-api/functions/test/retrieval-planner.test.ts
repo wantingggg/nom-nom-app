@@ -85,6 +85,103 @@ test("AI query uses bounded complementary text and nearby pools", () => {
   assert.ok(strategies.length <= defaultRetrievalConfig.aiMaximumCalls);
 });
 
+test("chat cuisine adds a restricted cuisine Text Search", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      soft: {
+        ...base.soft,
+        cuisineIds: {
+          value: ["japanese", "korean"],
+          sources: ["chatbot"],
+        },
+      },
+    }),
+  });
+
+  assert.deepEqual(strategies.map((value) => value.id), [
+    "text-cuisine",
+    "nearby-distance",
+    "nearby-popularity",
+  ]);
+  assert.equal(
+    strategies[0].textBody?.textQuery,
+    "Japanese or Korean restaurants",
+  );
+  assert.equal(strategies[0].textBody?.locationBias, undefined);
+  const rectangle = strategies[0].textBody?.locationRestriction?.rectangle;
+  assert.ok(rectangle);
+  assert.ok(rectangle.low.latitude < base.origin.latitude);
+  assert.ok(rectangle.high.latitude > base.origin.latitude);
+  assert.ok(rectangle.low.longitude < base.origin.longitude);
+  assert.ok(rectangle.high.longitude > base.origin.longitude);
+  assert.equal(strategies[0].localRadiusMeters, 5000);
+  assert.equal(strategies.length, defaultRetrievalConfig.aiMaximumCalls);
+});
+
+test("named origin is included in the cuisine query", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      origin: {
+        ...base.origin,
+        source: "selected_area",
+        label: "Sunway University",
+      },
+      soft: {
+        ...base.soft,
+        cuisineIds: {value: ["japanese"], sources: ["chatbot"]},
+      },
+    }),
+  });
+  assert.equal(
+    strategies[0].textBody?.textQuery,
+    "Japanese restaurants near Sunway University",
+  );
+});
+
+test("hard distance controls cuisine Text Search rectangle and circle", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      soft: {
+        ...base.soft,
+        cuisineIds: {value: ["japanese"], sources: ["chatbot"]},
+      },
+      hard: {
+        ...base.hard,
+        maximumDistanceKm: {value: 2, sources: ["chatbot"]},
+      },
+    }),
+  });
+  assert.equal(strategies[0].localRadiusMeters, 2000);
+  assert.equal(
+    strategies[1].nearbyBody?.locationRestriction.circle.radius,
+    2000,
+  );
+});
+
+test("Profile-only cuisine keeps the existing typed Nearby discovery", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      soft: {
+        ...base.soft,
+        cuisineIds: {value: ["cafe_dessert"], sources: ["profile"]},
+      },
+    }),
+  });
+
+  assert.deepEqual(strategies.map((value) => value.id), [
+    "nearby-distance",
+    "nearby-popularity",
+  ]);
+});
+
 test("text search covers the local metro when distance is not hard", () => {
   const strategies = planRetrieval({
     mode: "directory",
@@ -92,7 +189,7 @@ test("text search covers the local metro when distance is not hard", () => {
     searchQuery: "Village Park Restaurant",
   });
   assert.equal(
-    strategies[0].textBody?.locationBias.circle.radius,
+    strategies[0].textBody?.locationBias?.circle.radius,
     textSearchMetroBiasRadiusMeters,
   );
 });
@@ -109,7 +206,7 @@ test("hard distance remains the text search boundary", () => {
     }),
     searchQuery: "Village Park Restaurant",
   });
-  assert.equal(strategies[0].textBody?.locationBias.circle.radius, 2000);
+  assert.equal(strategies[0].textBody?.locationBias?.circle.radius, 2000);
 });
 
 test("Halal and cuisine are not combined into an accidental type AND", () => {
@@ -150,4 +247,78 @@ test("Text Search carries a mandatory Halal type restriction", () => {
   });
   assert.equal(strategies[0].textBody?.includedType, "halal_restaurant");
   assert.equal(strategies[0].textBody?.strictTypeFiltering, true);
+});
+
+test("mandatory Halal preserves one cuisine-focused Nearby strategy", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      soft: {
+        ...base.soft,
+        cuisineIds: {value: ["korean"], sources: ["chatbot"]},
+      },
+      hard: {
+        ...base.hard,
+        halalRequired: true,
+        halalSources: ["profile"],
+      },
+    }),
+  });
+  assert.deepEqual(
+    strategies[1].nearbyBody?.includedTypes,
+    ["korean_restaurant"],
+  );
+  assert.deepEqual(
+    strategies[2].nearbyBody?.includedTypes,
+    ["halal_restaurant"],
+  );
+  assert.equal(
+    strategies[0].textBody?.textQuery,
+    "Halal Korean restaurants",
+  );
+  assert.equal(
+    strategies[0].textBody?.includedType,
+    "halal_restaurant",
+  );
+  assert.equal(strategies[0].textBody?.strictTypeFiltering, true);
+  assert.ok(strategies[0].textBody?.locationRestriction?.rectangle);
+  assert.equal(strategies[0].textBody?.locationBias, undefined);
+  assert.equal(strategies.length, 3);
+});
+
+test("Halal Japanese query keeps the resolved location and call budget", () => {
+  const base = preferences();
+  const strategies = planRetrieval({
+    mode: "ai",
+    preferences: preferences({
+      origin: {
+        ...base.origin,
+        source: "selected_area",
+        label: "Sunway University",
+      },
+      soft: {
+        ...base.soft,
+        cuisineIds: {value: ["japanese"], sources: ["chatbot"]},
+      },
+      hard: {
+        ...base.hard,
+        halalRequired: true,
+        halalSources: ["profile"],
+      },
+    }),
+  });
+
+  assert.equal(
+    strategies[0].textBody?.textQuery,
+    "Halal Japanese restaurants near Sunway University",
+  );
+  assert.equal(strategies[0].textBody?.includedType, "halal_restaurant");
+  assert.equal(strategies[0].textBody?.strictTypeFiltering, true);
+  assert.equal(strategies[0].localRadiusMeters, 5000);
+  assert.deepEqual(strategies.map((value) => value.id), [
+    "text-cuisine",
+    "nearby-distance",
+    "nearby-popularity",
+  ]);
 });

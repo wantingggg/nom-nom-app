@@ -51,6 +51,9 @@ function cloneState(state: AssistantConversationState): AssistantConversationSta
     },
     ahpPriorities: state.ahpPriorities.map((value) => ({...value})),
     ...(state.searchQuery === undefined ? {} : {searchQuery: state.searchQuery}),
+    ...(state.locationQuery === undefined ? {} : {
+      locationQuery: state.locationQuery,
+    }),
   };
 }
 
@@ -69,6 +72,7 @@ function hasField(state: AssistantConversationState, field: AssistantPreferenceF
     case "hard_halal_required": return state.hard.halalRequired !== undefined;
     case "hard_open_now_required": return state.hard.openNowRequired !== undefined;
     case "ahp_priorities": return state.ahpPriorities.length > 0;
+    case "location_query": return state.locationQuery !== undefined;
     case "search_query": return state.searchQuery !== undefined;
   }
 }
@@ -100,6 +104,7 @@ function setField(
         (priority) => ({...priority}),
       );
       break;
+    case "location_query": state.locationQuery = value as string; break;
     case "search_query": state.searchQuery = value as string; break;
   }
 }
@@ -121,6 +126,7 @@ function removeField(
     case "hard_halal_required": delete state.hard.halalRequired; break;
     case "hard_open_now_required": delete state.hard.openNowRequired; break;
     case "ahp_priorities": state.ahpPriorities = []; break;
+    case "location_query": delete state.locationQuery; break;
     case "search_query": delete state.searchQuery; break;
   }
 }

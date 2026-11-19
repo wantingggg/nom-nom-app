@@ -127,6 +127,60 @@ test("chatbot soft, hard, and AHP statements remain distinct", () => {
   ]);
 });
 
+test("Profile Chinese plus chat Japanese uses Japanese", () => {
+  const result = interpretPreferences(request({
+    profile: {
+      cuisineIds: ["chinese"],
+      halalRequired: true,
+    },
+    chatbot: {soft: {cuisineIds: ["japanese"]}},
+  }));
+
+  assert.deepEqual(result.soft.cuisineIds, {
+    value: ["japanese"],
+    sources: ["chatbot"],
+  });
+  assert.equal(result.hard.halalRequired, true);
+  assert.deepEqual(result.hard.halalSources, ["profile"]);
+});
+
+test("Profile Cafe plus chat Korean uses Korean", () => {
+  const result = interpretPreferences(request({
+    profile: {cuisineIds: ["cafe_dessert"]},
+    chatbot: {soft: {cuisineIds: ["korean"]}},
+  }));
+
+  assert.deepEqual(result.soft.cuisineIds, {
+    value: ["korean"],
+    sources: ["chatbot"],
+  });
+});
+
+test("multiple explicit chatbot cuisines preserve OR choices", () => {
+  const result = interpretPreferences(request({
+    profile: {cuisineIds: ["chinese"]},
+    chatbot: {soft: {cuisineIds: ["japanese", "korean"]}},
+  }));
+
+  assert.deepEqual(result.soft.cuisineIds?.value, ["japanese", "korean"]);
+});
+
+test("hard chatbot cuisine suppresses Profile cuisine ranking", () => {
+  const result = interpretPreferences(request({
+    profile: {cuisineIds: ["cafe_dessert"]},
+    chatbot: {
+      hard: {cuisine: {cuisineIds: ["japanese"], matchMode: "any"}},
+    },
+  }));
+
+  assert.equal(result.soft.cuisineIds, null);
+  assert.deepEqual(result.hard.cuisineRequirements, [{
+    cuisineIds: ["japanese"],
+    matchMode: "any",
+    source: "chatbot",
+  }]);
+});
+
 test("invalid origin is rejected without fallback", () => {
   assert.throws(
     () => interpretPreferences(request({

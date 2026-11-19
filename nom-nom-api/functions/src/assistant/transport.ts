@@ -4,15 +4,33 @@ import {
   AssistantInterpretationTransport,
   AssistantTransportInput,
 } from "./contracts.js";
-import {validateAssistantInterpretation} from "./validation.js";
+import {
+  AssistantInterpretationValidationReason,
+  AssistantInterpretationValidationError,
+  validateAssistantInterpretation,
+} from "./validation.js";
 
 /** Runs any interpreter through the mandatory untrusted-output validator. */
 export async function interpretAssistantMessage(
   transport: AssistantInterpretationTransport,
   input: AssistantTransportInput,
+  onValidationFailure?: (
+    reasonCode: AssistantInterpretationValidationReason,
+  ) => void,
 ): Promise<AssistantInterpretation> {
   const untrusted = await transport.interpret(input);
-  return validateAssistantInterpretation(untrusted);
+  try {
+    return validateAssistantInterpretation(untrusted);
+  } catch (error) {
+    if (error instanceof AssistantInterpretationValidationError) {
+      try {
+        onValidationFailure?.(error.reasonCode);
+      } catch {
+        // Diagnostics must never replace the validation error.
+      }
+    }
+    throw error;
+  }
 }
 
 /** Test transport; live Vertex AI integration is intentionally deferred. */

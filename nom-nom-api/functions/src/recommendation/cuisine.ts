@@ -55,6 +55,22 @@ export const cuisineKeywordRegistry: Record<CuisineId, readonly string[]> = {
   cafe_dessert: ["patisserie", "gelato", "dessert bar", "coffee roastery"],
 };
 
+export const cuisineDisplayNames: Record<CuisineId, string> = {
+  local_food: "Malaysian local food",
+  chinese: "Chinese",
+  indian: "Indian",
+  japanese: "Japanese",
+  korean: "Korean",
+  thai: "Thai",
+  western: "Western",
+  indonesian: "Indonesian",
+  vietnamese: "Vietnamese",
+  italian: "Italian",
+  mexican: "Mexican",
+  middle_eastern: "Middle Eastern",
+  cafe_dessert: "cafe or dessert",
+};
+
 const genericPlaceTypes = new Set([
   "establishment",
   "food",

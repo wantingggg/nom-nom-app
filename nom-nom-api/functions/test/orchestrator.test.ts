@@ -115,6 +115,44 @@ test("orchestrator runs Profile, retrieval, CBF, AHP, and TOPSIS", async () => {
   assert.equal(response.diagnostics.cbf.eligible, 2);
 });
 
+test("cuisine explanations identify only supported evidence", async () => {
+  const response = await orchestrateRecommendation("user-1", {
+    mode: "directory",
+    origin,
+    chatbot: {soft: {cuisineIds: ["japanese"]}},
+  }, dependencies([
+    place("structured", {primaryType: "japanese_restaurant"}),
+    place("Ramen House", {primaryType: "restaurant"}),
+    place("unsupported", {primaryType: "restaurant"}),
+  ], {cuisinePreferences: ["chinese"]}));
+
+  assert.equal(response.status, "ranked");
+  if (response.status !== "ranked") return;
+  const byId = new Map(response.mainResults.map(
+    (item) => [item.evaluation.candidate.placeId, item],
+  ));
+  assert.equal(
+    byId.get("structured")?.explanations.find(
+      (item) => item.code === "cuisine_structured_match",
+    )?.text,
+    "Google lists the category \"japanese restaurant\", which supports " +
+      "the Japanese preference.",
+  );
+  assert.match(
+    byId.get("Ramen House")?.explanations.find(
+      (item) => item.code === "cuisine_name_inference",
+    )?.text ?? "",
+    /approved Japanese keyword "ramen"/,
+  );
+  assert.equal(
+    byId.get("unsupported")?.explanations.some(
+      (item) => item.code === "cuisine_structured_match" ||
+        item.code === "cuisine_name_inference",
+    ),
+    false,
+  );
+});
+
 test("public response keeps compact original display evidence", async () => {
   const internal = await orchestrateRecommendation("user-1", {
     mode: "directory",
@@ -212,6 +250,54 @@ test("mandatory saved Halal cannot be disabled by the request", async () => {
     response.mainResults[0].evaluation.evidence.halalStatus,
     "google_listed_halal",
   );
+});
+
+test("official outlet evidence is attached before CBF filtering", async () => {
+  const base = dependencies([
+    place("verified-outlet"),
+    place("unknown-outlet"),
+  ], {halalRequired: true});
+  const response = await orchestrateRecommendation("user-1", {
+    mode: "directory",
+    origin,
+  }, {
+    ...base,
+    now: () => new Date("2026-11-20T00:00:00.000Z"),
+    halalVerificationRepository: {
+      loadByPlaceIds: async () => new Map([["verified-outlet", {
+        schemaVersion: 1,
+        googlePlaceId: "verified-outlet",
+        status: "active",
+        matchStatus: "confirmed",
+        authority: "JAKIM",
+        certificateReference: "TEST-CERTIFICATE-REFERENCE",
+        officialHolderName: "Verified Restaurant Sdn Bhd",
+        officialPremiseName: "Verified Restaurant Test Outlet",
+        officialPremiseAddress: "Unit TEST, Test Mall, Selangor",
+        branchDescriptor: "Unit TEST, Test Mall",
+        sourceUrl: "https://www.halal.gov.my/",
+        sourceCheckedAt: "2026-11-19T00:00:00.000Z",
+        certificateValidThrough: "2028-04-30",
+        nextReviewAt: "2027-02-17T00:00:00.000Z",
+        placeIdLastConfirmedAt: "2026-11-19T00:00:00.000Z",
+        verificationMethod: "manual_official_directory",
+      }]]),
+    },
+  });
+
+  assert.equal(response.status, "unranked");
+  if (response.status !== "unranked") return;
+  assert.deepEqual(response.mainResults.map(
+    (item) => item.evaluation.candidate.placeId), ["verified-outlet"]);
+  assert.equal(
+    response.mainResults[0].evaluation.evidence.halalStatus,
+    "officially_verified",
+  );
+  assert.ok(response.mainResults[0].explanations.some(
+    (item) => item.code === "officially_verified_halal",
+  ));
+  assert.deepEqual(response.excluded.map(
+    (item) => item.candidate.placeId), ["unknown-outlet"]);
 });
 
 test("identical candidates are explicitly unranked", async () => {

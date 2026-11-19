@@ -30,6 +30,7 @@ export type AssistantPreferenceField =
   | "hard_halal_required"
   | "hard_open_now_required"
   | "ahp_priorities"
+  | "location_query"
   | "search_query";
 
 export interface HardCuisineValue {
@@ -102,6 +103,7 @@ export interface AssistantConversationState {
     openNowRequired?: boolean;
   };
   ahpPriorities: AhpPriorityStatement[];
+  locationQuery?: string;
   searchQuery?: string;
 }
 

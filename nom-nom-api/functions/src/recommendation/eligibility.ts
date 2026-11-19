@@ -110,7 +110,14 @@ export function evaluateCandidate(
     ...(candidate.types ?? []),
   ]);
   const googleListedHalal = types.has("halal_restaurant");
-  if (preferences.hard.halalRequired && !googleListedHalal) {
+  const officiallyVerifiedHalal =
+    candidate.officialHalalVerification !== undefined &&
+    candidate.officialHalalVerification !== null;
+  if (
+    preferences.hard.halalRequired &&
+    !officiallyVerifiedHalal &&
+    !googleListedHalal
+  ) {
     exclusionCodes.push("halal_evidence_missing");
   }
 
@@ -181,10 +188,11 @@ export function evaluateCandidate(
         typeof candidate.userRatingCount === "number" &&
         Number.isFinite(candidate.userRatingCount) ?
           candidate.userRatingCount : null,
-      halalStatus: googleListedHalal ?
-        "google_listed_halal" : "halal_unknown",
-      halalEvidenceSource: googleListedHalal ?
-        "google_places_type" : "none",
+      halalStatus: officiallyVerifiedHalal ? "officially_verified" :
+        googleListedHalal ? "google_listed_halal" : "halal_unknown",
+      halalEvidenceSource: officiallyVerifiedHalal ?
+        "manual_official_directory" : googleListedHalal ?
+          "google_places_type" : "none",
       openingStatus: openNow === true ? "open_now" : openNow === false ?
         "closed_now" : "unknown",
       openingEvidenceSource:

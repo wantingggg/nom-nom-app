@@ -50,12 +50,13 @@ function mergeSoftCuisines(
   profileIds: CuisineId[],
   chatbotIds: CuisineId[],
 ): SourcedValue<CuisineId[]> | null {
-  const value = unique([...profileIds, ...chatbotIds]);
+  // An explicit conversational cuisine describes the current search. Saved
+  // Profile cuisines remain the fallback when the conversation is silent.
+  const value = unique(chatbotIds.length > 0 ? chatbotIds : profileIds);
   if (value.length === 0) return null;
 
-  const sources: PreferenceSource[] = [];
-  if (profileIds.length > 0) sources.push("profile");
-  if (chatbotIds.length > 0) sources.push("chatbot");
+  const sources: PreferenceSource[] = chatbotIds.length > 0 ?
+    ["chatbot"] : ["profile"];
   return {value, sources};
 }
 
@@ -205,7 +206,8 @@ export function interpretPreferences(
     origin,
     soft: {
       cuisineIds: mergeSoftCuisines(
-        profileCuisineIds,
+        chatbotSoftCuisineIds.length > 0 ||
+          chatbotHardCuisineIds.length > 0 ? [] : profileCuisineIds,
         chatbotSoftCuisineIds,
       ),
       budgetMyr: chatbotSoftBudget !== null ? {

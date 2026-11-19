@@ -30,16 +30,41 @@ interface PendingTextPage {
 function addUnique(
   values: unknown[],
   candidates: Map<string, RestaurantCandidate>,
+  strategy: RetrievalStrategy,
+  origin: {latitude: number; longitude: number},
 ): number {
   const before = candidates.size;
   for (const value of values) {
     const candidate = normalizeGooglePlace(value);
+    if (
+      strategy.localRadiusMeters !== undefined &&
+      !isWithinRadius(candidate, origin, strategy.localRadiusMeters)
+    ) continue;
     const placeId = candidate.placeId;
     if (placeId != null && !candidates.has(placeId)) {
       candidates.set(placeId, candidate);
     }
   }
   return candidates.size - before;
+}
+
+/** Enforces the intended circle inside Text Search's rectangle. */
+function isWithinRadius(
+  candidate: RestaurantCandidate,
+  origin: {latitude: number; longitude: number},
+  radiusMeters: number,
+): boolean {
+  if (candidate.latitude == null || candidate.longitude == null) return false;
+  const radians = (degrees: number) => degrees * Math.PI / 180;
+  const latitudeDelta = radians(candidate.latitude - origin.latitude);
+  const longitudeDelta = radians(candidate.longitude - origin.longitude);
+  const startLatitude = radians(origin.latitude);
+  const endLatitude = radians(candidate.latitude);
+  const haversine = Math.sin(latitudeDelta / 2) ** 2 +
+    Math.cos(startLatitude) * Math.cos(endLatitude) *
+    Math.sin(longitudeDelta / 2) ** 2;
+  const distance = 2 * 6371000 * Math.asin(Math.sqrt(haversine));
+  return distance <= radiusMeters;
 }
 
 /** Executes one Nearby or Text Search HTTP call. */
@@ -77,9 +102,10 @@ function recordPage(
   response: GooglePlacesPage,
   candidates: Map<string, RestaurantCandidate>,
   calls: RecommendationRetrievalResult["calls"],
+  origin: {latitude: number; longitude: number},
 ): PendingTextPage | null {
   const places = response.places ?? [];
-  const uniqueAdded = addUnique(places, candidates);
+  const uniqueAdded = addUnique(places, candidates, strategy, origin);
   calls.push({
     strategyId: strategy.id,
     kind: strategy.kind,
@@ -113,13 +139,17 @@ export async function retrieveRecommendationCandidates(
   // Give each strategy one request before spending calls on pagination.
   for (const strategy of strategies) {
     signal?.throwIfAborted();
-    if (
-      callsUsed >= maximumCalls ||
-      candidates.size >= config.targetUniqueCandidates
-    ) break;
+    if (callsUsed >= maximumCalls) break;
     const response = await executeCall(strategy, transport, undefined, signal);
     callsUsed += 1;
-    const nextPage = recordPage(strategy, 1, response, candidates, calls);
+    const nextPage = recordPage(
+      strategy,
+      1,
+      response,
+      candidates,
+      calls,
+      request.preferences.origin,
+    );
     if (nextPage !== null) pendingPages.push(nextPage);
   }
 
@@ -144,6 +174,7 @@ export async function retrieveRecommendationCandidates(
       response,
       candidates,
       calls,
+      request.preferences.origin,
     );
     if (nextPage !== null) pendingPages.push(nextPage);
   }

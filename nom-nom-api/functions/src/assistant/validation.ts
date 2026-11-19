@@ -23,11 +23,45 @@ const ahpCriteria: readonly AhpCriterion[] = [
   "popularity",
 ];
 
-export class AssistantInterpretationValidationError extends Error {}
+export type AssistantInterpretationValidationReason =
+  "invalid_operation_value" |
+  "unsupported_field" |
+  "intent_contract_mismatch" |
+  "missing_required_field" |
+  "unsupported_enum" |
+  "invalid_structure" |
+  "invalid_interpretation";
+
+export class AssistantInterpretationValidationError extends Error {
+  constructor(
+    message: string,
+    readonly reasonCode: AssistantInterpretationValidationReason =
+      "invalid_interpretation",
+  ) {
+    super(message);
+  }
+}
+
+function structuralReason(value: unknown): AssistantInterpretationValidationReason {
+  return value === undefined ? "missing_required_field" : "invalid_structure";
+}
+
+function valueReason(
+  value: unknown,
+  field: string,
+): AssistantInterpretationValidationReason {
+  if (value === undefined) return "missing_required_field";
+  return field.includes(".value") || field.endsWith("_value") ?
+    "invalid_operation_value" : "invalid_structure";
+}
 
 function object(value: unknown, field: string): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new AssistantInterpretationValidationError(`${field} must be an object.`);
+    throw new AssistantInterpretationValidationError(
+      `${field} must be an object.`,
+      field.includes(".value") ? valueReason(value, field) :
+        structuralReason(value),
+    );
   }
   return value as Record<string, unknown>;
 }
@@ -42,6 +76,7 @@ function strictObject(
   if (unexpected.length > 0) {
     throw new AssistantInterpretationValidationError(
       `${field} contains unsupported fields: ${unexpected.join(", ")}.`,
+      "unsupported_field",
     );
   }
   return result;
@@ -53,7 +88,10 @@ function enumValue<T extends string>(
   values: readonly T[],
 ): T {
   if (typeof value !== "string" || !values.includes(value as T)) {
-    throw new AssistantInterpretationValidationError(`${field} is not supported.`);
+    throw new AssistantInterpretationValidationError(
+      `${field} is not supported.`,
+      field.endsWith(".field") ? "unsupported_field" : "unsupported_enum",
+    );
   }
   return value as T;
 }
@@ -63,6 +101,7 @@ function text(value: unknown, field: string, maximum: number): string {
     value.length > maximum) {
     throw new AssistantInterpretationValidationError(
       `${field} must be a non-empty string up to ${maximum} characters.`,
+      valueReason(value, field),
     );
   }
   return value.trim();
@@ -78,6 +117,7 @@ function number(
     value < minimum || value > maximum) {
     throw new AssistantInterpretationValidationError(
       `${field} must be between ${minimum} and ${maximum}.`,
+      valueReason(value, field),
     );
   }
   return value;
@@ -87,6 +127,7 @@ function cuisineList(value: unknown, field: string): CuisineId[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > 13) {
     throw new AssistantInterpretationValidationError(
       `${field} must contain between 1 and 13 cuisines.`,
+      valueReason(value, field),
     );
   }
   const parsed = value.map((entry, index) => enumValue(
@@ -108,6 +149,7 @@ function criteria(value: unknown, field: string): AhpCriterion[] {
   if (!Array.isArray(value) || value.length < 2 || value.length > 5) {
     throw new AssistantInterpretationValidationError(
       `${field} must contain between 2 and 5 criteria.`,
+      valueReason(value, field),
     );
   }
   const parsed = value.map((entry, index) => criterion(
@@ -173,6 +215,7 @@ function priorities(value: unknown, field: string): AhpPriorityStatement[] {
   if (!Array.isArray(value) || value.length > 20) {
     throw new AssistantInterpretationValidationError(
       `${field} must be an array of up to 20 statements.`,
+      valueReason(value, field),
     );
   }
   return value.map((entry, index) => priority(entry, `${field}[${index}]`));
@@ -192,6 +235,7 @@ const preferenceFields = [
   "hard_halal_required",
   "hard_open_now_required",
   "ahp_priorities",
+  "location_query",
   "search_query",
 ] as const;
 
@@ -236,10 +280,12 @@ function operationValue(field: AssistantPreferenceField, value: unknown):
       if (value !== true) {
         throw new AssistantInterpretationValidationError(
           `${field}.value must be true; use remove to clear the conversational requirement.`,
+          "invalid_operation_value",
         );
       }
       return true;
     case "ahp_priorities": return priorities(value, `${field}.value`);
+    case "location_query": return text(value, `${field}.value`, 120);
     case "search_query": return text(value, `${field}.value`, 120);
   }
 }
@@ -265,6 +311,7 @@ function operation(value: unknown, index: number): AssistantPreferenceOperation 
     if (raw.value !== undefined) {
       throw new AssistantInterpretationValidationError(
         `${fieldName}.value is not allowed for ${kind}.`,
+        "invalid_operation_value",
       );
     }
     return {kind, field, ...(evidenceText === undefined ? {} : {evidenceText})};
@@ -272,6 +319,7 @@ function operation(value: unknown, index: number): AssistantPreferenceOperation 
   if (raw.value === undefined) {
     throw new AssistantInterpretationValidationError(
       `${fieldName}.value is required for ${kind}.`,
+      "missing_required_field",
     );
   }
   return {
@@ -305,6 +353,7 @@ function issues(value: unknown, field: string): AssistantInterpretationIssue[] {
   if (!Array.isArray(value) || value.length > 10) {
     throw new AssistantInterpretationValidationError(
       `${field} must be an array of up to 10 issues.`,
+      value === undefined ? "missing_required_field" : "invalid_structure",
     );
   }
   return value.map((entry, index) => issue(entry, `${field}[${index}]`));
@@ -355,12 +404,15 @@ export function validateAssistantInterpretation(
   if (raw.schemaVersion !== 1 || raw.language !== "en") {
     throw new AssistantInterpretationValidationError(
       "Only assistant schema version 1 in English is supported.",
+      "unsupported_enum",
     );
   }
   const intent = enumValue(raw.intent, "intent", assistantIntentKinds);
   if (!Array.isArray(raw.operations) || raw.operations.length > 20) {
     throw new AssistantInterpretationValidationError(
       "operations must be an array of up to 20 operations.",
+      raw.operations === undefined ?
+        "missing_required_field" : "invalid_structure",
     );
   }
   const operations = raw.operations.map(operation);
@@ -382,6 +434,7 @@ export function validateAssistantInterpretation(
       intent === "clarify") && clarificationQuestion === null) {
     throw new AssistantInterpretationValidationError(
       "A clarification question is required for ambiguity, contradiction, or clarify intent.",
+      "intent_contract_mismatch",
     );
   }
   if (ambiguities.length > 0 || contradictions.length > 0) {
@@ -395,21 +448,25 @@ export function validateAssistantInterpretation(
     if (explanationTarget === null || operations.length > 0) {
       throw new AssistantInterpretationValidationError(
         "Explain intent requires an explanation target and no preference operations.",
+        "intent_contract_mismatch",
       );
     }
   } else if (explanationTarget !== null) {
     throw new AssistantInterpretationValidationError(
       "Explanation targets are allowed only for explain intent.",
+      "intent_contract_mismatch",
     );
   }
   if (intent === "reset" && operations.length > 0) {
     throw new AssistantInterpretationValidationError(
       "Reset intent cannot include preference operations.",
+      "intent_contract_mismatch",
     );
   }
   if (intent === "refine" && operations.length === 0) {
     throw new AssistantInterpretationValidationError(
       "Refine intent requires at least one operation.",
+      "intent_contract_mismatch",
     );
   }
 

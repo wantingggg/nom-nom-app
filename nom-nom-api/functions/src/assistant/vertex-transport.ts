@@ -1,5 +1,5 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
-import {GoogleGenAI} from "@google/genai";
+import {GoogleGenAI, Schema, Type} from "@google/genai";
 import {
   AssistantInterpretationTransport,
   AssistantTransportInput,
@@ -8,112 +8,91 @@ import {
 export const DEFAULT_ASSISTANT_MODEL = "gemini-3.5-flash";
 export const DEFAULT_ASSISTANT_LOCATION = "global";
 
-const interpretationSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: [
-    "schemaVersion", "language", "intent", "operations", "ambiguities",
-    "contradictions", "clarificationQuestion", "explanationTarget",
-  ],
+/** Minimal Vertex schema; the inner contract is enforced by Phase 1 validation. */
+export const assistantInterpretationResponseSchema: Schema = {
+  type: Type.OBJECT,
+  required: ["interpretationJson"],
   properties: {
-    schemaVersion: {type: "integer", enum: [1]},
-    language: {type: "string", enum: ["en"]},
-    intent: {
-      type: "string",
-      enum: ["recommend", "refine", "explain", "reset", "clarify"],
-    },
-    operations: {
-      type: "array",
-      maxItems: 20,
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["kind", "field"],
-        properties: {
-          kind: {type: "string", enum: ["set", "replace", "remove", "keep"]},
-          field: {
-            type: "string",
-            enum: [
-              "soft_cuisines", "soft_budget_myr",
-              "soft_preferred_distance_km", "soft_price_preference",
-              "soft_distance_preference", "hard_cuisines", "hard_budget",
-              "hard_max_distance_km", "hard_minimum_rating",
-              "hard_halal_required", "hard_open_now_required",
-              "ahp_priorities", "search_query",
-            ],
-          },
-          value: {},
-          evidenceText: {type: "string", maxLength: 160},
-        },
-      },
-    },
-    ambiguities: {type: "array", maxItems: 10, items: {$ref: "#/$defs/issue"}},
-    contradictions: {type: "array", maxItems: 10, items: {$ref: "#/$defs/issue"}},
-    clarificationQuestion: {
-      anyOf: [{type: "string", maxLength: 240}, {type: "null"}],
-    },
-    explanationTarget: {
-      anyOf: [
-        {
-          type: "object",
-          additionalProperties: false,
-          required: ["kind"],
-          properties: {
-            kind: {
-              type: "string",
-              enum: [
-                "restaurant_reason", "match_score", "ranking_method",
-                "evidence_limit",
-              ],
-            },
-            placeId: {type: "string", maxLength: 240},
-            topic: {
-              type: "string",
-              enum: ["price", "halal", "opening_hours"],
-            },
-          },
-        },
-        {type: "null"},
-      ],
+    interpretationJson: {
+      type: Type.STRING,
+      description: "A JSON-encoded Nom Nom interpretation object.",
     },
   },
-  $defs: {
-    issue: {
-      type: "object",
-      additionalProperties: false,
-      required: ["code", "message", "fields"],
-      properties: {
-        code: {type: "string", maxLength: 80},
-        message: {type: "string", maxLength: 240},
-        fields: {
-          type: "array",
-          minItems: 1,
-          maxItems: 13,
-          items: {type: "string"},
-        },
-      },
-    },
-  },
-} as const;
+};
 
-const systemInstruction = `You are Nom Nom's English restaurant-request interpreter.
-Return only the requested JSON object. Never recommend or invent restaurants, prices, ratings, coordinates, halal certification, opening hours, or match scores.
+export const assistantSystemInstruction = `You are Nom Nom's English restaurant-request interpreter. You interpret intent only. Never recommend or invent restaurants, prices, ratings, coordinates, halal certification, opening hours, or match scores.
 
-Interpret preference language into operations. Existing fields require replace; absent fields require set. Use remove only when the user explicitly removes a constraint, and keep when explicitly retaining one. Do not emit duplicate fields in one turn.
+OUTPUT ENVELOPE
+Return exactly one outer JSON object with exactly one property:
+{"interpretationJson":"<the complete decoded interpretation serialized as a JSON string>"}
+Do not put the decoded interpretation directly in the outer object. Do not add outer properties.
 
-Saved profile preferences are not in your control. In particular, removing conversational halal never removes a mandatory saved-profile halal requirement.
+DECODED INTERPRETATION
+The JSON string must decode to an object with exactly these eight properties:
+1. schemaVersion: the number 1
+2. language: the string "en"
+3. intent: one of "recommend", "refine", "explain", "reset", "clarify"
+4. operations: an array with at most 20 operations
+5. ambiguities: an array with at most 10 issues
+6. contradictions: an array with at most 10 issues
+7. clarificationQuestion: a non-empty string up to 240 characters, or null
+8. explanationTarget: one supported target object, or null
 
-Cuisine ids: local_food, chinese, indian, japanese, korean, thai, western, indonesian, vietnamese, italian, mexican, middle_eastern, cafe_dessert.
-Vague words such as cheap or nearby must not invent numeric values. Represent them as soft_price_preference="lower" or soft_distance_preference="closer". A comparative follow-up such as "something cheaper" or "closer" may also explicitly prioritise price or distance through ahp_priorities when the wording expresses importance.
-Use hard constraints only for explicit requirements such as only, must, within, under, at least, halal, or open now. Use hard_budget mode flexible unless strict certainty is explicitly required.
+Each issue has exactly {"code":string,"message":string,"fields":[field ids]}. code is at most 80 characters, message at most 240, and fields is non-empty.
 
-AHP criteria: cuisine_match, distance, price, rating, popularity. Allowed priority kinds: most_important, more_important_than, much_more_important_than, times_as_important, equally_important. Do not infer priorities merely because a hard filter exists.
+OPERATIONS
+Each operation has only {"kind","field","value","evidenceText"}. evidenceText is optional, non-empty, and at most 160 characters.
+- "set": use only when conversationState does not contain the field; value is required.
+- "replace": use only when conversationState already contains the field and the user changes it; value is required.
+- "remove": use only when the user explicitly removes that conversational field; omit value.
+- "keep": use only when the user explicitly says to retain that field; omit value.
+Never emit the same field twice in one turn. Never emit value for remove or keep.
 
-If the request is ambiguous or contradictory, use clarify, make no mutating operations, describe the affected fields, and ask one concise question.
+EXACT FIELD VALUE SHAPES FOR set AND replace
+- soft_cuisines: [cuisine id, ...], 1 to 13 unique ids
+- soft_budget_myr: number from 0.01 to 10000
+- soft_preferred_distance_km: number from 0.01 to 500
+- soft_price_preference: exactly "lower"
+- soft_distance_preference: exactly "closer"
+- hard_cuisines: {"cuisineIds":[cuisine id, ...],"matchMode":"any"|"all"}
+- hard_budget: {"amountMyr":number from 0.01 to 10000,"mode":"flexible"|"strict"}
+- hard_max_distance_km: number from 0.01 to 500
+- hard_minimum_rating: number from 0 to 5
+- hard_halal_required: exactly true
+- hard_open_now_required: exactly true
+- ahp_priorities: an array of the priority objects defined below
+- location_query: an explicitly named area, landmark, neighbourhood, city, or venue, as a non-empty string up to 120 characters
+- search_query: a general restaurant, dish, dining-purpose, or category search, as a non-empty string up to 120 characters
 
-Explain intent only identifies a grounded target. It must have no operations. Use only restaurant placeIds supplied in grounding. If the referenced restaurant is unclear, return clarify. The backend, not you, creates the explanation from stored evidence.
+CUISINE IDS
+Use only: local_food, chinese, indian, japanese, korean, thai, western, indonesian, vietnamese, italian, mexican, middle_eastern, cafe_dessert.
 
-Reset clears conversational preferences only. It does not alter the saved profile.`;
+SOFT VERSUS HARD
+Cuisine, price, and distance wishes are soft unless the user explicitly makes them mandatory with language such as only, must, within, under, no more than, at least, halal required, or open now. "Japanese restaurants" is soft_cuisines. "Only Japanese" is hard_cuisines. "Cheap" is soft_price_preference="lower" and never a numeric budget. "Nearby" or "closer" is soft_distance_preference="closer" and never a numeric distance. "Near me" does not create location_query: the backend retains GPS. "Near Sunway University", "around SS15", and "near Pavilion KL" create location_query containing only the named location; do not invent coordinates or distance. General food phrases such as "ramen", "romantic dinner", or "Japanese food" may create search_query when useful for discovery. An explicit numeric limit such as "within 2 km" is hard_max_distance_km. Use hard_budget mode "flexible" for ordinary upper-budget wording such as "under RM40"; use "strict" only when the user explicitly requires sufficient valid MYR upper-bound evidence.
+
+Saved Profile preferences are not editable by these operations. A remove operation removes only a conversational field. It can never disable a mandatory saved-profile Halal requirement.
+
+AHP PRIORITY VALUE SHAPES
+Criteria ids are only cuisine_match, distance, price, rating, popularity.
+- {"kind":"most_important","criteria":[2 to 5 unique criteria ids]}
+- {"kind":"equally_important","criteria":[2 to 5 unique criteria ids]}
+- {"kind":"more_important_than","criterion":criterion id,"otherCriterion":different criterion id} with optional "ratio" from 1 to 9
+- {"kind":"much_more_important_than","criterion":criterion id,"otherCriterion":different criterion id}
+- {"kind":"times_as_important","criterion":criterion id,"otherCriterion":different criterion id,"ratio":number from 1 to 9}
+Only explicit importance statements create ahp_priorities. Hard filters alone do not change AHP priorities.
+
+INTENT RULES
+- recommend: a new discovery request; explanationTarget must be null.
+- refine: a follow-up that changes retained preferences; at least one operation is required; explanationTarget must be null.
+- explain: operations must be empty and explanationTarget is required. Supported targets are {"kind":"restaurant_reason","placeId":string}, {"kind":"match_score"} with optional placeId, {"kind":"ranking_method"}, or {"kind":"evidence_limit","topic":"price"|"halal"|"opening_hours"}. Use only grounded placeIds. If the restaurant reference is unclear, use clarify.
+- reset: operations must be empty and explanationTarget must be null. Reset means conversational state only.
+- clarify: clarificationQuestion is required and explanationTarget must be null.
+Any ambiguity or contradiction requires a clarificationQuestion. When ambiguities or contradictions exist, operations may contain only explicit keep operations; do not mutate state.
+
+CANONICAL EXAMPLE
+For the message "Find Japanese restaurants near Sunway University." with neither field already present in conversationState, the decoded interpretation is exactly:
+{"schemaVersion":1,"language":"en","intent":"recommend","operations":[{"kind":"set","field":"soft_cuisines","value":["japanese"],"evidenceText":"Japanese"},{"kind":"set","field":"location_query","value":"Sunway University","evidenceText":"near Sunway University"}],"ambiguities":[],"contradictions":[],"clarificationQuestion":null,"explanationTarget":null}
+Serialize that whole decoded object as the string value of interpretationJson in the outer envelope. All generated output is still subject to strict backend validation.`;
 
 export class VertexAssistantTransportError extends Error {
   constructor(
@@ -121,6 +100,66 @@ export class VertexAssistantTransportError extends Error {
     message: string,
   ) {
     super(message);
+  }
+}
+
+/** Parses the minimal Vertex envelope without trusting its inner JSON. */
+export function parseAssistantInterpretationEnvelope(
+  text: string,
+  onDiagnostic?: (diagnostic: VertexAssistantDiagnostic) => void,
+  modelId = DEFAULT_ASSISTANT_MODEL,
+  vertexLocation = DEFAULT_ASSISTANT_LOCATION,
+): unknown {
+  let outer: unknown;
+  try {
+    outer = JSON.parse(text) as unknown;
+  } catch {
+    reportDiagnostic(onDiagnostic, assistantProcessingDiagnostic(
+      "outer_response_parse",
+      "invalid_json",
+      modelId,
+      vertexLocation,
+      true,
+      false,
+    ));
+    throw new VertexAssistantTransportError(
+      "invalid_output",
+      "Gemini returned invalid structured JSON.",
+    );
+  }
+  const envelope = record(outer);
+  if (envelope === null || Array.isArray(outer) ||
+      Object.keys(envelope).length !== 1 ||
+      typeof envelope.interpretationJson !== "string" ||
+      envelope.interpretationJson.length === 0) {
+    reportDiagnostic(onDiagnostic, assistantProcessingDiagnostic(
+      "interpretation_envelope",
+      "invalid_envelope",
+      modelId,
+      vertexLocation,
+      true,
+      false,
+    ));
+    throw new VertexAssistantTransportError(
+      "invalid_output",
+      "Gemini returned an invalid interpretation envelope.",
+    );
+  }
+  try {
+    return JSON.parse(envelope.interpretationJson) as unknown;
+  } catch {
+    reportDiagnostic(onDiagnostic, assistantProcessingDiagnostic(
+      "inner_json_parse",
+      "invalid_json",
+      modelId,
+      vertexLocation,
+      true,
+      false,
+    ));
+    throw new VertexAssistantTransportError(
+      "invalid_output",
+      "Gemini returned malformed interpretation JSON.",
+    );
   }
 }
 
@@ -132,12 +171,60 @@ export interface VertexAssistantTransportOptions {
 }
 
 export interface VertexAssistantDiagnostic {
-  stage: "vertex_generate_content";
-  httpStatus: number | null;
-  errorCode: string | null;
+  stage: "vertex_generate_content" | "gemini_response_empty" |
+    "outer_response_parse" | "interpretation_envelope" |
+    "inner_json_parse" | "phase1_validation" |
+    "assistant_internal_processing";
   errorCategory: string;
   modelId: string;
   vertexLocation: string;
+  responseReceived: boolean;
+  parsingSucceeded: boolean;
+}
+
+export type AssistantDiagnosticStage = VertexAssistantDiagnostic["stage"];
+
+/** Creates a privacy-safe diagnostic without response or validation values. */
+export function assistantProcessingDiagnostic(
+  stage: AssistantDiagnosticStage,
+  errorCategory: string,
+  modelId: string,
+  vertexLocation: string,
+  responseReceived: boolean,
+  parsingSucceeded: boolean,
+): VertexAssistantDiagnostic {
+  return {
+    stage,
+    errorCategory,
+    modelId,
+    vertexLocation,
+    responseReceived,
+    parsingSucceeded,
+  };
+}
+
+/** Requires non-empty model text and reports only its availability state. */
+export function requireAssistantResponseText(
+  value: unknown,
+  onDiagnostic?: (diagnostic: VertexAssistantDiagnostic) => void,
+  modelId = DEFAULT_ASSISTANT_MODEL,
+  vertexLocation = DEFAULT_ASSISTANT_LOCATION,
+): string {
+  if (typeof value !== "string" || value.length === 0) {
+    reportDiagnostic(onDiagnostic, assistantProcessingDiagnostic(
+      "gemini_response_empty",
+      "missing_response_text",
+      modelId,
+      vertexLocation,
+      true,
+      false,
+    ));
+    throw new VertexAssistantTransportError(
+      "invalid_output",
+      "Gemini returned no structured interpretation.",
+    );
+  }
+  return value;
 }
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -157,20 +244,26 @@ export function vertexAssistantDiagnostic(
   vertexLocation: string,
 ): VertexAssistantDiagnostic {
   const value = record(error);
-  const statusValue = value?.status ?? value?.statusCode;
-  const httpStatus = typeof statusValue === "number" &&
-    Number.isInteger(statusValue) && statusValue >= 100 && statusValue <= 599 ?
-    statusValue : null;
-  const errorCode = safeIdentifier(value?.code);
   const errorName = safeIdentifier(value?.name);
-  return {
-    stage: "vertex_generate_content",
-    httpStatus,
-    errorCode,
-    errorCategory: errorName ?? "upstream_error",
+  return assistantProcessingDiagnostic(
+    "vertex_generate_content",
+    errorName ?? "upstream_error",
     modelId,
     vertexLocation,
-  };
+    false,
+    false,
+  );
+}
+
+function reportDiagnostic(
+  reporter: VertexAssistantTransportOptions["onDiagnostic"],
+  diagnostic: VertexAssistantDiagnostic,
+): void {
+  try {
+    reporter?.(diagnostic);
+  } catch {
+    // Diagnostic reporting must never replace the controlled user error.
+  }
 }
 
 /** Vertex-backed interpreter. Its output remains untrusted until Phase 1 validation. */
@@ -207,29 +300,27 @@ export class VertexAssistantInterpretationTransport implements
         model: this.model,
         contents: prompt,
         config: {
-          systemInstruction,
+          systemInstruction: assistantSystemInstruction,
           responseMimeType: "application/json",
-          responseJsonSchema: interpretationSchema,
+          responseSchema: assistantInterpretationResponseSchema,
           temperature: 0,
           maxOutputTokens: 3000,
           seed: 1,
           abortSignal: input.signal,
         },
       });
-      if (typeof response.text !== "string" || response.text.length === 0) {
-        throw new VertexAssistantTransportError(
-          "invalid_output",
-          "Gemini returned no structured interpretation.",
-        );
-      }
-      try {
-        return JSON.parse(response.text) as unknown;
-      } catch {
-        throw new VertexAssistantTransportError(
-          "invalid_output",
-          "Gemini returned invalid structured JSON.",
-        );
-      }
+      const responseText = requireAssistantResponseText(
+        response.text,
+        this.onDiagnostic,
+        this.model,
+        this.location,
+      );
+      return parseAssistantInterpretationEnvelope(
+        responseText,
+        this.onDiagnostic,
+        this.model,
+        this.location,
+      );
     } catch (error) {
       if (error instanceof VertexAssistantTransportError) throw error;
       if (input.signal?.aborted === true ||
@@ -239,15 +330,11 @@ export class VertexAssistantInterpretationTransport implements
           "Gemini interpretation timed out.",
         );
       }
-      try {
-        this.onDiagnostic?.(vertexAssistantDiagnostic(
-          error,
-          this.model,
-          this.location,
-        ));
-      } catch {
-        // Diagnostic reporting must never replace the controlled user error.
-      }
+      reportDiagnostic(this.onDiagnostic, vertexAssistantDiagnostic(
+        error,
+        this.model,
+        this.location,
+      ));
       throw new VertexAssistantTransportError(
         "unavailable",
         "Gemini interpretation is temporarily unavailable.",

@@ -25,13 +25,17 @@ import {
   AssistantConversationConflictError,
   reduceAssistantConversation,
 } from "./reducer.js";
+import {NamedLocationResolver} from "./location-resolver.js";
 import {
   AssistantSessionConflictError,
   AssistantSessionNotFoundError,
   AssistantSessionRepository,
 } from "./session-repository.js";
 import {interpretAssistantMessage} from "./transport.js";
-import {AssistantInterpretationValidationError} from "./validation.js";
+import {
+  AssistantInterpretationValidationError,
+  AssistantInterpretationValidationReason,
+} from "./validation.js";
 import {VertexAssistantTransportError} from "./vertex-transport.js";
 
 type JsonObject = Record<string, unknown>;
@@ -60,6 +64,36 @@ export interface AssistantOrchestratorDependencies {
   recommendation: RecommendationOrchestratorDependencies;
   now?: () => Date;
   interpretationTimeoutMs?: number;
+  locationResolver?: NamedLocationResolver;
+  locationResolutionTimeoutMs?: number;
+  onInterpretationValidationFailure?: (
+    reasonCode: AssistantInterpretationValidationReason,
+  ) => void;
+}
+
+async function resolveLocationWithDeadline(
+  query: string,
+  dependencies: AssistantOrchestratorDependencies,
+): Promise<Awaited<ReturnType<NamedLocationResolver>>> {
+  if (dependencies.locationResolver === undefined) return {status: "not_found"};
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      dependencies.locationResolver(query, controller.signal),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new AssistantTurnFailure(
+            "timeout",
+            "The requested location took too long to resolve.",
+          ));
+        }, dependencies.locationResolutionTimeoutMs ?? 5000);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 interface ValidatedTurnRequest {
@@ -279,7 +313,7 @@ async function interpretWithDeadline(
         language: "en",
         grounding: grounding(session.lastRecommendation),
         signal: controller.signal,
-      }),
+      }, dependencies.onInterpretationValidationFailure),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           controller.abort();
@@ -471,53 +505,87 @@ export async function orchestrateAssistantTurn(
         issues: [],
       };
       lastRecommendation = null;
-    } else if (request.origin === undefined) {
+    } else if (request.origin === undefined &&
+        nextState.locationQuery === undefined) {
       responseWithoutSession = {
         status: "clarification",
         question: "Which location should I search around?",
         issues: [{
           code: "search_origin_required",
           message: "A current or selected search location is required.",
-          fields: ["search_query"],
+          fields: ["location_query"],
         }],
       };
     } else {
-      const internal = await orchestrateRecommendation(userId, {
-        mode: "ai",
-        origin: request.origin,
-        chatbot: reduced.chatbot,
-        ...(nextState.searchQuery === undefined ? {} : {
-          searchQuery: nextState.searchQuery,
-        }),
-      }, {
-        ...dependencies.recommendation,
-        loadProfile: async () => loadedProfile,
-      });
-      const recommendation = toPublicRecommendationResponse(internal);
-      lastRecommendation = recommendation;
-      if (recommendation.status === "priority_conflict") {
-        responseWithoutSession = {
-          status: "priority_conflict",
-          recommendation,
-          notices: reduced.notices,
-        };
-      } else if (recommendation.status === "ahp_solver_failure" ||
-          recommendation.status === "ahp_validation_failure") {
-        responseWithoutSession = {
-          status: "controlled_error",
-          error: {
-            code: recommendation.status,
-            message: recommendation.error?.message ??
-              "The recommendation priorities could not be validated.",
-          },
-        };
+      let effectiveOrigin = request.origin;
+      let locationClarification: SessionTurnResponseBody | null = null;
+      if (nextState.locationQuery !== undefined) {
+        const resolved = await resolveLocationWithDeadline(
+          nextState.locationQuery,
+          dependencies,
+        );
+        if (resolved.status === "resolved") {
+          effectiveOrigin = resolved.origin;
+        } else {
+          locationClarification = {
+            status: "clarification",
+            question: resolved.status === "ambiguous" ?
+              `I found more than one match for ${nextState.locationQuery}. Which area do you mean?` :
+              `I could not confirm ${nextState.locationQuery} in Malaysia. Which nearby area should I use?`,
+            issues: [{
+              code: resolved.status === "ambiguous" ?
+                "ambiguous_location" : "location_not_found",
+              message: "The named search location could not be resolved uniquely.",
+              fields: ["location_query"],
+            }],
+          };
+        }
+      }
+      if (locationClarification !== null) {
+        responseWithoutSession = locationClarification;
       } else {
-        responseWithoutSession = {
-          status: recommendation.status === "no_eligible_candidates" ?
-            "no_results" : "recommendation",
-          recommendation,
-          notices: reduced.notices,
-        };
+        if (effectiveOrigin === undefined) {
+          throw new AssistantRequestValidationError(
+            "A valid search origin is required.",
+          );
+        }
+        const internal = await orchestrateRecommendation(userId, {
+          mode: "ai",
+          origin: effectiveOrigin,
+          chatbot: reduced.chatbot,
+          ...(nextState.searchQuery === undefined ? {} : {
+            searchQuery: nextState.searchQuery,
+          }),
+        }, {
+          ...dependencies.recommendation,
+          loadProfile: async () => loadedProfile,
+        });
+        const recommendation = toPublicRecommendationResponse(internal);
+        lastRecommendation = recommendation;
+        if (recommendation.status === "priority_conflict") {
+          responseWithoutSession = {
+            status: "priority_conflict",
+            recommendation,
+            notices: reduced.notices,
+          };
+        } else if (recommendation.status === "ahp_solver_failure" ||
+            recommendation.status === "ahp_validation_failure") {
+          responseWithoutSession = {
+            status: "controlled_error",
+            error: {
+              code: recommendation.status,
+              message: recommendation.error?.message ??
+                "The recommendation priorities could not be validated.",
+            },
+          };
+        } else {
+          responseWithoutSession = {
+            status: recommendation.status === "no_eligible_candidates" ?
+              "no_results" : "recommendation",
+            recommendation,
+            notices: reduced.notices,
+          };
+        }
       }
     }
 

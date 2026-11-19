@@ -21,6 +21,11 @@ import {
   AssistantTurnFailure,
   FirestoreAssistantSessionRepository,
   VertexAssistantInterpretationTransport,
+  DEFAULT_ASSISTANT_LOCATION,
+  DEFAULT_ASSISTANT_MODEL,
+  VertexAssistantDiagnostic,
+  assistantProcessingDiagnostic,
+  resolveNamedLocation,
   orchestrateAssistantTurn,
 } from "./assistant/index.js";
 
@@ -29,6 +34,14 @@ const adminApp = getApps()[0] ?? initializeApp();
 const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
 const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
+
+/**
+ * Writes only the approved non-sensitive assistant diagnostic fields.
+ * @param {VertexAssistantDiagnostic} diagnostic Safe diagnostic payload.
+ */
+function logAssistantDiagnostic(diagnostic: VertexAssistantDiagnostic): void {
+  logger.warn("AI Assistant processing diagnostic", diagnostic);
+}
 const nearbySearchUrl =
   "https://places.googleapis.com/v1/places:searchNearby";
 const textSearchUrl =
@@ -295,24 +308,36 @@ export const assistantTurnV1 = onCall(
       );
     }
     try {
+      const placesClient = new GooglePlacesClient(
+        placesApiKey.value(),
+        globalThis.fetch,
+      );
       return await orchestrateAssistantTurn(request.auth.uid, request.data, {
         transport: new VertexAssistantInterpretationTransport({
           projectId,
-          onDiagnostic: (diagnostic) => {
-            logger.warn("Vertex AI interpretation request failed", diagnostic);
-          },
+          onDiagnostic: logAssistantDiagnostic,
         }),
+        interpretationTimeoutMs: 15000,
+        onInterpretationValidationFailure: (reasonCode) => {
+          logAssistantDiagnostic(assistantProcessingDiagnostic(
+            "phase1_validation",
+            reasonCode,
+            DEFAULT_ASSISTANT_MODEL,
+            DEFAULT_ASSISTANT_LOCATION,
+            true,
+            true,
+          ));
+        },
         sessions: assistantSessions,
+        locationResolver: (query, signal) =>
+          resolveNamedLocation(query, placesClient, signal),
         recommendation: {
           loadProfile: async (userId) => {
             const snapshot = await firestore.collection("users")
               .doc(userId).get();
             return {exists: snapshot.exists, data: snapshot.data()};
           },
-          placesTransport: new GooglePlacesClient(
-            placesApiKey.value(),
-            globalThis.fetch,
-          ),
+          placesTransport: placesClient,
         },
       });
     } catch (error) {
@@ -332,9 +357,17 @@ export const assistantTurnV1 = onCall(
         const code = error.kind === "timeout" ? "deadline-exceeded" :
           error.kind === "profile" ? "failed-precondition" :
             error.kind === "internal" ? "internal" : "unavailable";
-        logger.warn("AI Assistant turn failed", {
-          kind: error.kind,
-        });
+        if (error.kind === "internal") {
+          logAssistantDiagnostic(assistantProcessingDiagnostic(
+            "assistant_internal_processing",
+            "internal_failure",
+            DEFAULT_ASSISTANT_MODEL,
+            DEFAULT_ASSISTANT_LOCATION,
+            false,
+            false,
+          ));
+        }
+        logger.warn("AI Assistant turn failed", {kind: error.kind});
         throw new HttpsError(code, error.message);
       }
       logger.error("AI Assistant callable failed", {

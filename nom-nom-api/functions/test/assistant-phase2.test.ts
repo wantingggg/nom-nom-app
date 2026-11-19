@@ -8,10 +8,19 @@ import {
   AssistantSessionRecord,
   AssistantSessionRepository,
   AssistantTurnFailure,
+  AssistantInterpretationValidationError,
+  NamedLocationResolver,
   MockAssistantInterpretationTransport,
   VertexAssistantTransportError,
+  assistantInterpretationResponseSchema,
+  assistantSystemInstruction,
+  assistantProcessingDiagnostic,
   createAssistantConversationState,
+  interpretAssistantMessage,
   orchestrateAssistantTurn,
+  parseAssistantInterpretationEnvelope,
+  requireAssistantResponseText,
+  validateAssistantInterpretation,
   validateAssistantTurnRequest,
   vertexAssistantDiagnostic,
 } from "../src/assistant/index.js";
@@ -23,6 +32,249 @@ import {
 const origin = {source: "gps" as const, latitude: 3, longitude: 101};
 const sessionId = "00000000-0000-4000-8000-000000000001";
 const now = new Date("2026-11-17T00:00:00.000Z");
+
+test("Vertex interpretation schema uses only the supported OpenAPI subset", () => {
+  const supported = new Set([
+    "anyOf", "description", "enum", "items", "maximum", "maxItems",
+    "minimum", "minItems", "nullable", "properties", "required", "type",
+  ]);
+  const visit = (value: unknown, path: string): void => {
+    if (Array.isArray(value)) {
+      value.forEach((entry, index) => visit(entry, `${path}[${index}]`));
+      return;
+    }
+    if (typeof value !== "object" || value === null) return;
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "properties") {
+        for (const [property, schema] of Object.entries(
+          entry as Record<string, unknown>,
+        )) {
+          visit(schema, `${path}.properties.${property}`);
+        }
+      } else if (key === "items" || key === "anyOf") {
+        visit(entry, `${path}.${key}`);
+      } else {
+        assert.equal(supported.has(key), true, `${path}.${key} is unsupported`);
+      }
+    }
+  };
+
+  visit(assistantInterpretationResponseSchema, "schema");
+  const serialized = JSON.stringify(assistantInterpretationResponseSchema);
+  for (const unsupported of [
+    "additionalProperties", "$defs", "$ref", "maxLength", "responseJsonSchema",
+  ]) {
+    assert.equal(serialized.includes(unsupported), false);
+  }
+  assert.deepEqual(assistantInterpretationResponseSchema.required, [
+    "interpretationJson",
+  ]);
+  assert.deepEqual(
+    Object.keys(assistantInterpretationResponseSchema.properties ?? {}),
+    ["interpretationJson"],
+  );
+});
+
+test("Gemini instruction documents the strict interpretation contract", () => {
+  for (const requiredText of [
+    "interpretationJson",
+    "soft_cuisines: [cuisine id, ...]",
+    "hard_cuisines: {\"cuisineIds\"",
+    "hard_budget: {\"amountMyr\"",
+    "hard_halal_required: exactly true",
+    "hard_open_now_required: exactly true",
+    "set\": use only when conversationState does not contain the field",
+    "replace\": use only when conversationState already contains the field",
+    "remove\": use only when the user explicitly removes",
+    "keep\": use only when the user explicitly says to retain",
+    "Find Japanese restaurants near Sunway University.",
+    "\"field\":\"soft_cuisines\",\"value\":[\"japanese\"]",
+    "\"field\":\"location_query\",\"value\":\"Sunway University\"",
+  ]) {
+    assert.equal(assistantSystemInstruction.includes(requiredText), true);
+  }
+});
+
+test("Vertex envelope returns its decoded interpretation", () => {
+  const expected = interpretation();
+  const parsed = parseAssistantInterpretationEnvelope(JSON.stringify({
+    interpretationJson: JSON.stringify(expected),
+  }));
+  assert.deepEqual(parsed, expected);
+});
+
+type SafeDiagnostic = Parameters<NonNullable<
+  Parameters<typeof parseAssistantInterpretationEnvelope>[1]
+>>[0];
+
+function captureDiagnostic(): {
+  diagnostics: SafeDiagnostic[];
+  report: (diagnostic: SafeDiagnostic) => void;
+  } {
+  const diagnostics: SafeDiagnostic[] = [];
+  return {diagnostics, report: (diagnostic) => diagnostics.push(diagnostic)};
+}
+
+test("missing Gemini response emits only the safe empty-response stage", () => {
+  const captured = captureDiagnostic();
+  assert.throws(
+    () => requireAssistantResponseText(undefined, captured.report),
+    VertexAssistantTransportError,
+  );
+  assert.deepEqual(captured.diagnostics, [assistantProcessingDiagnostic(
+    "gemini_response_empty",
+    "missing_response_text",
+    "gemini-3.5-flash",
+    "global",
+    true,
+    false,
+  )]);
+});
+
+test("outer response parse failure emits its safe stage", () => {
+  const captured = captureDiagnostic();
+  assert.throws(
+    () => parseAssistantInterpretationEnvelope("not-json", captured.report),
+    VertexAssistantTransportError,
+  );
+  assert.equal(captured.diagnostics[0]?.stage, "outer_response_parse");
+  assert.equal(captured.diagnostics[0]?.responseReceived, true);
+  assert.equal(captured.diagnostics[0]?.parsingSucceeded, false);
+});
+
+test("Vertex envelope rejects malformed inner JSON", () => {
+  const captured = captureDiagnostic();
+  assert.throws(() => parseAssistantInterpretationEnvelope(JSON.stringify({
+    interpretationJson: "{not-json}",
+  }), captured.report), (error) => error instanceof VertexAssistantTransportError &&
+    error.kind === "invalid_output");
+  assert.equal(captured.diagnostics[0]?.stage, "inner_json_parse");
+});
+
+test("Vertex envelope rejects missing and unsupported outer fields", () => {
+  for (const envelope of [
+    {},
+    {interpretationJson: JSON.stringify(interpretation()), extra: true},
+  ]) {
+    assert.throws(
+      () => parseAssistantInterpretationEnvelope(JSON.stringify(envelope)),
+      (error) => error instanceof VertexAssistantTransportError &&
+        error.kind === "invalid_output",
+    );
+  }
+});
+
+test("invalid interpretation envelope emits its safe stage", () => {
+  const captured = captureDiagnostic();
+  assert.throws(
+    () => parseAssistantInterpretationEnvelope("{}", captured.report),
+    VertexAssistantTransportError,
+  );
+  assert.equal(captured.diagnostics[0]?.stage, "interpretation_envelope");
+});
+
+test("decoded Vertex interpretation still passes through strict gateway validation", async () => {
+  const invalid = parseAssistantInterpretationEnvelope(JSON.stringify({
+    interpretationJson: JSON.stringify({
+      ...interpretation(),
+      unexpected: "must not pass",
+    }),
+  }));
+  await assert.rejects(() => interpretAssistantMessage({
+    interpret: async () => invalid,
+  }, {
+    message: "Japanese food",
+    language: "en",
+    state: createAssistantConversationState(),
+  }), AssistantInterpretationValidationError);
+});
+
+test("Phase 1 validation failure reports only a safe reason code", async () => {
+  const reasonCodes: string[] = [];
+  await assert.rejects(() => interpretAssistantMessage({
+    interpret: async () => ({...interpretation(), privateValue: "hidden"}),
+  }, {
+    message: "Japanese food",
+    language: "en",
+    state: createAssistantConversationState(),
+  }, (reasonCode) => {
+    reasonCodes.push(reasonCode);
+  }), AssistantInterpretationValidationError);
+  assert.deepEqual(reasonCodes, ["unsupported_field"]);
+  assert.equal(JSON.stringify(reasonCodes).includes("hidden"), false);
+});
+
+test("strict validation still rejects malformed structured output", () => {
+  assert.throws(() => validateAssistantInterpretation({
+    ...interpretation(),
+    unexpected: "must not pass",
+  }), AssistantInterpretationValidationError);
+});
+
+test("strict validation exposes privacy-safe mismatch categories", () => {
+  const cases: Array<{
+    value: unknown;
+    reason: string;
+  }> = [
+    {
+      value: {...interpretation(), operations: [{
+        kind: "set", field: "hard_cuisines", value: ["japanese"],
+      }]},
+      reason: "invalid_operation_value",
+    },
+    {
+      value: {...interpretation(), operations: [{
+        kind: "set", field: "unknown_field", value: true,
+      }]},
+      reason: "unsupported_field",
+    },
+    {
+      value: {...interpretation(), operations: [{
+        kind: "set", field: "soft_cuisines", value: ["martian"],
+      }]},
+      reason: "unsupported_enum",
+    },
+    {
+      value: {...interpretation(), operations: [{
+        kind: "set", field: "soft_cuisines",
+      }]},
+      reason: "missing_required_field",
+    },
+    {
+      value: {...interpretation(), intent: "explain"},
+      reason: "intent_contract_mismatch",
+    },
+  ];
+
+  for (const item of cases) {
+    assert.throws(
+      () => validateAssistantInterpretation(item.value),
+      (error) => error instanceof AssistantInterpretationValidationError &&
+        error.reasonCode === item.reason,
+    );
+  }
+});
+
+test("canonical Japanese location interpretation passes strict validation", () => {
+  const value = validateAssistantInterpretation({
+    ...interpretation(),
+    operations: [
+      {
+        kind: "set",
+        field: "soft_cuisines",
+        value: ["japanese"],
+        evidenceText: "Japanese",
+      },
+      {
+        kind: "set",
+        field: "location_query",
+        value: "Sunway University",
+        evidenceText: "near Sunway University",
+      },
+    ],
+  });
+  assert.equal(value.operations.length, 2);
+});
 
 test("Vertex diagnostics contain only approved non-sensitive fields", () => {
   const diagnostic = vertexAssistantDiagnostic({
@@ -39,11 +291,11 @@ test("Vertex diagnostics contain only approved non-sensitive fields", () => {
 
   assert.deepEqual(diagnostic, {
     stage: "vertex_generate_content",
-    httpStatus: 403,
-    errorCode: "PERMISSION_DENIED",
     errorCategory: "ApiError",
     modelId: "gemini-3.5-flash",
     vertexLocation: "global",
+    responseReceived: false,
+    parsingSucceeded: false,
   });
   const serialized = JSON.stringify(diagnostic);
   for (const sensitiveValue of [
@@ -61,9 +313,26 @@ test("Vertex diagnostics reject unsafe error identifiers", () => {
     code: "PRIVATE TOKEN VALUE",
   }, "gemini-3.5-flash", "global");
 
-  assert.equal(diagnostic.httpStatus, 503);
-  assert.equal(diagnostic.errorCode, null);
   assert.equal(diagnostic.errorCategory, "upstream_error");
+});
+
+test("internal processing diagnostic contains no exception details", () => {
+  const diagnostic = assistantProcessingDiagnostic(
+    "assistant_internal_processing",
+    "internal_failure",
+    "gemini-3.5-flash",
+    "global",
+    false,
+    false,
+  );
+  assert.deepEqual(Object.keys(diagnostic).sort(), [
+    "errorCategory",
+    "modelId",
+    "parsingSucceeded",
+    "responseReceived",
+    "stage",
+    "vertexLocation",
+  ]);
 });
 
 function interpretation(
@@ -102,13 +371,17 @@ function place(
 
 class MockPlaces implements PlacesTransport {
   calls = 0;
+  nearbyBodies: unknown[] = [];
+  textBodies: unknown[] = [];
   constructor(private readonly places: unknown[]) {}
-  async searchNearby(): Promise<GooglePlacesPage> {
+  async searchNearby(body: unknown): Promise<GooglePlacesPage> {
     this.calls += 1;
+    this.nearbyBodies.push(structuredClone(body));
     return {places: this.places};
   }
-  async searchText(): Promise<GooglePlacesPage> {
+  async searchText(body: unknown): Promise<GooglePlacesPage> {
     this.calls += 1;
+    this.textBodies.push(structuredClone(body));
     return {places: this.places};
   }
 }
@@ -197,6 +470,7 @@ function dependencies(
   places: MockPlaces,
   sessions = new MemorySessions(),
   profile: Record<string, unknown> = {},
+  locationResolver?: NamedLocationResolver,
 ) {
   return {
     dependencies: {
@@ -206,6 +480,7 @@ function dependencies(
         loadProfile: async () => ({exists: true, data: profile}),
         placesTransport: places,
       },
+      ...(locationResolver === undefined ? {} : {locationResolver}),
       now: () => now,
     },
     sessions,
@@ -266,6 +541,226 @@ test("assistant recommendation reuses the engine and enforces Profile Halal", as
   );
   assert.equal(response.recommendation.counts.excluded, 1);
   assert.equal(setup.sessions.value?.revision, 1);
+});
+
+function resolvedLocation(
+  expectedQuery: string,
+  latitude: number,
+  longitude: number,
+  queries: string[] = [],
+): NamedLocationResolver {
+  return async (query) => {
+    queries.push(query);
+    assert.equal(query, expectedQuery);
+    return {
+      status: "resolved",
+      placeId: `location-${expectedQuery}`,
+      origin: {
+        source: "selected_area",
+        latitude,
+        longitude,
+        label: expectedQuery,
+      },
+    };
+  };
+}
+
+test("named Sunway location replaces Sungai Buloh GPS for Japanese discovery", async () => {
+  const places = new MockPlaces([place("sunway-japanese", {
+    location: {latitude: 3.0682, longitude: 101.6035},
+    primaryType: "japanese_restaurant",
+    types: ["restaurant", "japanese_restaurant"],
+  })]);
+  const setup = dependencies([interpretation({operations: [
+    {kind: "set", field: "soft_cuisines", value: ["japanese"]},
+    {kind: "set", field: "location_query", value: "Sunway University"},
+  ]})], places, undefined, {}, resolvedLocation(
+    "Sunway University", 3.068, 101.603,
+  ));
+  await setup.sessions.create("user-1", now);
+  const response = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0,
+    message: "Japanese restaurants near Sunway University",
+    origin: {source: "gps", latitude: 3.2, longitude: 101.58},
+  }, setup.dependencies);
+
+  assert.equal(response.status, "recommendation");
+  if (response.status !== "recommendation") return;
+  assert.equal(response.recommendation.origin.source, "selected_area");
+  assert.equal(response.recommendation.origin.label, "Sunway University");
+  const distance = response.recommendation.mainResults[0].distanceKm;
+  assert.ok(distance !== null && distance < 1);
+  const nearby = places.nearbyBodies[0] as {
+    includedTypes: string[];
+    locationRestriction: {circle: {center: {latitude: number}}};
+  };
+  assert.ok(nearby.includedTypes.includes("japanese_restaurant"));
+  assert.equal(nearby.locationRestriction.circle.center.latitude, 3.068);
+});
+
+test("cafes near Pavilion KL and Korean around SS15 use named origins", async () => {
+  const cases = [
+    {
+      query: "Pavilion KL",
+      cuisine: "cafe_dessert",
+      type: "cafe",
+      latitude: 3.149,
+      longitude: 101.713,
+    },
+    {
+      query: "SS15",
+      cuisine: "korean",
+      type: "korean_restaurant",
+      latitude: 3.075,
+      longitude: 101.588,
+    },
+  ] as const;
+  for (const item of cases) {
+    const places = new MockPlaces([place(item.query, {
+      location: {latitude: item.latitude, longitude: item.longitude},
+      primaryType: item.type,
+      types: ["restaurant", item.type],
+    })]);
+    const setup = dependencies([interpretation({operations: [
+      {kind: "set", field: "soft_cuisines", value: [item.cuisine]},
+      {kind: "set", field: "location_query", value: item.query},
+    ]})], places, undefined, {}, resolvedLocation(
+      item.query, item.latitude, item.longitude,
+    ));
+    await setup.sessions.create("user-1", now);
+    const response = await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: 0,
+      message: `${item.cuisine} near ${item.query}`,
+      origin,
+    }, setup.dependencies);
+    assert.equal(response.status, "recommendation");
+    if (response.status === "recommendation") {
+      assert.equal(response.recommendation.origin.label, item.query);
+    }
+  }
+});
+
+test("near me keeps GPS and does not resolve a named location", async () => {
+  let resolutions = 0;
+  const places = new MockPlaces([place("near-me")]);
+  const setup = dependencies([interpretation()], places, undefined, {},
+    async () => {
+      resolutions += 1;
+      return {status: "not_found"};
+    });
+  await setup.sessions.create("user-1", now);
+  const response = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0,
+    message: "Restaurants near me", origin,
+  }, setup.dependencies);
+  assert.equal(response.status, "recommendation");
+  if (response.status === "recommendation") {
+    assert.deepEqual(response.recommendation.origin, origin);
+  }
+  assert.equal(resolutions, 0);
+});
+
+test("ambiguous or unresolved named locations clarify without discovery", async () => {
+  for (const status of ["ambiguous", "not_found"] as const) {
+    const places = new MockPlaces([place("unused")]);
+    const setup = dependencies([interpretation({operations: [{
+      kind: "set", field: "location_query", value: "Central",
+    }]})], places, undefined, {}, async () => ({status}));
+    await setup.sessions.create("user-1", now);
+    const response = await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: 0,
+      message: "Restaurants near Central", origin,
+    }, setup.dependencies);
+    assert.equal(response.status, "clarification");
+    if (response.status === "clarification") {
+      assert.equal(response.issues[0].fields[0], "location_query");
+    }
+    assert.equal(places.calls, 0);
+  }
+});
+
+test("location follow-ups retain and replace the named search area", async () => {
+  const queries: string[] = [];
+  const resolver: NamedLocationResolver = async (query) => {
+    queries.push(query);
+    return {
+      status: "resolved",
+      placeId: `location-${query}`,
+      origin: {
+        source: "selected_area",
+        latitude: query === "SS15" ? 3.075 : 3.149,
+        longitude: query === "SS15" ? 101.588 : 101.713,
+        label: query,
+      },
+    };
+  };
+  const setup = dependencies([
+    interpretation({operations: [{
+      kind: "set", field: "location_query", value: "SS15",
+    }]}),
+    interpretation({intent: "refine", operations: [{
+      kind: "keep", field: "location_query",
+    }]}),
+    interpretation({intent: "refine", operations: [{
+      kind: "replace", field: "location_query", value: "Pavilion KL",
+    }]}),
+  ], new MockPlaces([place("candidate")]), undefined, {}, resolver);
+  await setup.sessions.create("user-1", now);
+  for (const [index, message] of [
+    "Korean near SS15", "Something cheaper there", "Try Pavilion KL",
+  ].entries()) {
+    await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: index, message, origin,
+    }, setup.dependencies);
+  }
+  assert.deepEqual(queries, ["SS15", "SS15", "Pavilion KL"]);
+  assert.equal(setup.sessions.value?.state.locationQuery, "Pavilion KL");
+});
+
+test("cuisine follow-up replaces cuisine while retaining named location", async () => {
+  const queries: string[] = [];
+  const resolver: NamedLocationResolver = async (query) => {
+    queries.push(query);
+    return {
+      status: "resolved",
+      placeId: "sunway-university",
+      origin: {
+        source: "selected_area",
+        latitude: 3.068,
+        longitude: 101.603,
+        label: query,
+      },
+    };
+  };
+  const setup = dependencies([
+    interpretation({operations: [
+      {kind: "set", field: "soft_cuisines", value: ["japanese"]},
+      {kind: "set", field: "location_query", value: "Sunway University"},
+    ]}),
+    interpretation({intent: "refine", operations: [
+      {kind: "replace", field: "soft_cuisines", value: ["korean"]},
+      {kind: "keep", field: "location_query"},
+    ]}),
+  ], new MockPlaces([place("candidate", {
+    primaryType: "korean_restaurant",
+    types: ["restaurant", "korean_restaurant"],
+  })]), undefined, {}, resolver);
+  await setup.sessions.create("user-1", now);
+  await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0,
+    message: "Japanese near Sunway University", origin,
+  }, setup.dependencies);
+  await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 1,
+    message: "How about Korean instead?", origin,
+  }, setup.dependencies);
+
+  assert.deepEqual(setup.sessions.value?.state.soft.cuisineIds, ["korean"]);
+  assert.equal(
+    setup.sessions.value?.state.locationQuery,
+    "Sunway University",
+  );
+  assert.deepEqual(queries, ["Sunway University", "Sunway University"]);
 });
 
 test("follow-up retains hard cuisine and explicitly removes budget", async () => {

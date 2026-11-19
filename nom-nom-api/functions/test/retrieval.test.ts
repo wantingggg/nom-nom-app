@@ -124,6 +124,99 @@ test("Text pagination preserves the query and uses pageToken", async () => {
   assert.equal(transport.textBodies[1].pageToken, "page-2");
 });
 
+test("soft cuisines provide bounded retrieval hints only", async () => {
+  const soft = preferences();
+  soft.soft.cuisineIds = {value: ["japanese"], sources: ["chatbot"]};
+  const transport = new FakeTransport([{places: []}, {places: []}], []);
+  await retrieveRecommendationCandidates({
+    mode: "ai",
+    preferences: soft,
+  }, transport);
+
+  assert.equal(
+    transport.textBodies[0].textQuery,
+    "Japanese restaurants near Bandar Sunway",
+  );
+  assert.equal(transport.textBodies[0].locationBias, undefined);
+  assert.ok(transport.textBodies[0].locationRestriction?.rectangle);
+  assert.deepEqual(transport.nearbyBodies[0].includedTypes, [
+    "japanese_restaurant",
+    "ramen_restaurant",
+    "sushi_restaurant",
+  ]);
+  assert.equal(soft.hard.cuisineRequirements.length, 0);
+});
+
+test("cuisine Text Search removes corners outside local circle", async () => {
+  const soft = preferences();
+  soft.soft.cuisineIds = {value: ["japanese"], sources: ["chatbot"]};
+  const transport = new FakeTransport([{places: []}, {places: []}], [{places: [
+    {
+      id: "inside",
+      location: {latitude: 3.09, longitude: 101.62},
+      primaryType: "japanese_restaurant",
+    },
+    {
+      id: "rectangle-corner",
+      location: {latitude: 3.1138, longitude: 101.6467},
+      primaryType: "japanese_restaurant",
+    },
+  ]}]);
+  const result = await retrieveRecommendationCandidates({
+    mode: "ai",
+    preferences: soft,
+  }, transport);
+
+  assert.ok(result.candidates.some((value) => value.placeId === "inside"));
+  assert.equal(result.candidates.some(
+    (value) => value.placeId === "rectangle-corner",
+  ), false);
+  assert.equal(result.callsUsed, 3);
+});
+
+test("all discovery pools run when the first reaches target", async () => {
+  const soft = preferences();
+  soft.soft.cuisineIds = {value: ["japanese"], sources: ["chatbot"]};
+  const genericPlaces = Array.from({length: 20}, (_, index) => ({
+    id: `text-${index}`,
+    primaryType: "restaurant",
+  }));
+  const transport = new FakeTransport([
+    {places: [{id: "nearby-japanese", primaryType: "japanese_restaurant"}]},
+    {places: []},
+  ], [{places: genericPlaces}]);
+
+  const result = await retrieveRecommendationCandidates({
+    mode: "ai",
+    preferences: soft,
+  }, transport);
+
+  assert.equal(result.callsUsed, 3);
+  assert.equal(transport.nearbyBodies.length, 2);
+  assert.ok(result.candidates.some(
+    (candidate) => candidate.placeId === "nearby-japanese",
+  ));
+});
+
+test("hard cuisine remains the authoritative retrieval hint", async () => {
+  const hard = preferences();
+  hard.soft.cuisineIds = {value: ["cafe_dessert"], sources: ["profile"]};
+  hard.hard.cuisineRequirements = [{
+    cuisineIds: ["korean"],
+    matchMode: "any",
+    source: "chatbot",
+  }];
+  const transport = new FakeTransport([{places: []}, {places: []}], []);
+  await retrieveRecommendationCandidates({
+    mode: "ai",
+    preferences: hard,
+  }, transport);
+
+  assert.deepEqual(transport.nearbyBodies[0].includedTypes, [
+    "korean_restaurant",
+  ]);
+});
+
 test("candidates without Place IDs are not admitted", async () => {
   const transport = new FakeTransport([
     {places: [{displayName: {text: "No ID"}}, {id: "valid"}]},

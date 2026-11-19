@@ -115,6 +115,21 @@ test("Google-listed Halal satisfies mandatory general Halal filtering", () => {
   );
 });
 
+test("Halal query wording never replaces Google type evidence", () => {
+  const result = run(candidate({
+    name: "Halal Japanese Restaurant",
+    types: ["restaurant", "japanese_restaurant"],
+  }), {
+    profile: {halalRequired: true},
+  });
+
+  assert.equal(result.mainResults.length, 0);
+  assert.equal(result.excluded[0].evidence.halalStatus, "halal_unknown");
+  assert.ok(result.excluded[0].exclusionCodes.includes(
+    "halal_evidence_missing",
+  ));
+});
+
 test("saved soft preferences never exclude a candidate", () => {
   const result = run(candidate({
     types: ["korean_restaurant"],

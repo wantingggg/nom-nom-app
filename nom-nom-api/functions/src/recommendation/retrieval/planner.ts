@@ -1,5 +1,8 @@
 /* eslint-disable valid-jsdoc */
-import {cuisineTypeRegistry} from "../cuisine.js";
+import {
+  cuisineDisplayNames,
+  cuisineTypeRegistry,
+} from "../cuisine.js";
 import {CuisineId, InterpretedPreferences} from "../contracts.js";
 import {
   RecommendationRetrievalRequest,
@@ -18,6 +21,7 @@ export const defaultRetrievalConfig: RetrievalConfig = {
 
 export const googleNearbyRadiusCapMeters = 50000;
 export const textSearchMetroBiasRadiusMeters = 25000;
+const earthRadiusMeters = 6371000;
 
 export interface DiscoveryRadiusDecision {
   requestedRadiusMeters: number;
@@ -26,7 +30,7 @@ export interface DiscoveryRadiusDecision {
 }
 
 /** Returns unique values while preserving their first occurrence. */
-function unique(values: string[]): string[] {
+function unique<T>(values: T[]): T[] {
   return [...new Set(values)];
 }
 
@@ -38,6 +42,60 @@ function hardCuisineTypes(preferences: InterpretedPreferences): string[] {
   return unique(cuisineIds.flatMap(
     (id: CuisineId) => [...cuisineTypeRegistry[id]],
   )).slice(0, 50);
+}
+
+/** Uses soft cuisines for discovery without creating eligibility rules. */
+function softCuisineTypes(preferences: InterpretedPreferences): string[] {
+  return unique((preferences.soft.cuisineIds?.value ?? []).flatMap(
+    (id: CuisineId) => [...cuisineTypeRegistry[id]],
+  )).slice(0, 50);
+}
+
+/** Returns explicit conversational cuisines without Profile fallbacks. */
+function conversationalCuisineIds(
+  preferences: InterpretedPreferences,
+): CuisineId[] {
+  const soft = preferences.soft.cuisineIds;
+  const softIds = soft?.sources.includes("chatbot") ? soft.value : [];
+  const hardIds = preferences.hard.cuisineRequirements
+    .filter((requirement) => requirement.source === "chatbot")
+    .flatMap((requirement) => requirement.cuisineIds);
+  return unique<CuisineId>([...softIds, ...hardIds]);
+}
+
+/** Builds a bounded discovery query; matching still uses Google evidence. */
+function cuisineTextQuery(
+  ids: CuisineId[],
+  halalRequired: boolean,
+): string | null {
+  if (ids.length === 0) return null;
+  const cuisines = ids.map((id) => cuisineDisplayNames[id]);
+  const prefix = halalRequired ? "Halal " : "";
+  return `${prefix}${cuisines.join(" or ")} restaurants`;
+}
+
+/** Bounds a local discovery circle with a Google Text Search rectangle. */
+function localSearchRectangle(
+  latitude: number,
+  longitude: number,
+  radiusMeters: number,
+) {
+  const latitudeDelta = radiusMeters / earthRadiusMeters * 180 / Math.PI;
+  const longitudeScale = Math.max(
+    Math.cos(latitude * Math.PI / 180),
+    0.000001,
+  );
+  const longitudeDelta = latitudeDelta / longitudeScale;
+  return {
+    low: {
+      latitude: Math.max(-90, latitude - latitudeDelta),
+      longitude: Math.max(-180, longitude - longitudeDelta),
+    },
+    high: {
+      latitude: Math.min(90, latitude + latitudeDelta),
+      longitude: Math.min(180, longitude + longitudeDelta),
+    },
+  };
 }
 
 /**
@@ -77,8 +135,10 @@ export function discoveryRadiusDecision(
  */
 function includedTypes(preferences: InterpretedPreferences): string[] {
   if (preferences.hard.halalRequired) return ["halal_restaurant"];
-  const cuisineTypes = hardCuisineTypes(preferences);
-  return cuisineTypes.length > 0 ? cuisineTypes : ["restaurant", "cafe"];
+  const hardTypes = hardCuisineTypes(preferences);
+  if (hardTypes.length > 0) return hardTypes;
+  const softTypes = softCuisineTypes(preferences);
+  return softTypes.length > 0 ? softTypes : ["restaurant", "cafe"];
 }
 
 /** Creates one Directory strategy or bounded complementary AI strategies. */
@@ -94,12 +154,53 @@ export function planRetrieval(
   const maximumCalls = request.mode === "directory" ?
     config.directoryMaximumCalls : config.aiMaximumCalls;
   const query = request.searchQuery?.trim();
+  const conversationalCuisines = conversationalCuisineIds(
+    request.preferences,
+  );
   const textIncludedType = request.preferences.hard.halalRequired ?
     "halal_restaurant" : types.length === 1 ? types[0] : undefined;
   const common = {
     languageCode: request.languageCode,
     regionCode: request.regionCode,
   };
+
+  const cuisineQuery = cuisineTextQuery(
+    conversationalCuisines,
+    request.preferences.hard.halalRequired,
+  );
+  const cuisineLocation = origin.label?.trim();
+  const locatedCuisineQuery = cuisineQuery === null ? null :
+    cuisineLocation == null || cuisineLocation.length === 0 ? cuisineQuery :
+      `${cuisineQuery} near ${cuisineLocation}`;
+  const cuisineTextStrategy: RetrievalStrategy | null = cuisineQuery === null ?
+    null : {
+      id: "text-cuisine",
+      kind: "text",
+      textBody: {
+        textQuery: locatedCuisineQuery as string,
+        pageSize: Math.min(20, config.resultsPerCall),
+        locationRestriction: {
+          rectangle: localSearchRectangle(
+            origin.latitude,
+            origin.longitude,
+            radius,
+          ),
+        },
+        ...(request.preferences.hard.halalRequired ? {
+          includedType: "halal_restaurant",
+          strictTypeFiltering: true,
+        } : {}),
+        ...common,
+      },
+      localRadiusMeters: radius,
+    };
+
+  const cuisineTypes = unique([
+    ...hardCuisineTypes(request.preferences),
+    ...softCuisineTypes(request.preferences),
+  ]);
+  const mandatoryHalalWithCuisine =
+    request.preferences.hard.halalRequired && cuisineTypes.length > 0;
 
   const textStrategy: RetrievalStrategy | null = query ? {
     id: "text-query",
@@ -121,11 +222,14 @@ export function planRetrieval(
     },
   } : null;
 
-  const nearby = (rank: "DISTANCE" | "POPULARITY"): RetrievalStrategy => ({
+  const nearby = (
+    rank: "DISTANCE" | "POPULARITY",
+    typeOverride?: string[],
+  ): RetrievalStrategy => ({
     id: `nearby-${rank.toLocaleLowerCase("en")}`,
     kind: "nearby",
     nearbyBody: {
-      includedTypes: types,
+      includedTypes: typeOverride ?? types,
       maxResultCount: Math.min(20, config.resultsPerCall),
       locationRestriction: {
         circle: {
@@ -143,8 +247,10 @@ export function planRetrieval(
   }
 
   return [
+    ...(cuisineTextStrategy === null ? [] : [cuisineTextStrategy]),
     ...(textStrategy === null ? [] : [textStrategy]),
-    nearby("DISTANCE"),
-    nearby("POPULARITY"),
+    nearby("DISTANCE", mandatoryHalalWithCuisine ? cuisineTypes : undefined),
+    nearby("POPULARITY", mandatoryHalalWithCuisine ?
+      ["halal_restaurant"] : undefined),
   ].slice(0, maximumCalls);
 }

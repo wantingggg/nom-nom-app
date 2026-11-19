@@ -42,7 +42,13 @@ export interface NearbySearchBody {
 export interface TextSearchBody {
   textQuery: string;
   pageSize: number;
-  locationBias: {
+  locationRestriction?: {
+    rectangle: {
+      low: {latitude: number; longitude: number};
+      high: {latitude: number; longitude: number};
+    };
+  };
+  locationBias?: {
     circle: {
       center: {latitude: number; longitude: number};
       radius: number;
@@ -60,6 +66,8 @@ export interface RetrievalStrategy {
   kind: PlacesSearchKind;
   nearbyBody?: NearbySearchBody;
   textBody?: TextSearchBody;
+  /** Optional local circle applied after a rectangular Text Search response. */
+  localRadiusMeters?: number;
 }
 
 export interface GooglePlacesPage {
