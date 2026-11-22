@@ -13,6 +13,10 @@ export interface HistoryDependencies {
 /** Recognize explicit questions only; other messages go through the normal interpreter. */
 export function parseHistoryQuestion(message: string): HistoryTarget | null {
   const text = message.trim().replace(/[?.!]+$/, "").trim();
+  const ordinalFollowup = text.match(/^(?:tell me more about|can you tell me more about|what about|why did you recommend|is)\s+the\s+(first|second)\s+restaurant(?:\s+you recommended earlier|\s+officially halal[- ]certified)?(?:[?.!]|$)/i);
+  if (ordinalFollowup) {
+    return {ordinal: ordinalFollowup[1].toLowerCase() === "first" ? 1 : 2};
+  }
   if (/\b(other|another|instead|cheaper|different|recommendations|restaurants near)\b/i.test(text)) return null;
   if (/\bmore\b/i.test(text) && !/^tell me more about\s/i.test(text)) return null;
   const match = text.match(/^(?:why (?:did you |was |is )?(?:recommend(?:ed)? )?|tell me (?:more )?about |what about )(.+?)(?: recommended)?$/i) ??

@@ -440,7 +440,7 @@ export async function orchestrateAssistantTurn(
       );
     }
     const historyTarget = parseHistoryQuestion(request.message);
-    if (historyTarget !== null && refreshRequired &&
+    if (historyTarget !== null &&
         !isRecommendationReference(loadedSession.lastRecommendation)) {
       const body: SessionTurnResponseBody = {
         status: "clarification",

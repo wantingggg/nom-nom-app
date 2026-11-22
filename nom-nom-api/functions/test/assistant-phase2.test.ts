@@ -924,6 +924,52 @@ test("reopened first and second follow-ups use fresh facts without persisting th
   }
 });
 
+test("requested follow-up phrasings resolve saved ordinals after reopening", async () => {
+  for (const [message, expectedId] of [
+    ["Tell me more about the first restaurant.", "place-one"],
+    ["What about the second restaurant? What cuisine does it serve, and what is its current rating and price level?", "place-two"],
+    ["Why did you recommend the first restaurant? Was its Match score based on cuisine, price, or rating?", "place-one"],
+    ["Is the first restaurant officially Halal-certified? Please verify its current status.", "place-one"],
+    ["Can you tell me more about the second restaurant you recommended earlier?", "place-two"],
+  ]) {
+    const setup = dependencies([], new MockPlaces([]));
+    await setup.sessions.create("user-1", now);
+    assert.ok(setup.sessions.value);
+    const reference = {kind: "recommendation_reference" as const, version: 1 as const,
+      generationId: "generation-1", messageId: "message-1",
+      mainPlaceIds: ["place-one", "place-two"], alternativePlaceIds: []};
+    setup.sessions.value.lastRecommendation = reference;
+    const checked: string[][] = [];
+    const deps = {...setup.dependencies, history: {
+      details: async (id: string) => ({id, name: id, types: ["japanese_restaurant", "halal_restaurant"], rating: 4.2, priceLevel: "PRICE_LEVEL_MODERATE"}),
+      registry: {loadByPlaceIds: async (ids: string[]) => {
+        checked.push(ids);
+        return new Map<string, unknown>();
+      }},
+    }};
+    await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
+    const response = await orchestrateAssistantTurn("user-1", {action: "turn", sessionId, expectedRevision: 0, message}, deps);
+    assert.equal(response.status, "explanation");
+    if (response.status !== "explanation") continue;
+    assert.equal(response.explanation.placeId, expectedId);
+    assert.match(response.explanation.points.join(" "), /not the original ranking reasons or Match score/);
+    assert.match(response.explanation.points.join(" "), /official Halal evidence could not be confirmed/);
+    assert.deepEqual(checked, [[expectedId]]);
+    assert.deepEqual(setup.sessions.commits[0].lastRecommendation, reference);
+    assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
+  }
+});
+
+test("explicit ordinal follow-up without saved recommendations asks for a new search", async () => {
+  const setup = dependencies([], new MockPlaces([]));
+  await setup.sessions.create("user-1", now);
+  const response = await orchestrateAssistantTurn("user-1", {action: "turn", sessionId,
+    expectedRevision: 0, message: "Tell me more about the first restaurant."}, setup.dependencies);
+  assert.equal(response.status, "clarification");
+  if (response.status === "clarification") assert.match(response.question, /new recommendations/);
+  assert.equal(setup.dependencies.transport.calls.length, 0);
+});
+
 test("common follow-ups resolve their exact saved ID and check its registry record", async () => {
   for (const [message, expected] of [
     ["Tell me more about the second one.", "place-two"],
@@ -970,8 +1016,7 @@ test("common follow-ups resolve their exact saved ID and check its registry reco
 
 test("null stored recommendation resumes safely, allows new searches, and cannot explain old cards", async () => {
   const places = new MockPlaces([place("ramen")]);
-  const setup = dependencies([interpretation({intent: "explain",
-    explanationTarget: {kind: "restaurant_reason", placeId: "ramen"}}), interpretation()], places);
+  const setup = dependencies([interpretation()], places);
   await setup.sessions.create("user-1", now);
   const resumed = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, setup.dependencies);
   assert.equal(resumed.status, "session_loaded");
