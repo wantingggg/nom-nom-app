@@ -309,6 +309,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       userRatingCount: source.userRatingCount ?? 0,
       priceLevel: source.priceLevel,
       photoName: source.photoName,
+      photoGoogleMapsUri: source.photoGoogleMapsUri,
       photoAttributions: source.photoAttributions
           .where((value) => value.displayName.isNotEmpty)
           .map(
@@ -683,7 +684,13 @@ class _RecommendationCard extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  _RestaurantThumbnail(photoName: restaurant.photoName),
+                  _RestaurantThumbnail(
+                    photoName:
+                        safePhotoSourceUri(restaurant.photoGoogleMapsUri) ==
+                            null
+                        ? null
+                        : restaurant.photoName,
+                  ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Column(
@@ -769,6 +776,11 @@ class _RecommendationCard extends StatelessWidget {
                     attributions: attributions,
                   ),
                 ),
+              GooglePhotoSourceLink(source: restaurant.photoGoogleMapsUri),
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: GoogleMapsAttribution(),
+              ),
             ],
           ),
         ),

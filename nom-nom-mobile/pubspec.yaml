@@ -35,6 +35,7 @@ flutter:
 
   assets:
     - assets/images/
+    - assets/images/GoogleMaps_Logo_DarkGray_2x.png
     - assets/icons/
 
   fonts:

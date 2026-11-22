@@ -212,6 +212,7 @@ export interface RestaurantCandidate {
   priceLevel?: string | null;
   formattedAddress?: string | null;
   photoName?: string | null;
+  photoGoogleMapsUri?: string | null;
   photoAttributions?: GooglePhotoAttributionEvidence[];
   openingHours?: GoogleOpeningHoursEvidence | null;
   /** Server-validated evidence; never populated directly from Google Places. */

@@ -1,6 +1,7 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import '../models/restaurant.dart';
 import '../models/restaurant_place_suggestion.dart';
+import '../widgets/google_photo_attribution.dart' show safePhotoSourceUri;
 
 class RestaurantServiceException implements Exception {
   const RestaurantServiceException(this.message);
@@ -15,10 +16,12 @@ class ResolvedRestaurantPhoto {
   const ResolvedRestaurantPhoto({
     required this.url,
     required this.attributions,
+    required this.googleMapsUri,
   });
 
   final String url;
   final List<RestaurantPhotoAttribution> attributions;
+  final String googleMapsUri;
 }
 
 Future<ResolvedRestaurantPhoto?> resolveRestaurantPhoto({
@@ -31,12 +34,16 @@ Future<ResolvedRestaurantPhoto?> resolveRestaurantPhoto({
     final details = await loadDetails(restaurant.id);
     if (details.photos.isNotEmpty) {
       final photo = details.photos.first;
+      if (safePhotoSourceUri(photo.googleMapsUri) == null) return null;
       final url = await loadUrl(photo.name);
       if (url != null && url.isNotEmpty) {
         final name = photo.attributionName?.trim();
         return ResolvedRestaurantPhoto(
           url: url,
-          attributions: name == null || name.isEmpty
+          googleMapsUri: photo.googleMapsUri!,
+          attributions: photo.attributions.isNotEmpty
+              ? photo.attributions
+              : name == null || name.isEmpty
               ? const []
               : [
                   RestaurantPhotoAttribution(
@@ -49,12 +56,17 @@ Future<ResolvedRestaurantPhoto?> resolveRestaurantPhoto({
     }
   } catch (_) {}
 
-  if (savedName == null || savedName.isEmpty) return null;
+  if (savedName == null ||
+      savedName.isEmpty ||
+      safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null) {
+    return null;
+  }
   try {
     final url = await loadUrl(savedName);
     if (url == null || url.isEmpty) return null;
     return ResolvedRestaurantPhoto(
       url: url,
+      googleMapsUri: restaurant.photoGoogleMapsUri!,
       attributions: restaurant.photoAttributions,
     );
   } catch (_) {

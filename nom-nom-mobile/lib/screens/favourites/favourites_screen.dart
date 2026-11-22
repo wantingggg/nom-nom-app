@@ -18,7 +18,10 @@ import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 
 class FavouritesScreen extends StatefulWidget {
-  const FavouritesScreen({super.key});
+  const FavouritesScreen({super.key, this.loadProfile, this.loadFavourites});
+
+  final Future<Map<String, dynamic>> Function()? loadProfile;
+  final Future<List<FavouriteLookup>> Function()? loadFavourites;
 
   @override
   State<FavouritesScreen> createState() => _FavouritesScreenState();
@@ -27,8 +30,9 @@ class FavouritesScreen extends StatefulWidget {
 class _FavouritesScreenState extends State<FavouritesScreen> {
   static const _fallbackCenter = LatLng(3.0728, 101.6067);
 
-  final UserProfileService _profileService = UserProfileService();
+  late final UserProfileService _profileService = UserProfileService();
   List<Restaurant> _favourites = const [];
+  int _unavailableCount = 0;
   List<String> _preferredCuisineIds = const [];
   LatLng _searchCenter = _fallbackCenter;
   double? _profileBudget;
@@ -52,8 +56,12 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
     }
 
     try {
-      final profile = await _profileService.getCurrentUserProfile();
-      final favourites = await _profileService.getFavouriteRestaurants();
+      final profile =
+          await (widget.loadProfile?.call() ??
+              _profileService.getCurrentUserProfile());
+      final favourites =
+          await (widget.loadFavourites?.call() ??
+              _profileService.getFavouriteRestaurants());
       final rawCuisines = profile['cuisinePreferences'];
       final savedArea =
           profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
@@ -75,7 +83,13 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
 
       if (!mounted) return;
       setState(() {
-        _favourites = favourites;
+        _favourites = favourites
+            .map((item) => item.restaurant)
+            .whereType<Restaurant>()
+            .toList();
+        _unavailableCount = favourites
+            .where((item) => item.restaurant == null)
+            .length;
         _preferredCuisineIds = rawCuisines is List
             ? rawCuisines.whereType<String>().toList(growable: false)
             : const [];
@@ -236,7 +250,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                             borderRadius: BorderRadius.circular(18),
                           ),
                           child: Text(
-                            '${_favourites.length}',
+                            '${_favourites.length + _unavailableCount}',
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontFamily: AppTheme.poppinsFont,
@@ -272,6 +286,13 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                 ),
               ),
             const SliverToBoxAdapter(child: SizedBox(height: 18)),
+            if (!_isLoading && _errorMessage == null && _unavailableCount > 0)
+              SliverToBoxAdapter(
+                child: FavouriteUnavailableNotice(
+                  count: _unavailableCount,
+                  onRetry: _loadFavourites,
+                ),
+              ),
             if (_isLoading)
               const SliverFillRemaining(
                 hasScrollBody: false,
@@ -292,6 +313,8 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                   actionLabel: 'Try again',
                 ),
               )
+            else if (_favourites.isEmpty && _unavailableCount > 0)
+              const SliverToBoxAdapter(child: SizedBox.shrink())
             else if (_favourites.isEmpty)
               const SliverFillRemaining(
                 hasScrollBody: false,
@@ -357,6 +380,31 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
       ),
     );
   }
+}
+
+class FavouriteUnavailableNotice extends StatelessWidget {
+  const FavouriteUnavailableNotice({
+    super.key,
+    required this.count,
+    required this.onRetry,
+  });
+  final int count;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+    child: Row(
+      children: [
+        Expanded(
+          child: Text(
+            '$count saved ${count == 1 ? "restaurant is" : "restaurants are"} unavailable. Your favourites are still saved.',
+          ),
+        ),
+        TextButton(onPressed: onRetry, child: const Text('Retry')),
+      ],
+    ),
+  );
 }
 
 class _FavouriteCuisineFilters extends StatelessWidget {
@@ -583,6 +631,7 @@ class _FavouriteRestaurantCard extends StatelessWidget {
                         ),
                       ],
                     ),
+                    const GoogleMapsAttribution(),
                   ],
                 ),
               ),
@@ -666,6 +715,7 @@ class _FavouritePhotoState extends State<_FavouritePhoto> {
               const SizedBox(height: 3),
               GooglePhotoAttributionLabel(attributions: photo.attributions),
             ],
+            GooglePhotoSourceLink(source: photo.googleMapsUri),
           ],
         );
       },

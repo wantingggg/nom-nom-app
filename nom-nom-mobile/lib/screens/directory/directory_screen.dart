@@ -93,10 +93,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       final profileService = UserProfileService();
       final results = await Future.wait([
         profileService.getCurrentUserProfile(),
-        profileService.getFavouriteRestaurants(),
+        profileService.getFavouriteIds(),
       ]);
       final profile = results[0] as Map<String, dynamic>;
-      final favourites = results[1] as List<Restaurant>;
+      final favourites = results[1] as List<String>;
       final rawCuisines = profile['cuisinePreferences'];
       final savedArea =
           profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
@@ -120,7 +120,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       }
       _favourites
         ..clear()
-        ..addAll(favourites.map((restaurant) => restaurant.id));
+        ..addAll(favourites);
 
       if (profile['useCurrentLocation'] == true) {
         try {
@@ -469,12 +469,12 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
   Future<void> _reloadFavouriteIds() async {
     try {
-      final favourites = await UserProfileService().getFavouriteRestaurants();
+      final favourites = await UserProfileService().getFavouriteIds();
       if (!mounted) return;
       setState(() {
         _favourites
           ..clear()
-          ..addAll(favourites.map((restaurant) => restaurant.id));
+          ..addAll(favourites);
       });
     } catch (_) {}
   }
@@ -1452,6 +1452,8 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   attributions: restaurant.photoAttributions,
                 ),
               ],
+              GooglePhotoSourceLink(source: restaurant.photoGoogleMapsUri),
+              const GoogleMapsAttribution(),
               SizedBox(height: restaurant.photoAttributions.isEmpty ? 13 : 8),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -1657,14 +1659,18 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
   @override
   void didUpdateWidget(covariant _DirectoryPhoto oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.restaurant.photoName != widget.restaurant.photoName) {
+    if (oldWidget.restaurant.photoName != widget.restaurant.photoName ||
+        oldWidget.restaurant.photoGoogleMapsUri !=
+            widget.restaurant.photoGoogleMapsUri) {
       _url = _load();
     }
   }
 
   Future<String?> _load() {
     final name = widget.restaurant.photoName;
-    return name == null || name.isEmpty
+    return name == null ||
+            name.isEmpty ||
+            safePhotoSourceUri(widget.restaurant.photoGoogleMapsUri) == null
         ? Future.value()
         : (_service ??= RestaurantService()).getPhotoUrl(name);
   }

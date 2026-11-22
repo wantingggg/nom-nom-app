@@ -60,6 +60,7 @@ class DirectoryRecommendationAdapter {
       'priceLevel': source.priceLevel,
       'priceRange': _priceRange(source.priceRange),
       'photoName': source.photoName,
+      'photoGoogleMapsUri': source.photoGoogleMapsUri,
       'photoAttributions': source.photoAttributions
           .map((value) => {'displayName': value.displayName, 'uri': value.uri})
           .toList(growable: false),

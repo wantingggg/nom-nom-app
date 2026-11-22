@@ -6,6 +6,7 @@ import {
   GooglePriceRangeEvidence,
   RestaurantCandidate,
 } from "../contracts.js";
+import {usablePhotoSource} from "../photo-metadata.js";
 
 type JsonObject = Record<string, unknown>;
 
@@ -105,6 +106,8 @@ export function normalizeGooglePlace(value: unknown): RestaurantCandidate {
     priceLevel: string(raw.priceLevel),
     formattedAddress: string(raw.formattedAddress),
     photoName: firstPhotoName(raw.photos),
+    photoGoogleMapsUri: Array.isArray(raw.photos) && raw.photos.length > 0 ?
+      usablePhotoSource(raw.photos[0]) : null,
     photoAttributions: firstPhotoAttributions(raw.photos),
     openingHours: openingHours(raw.currentOpeningHours),
   };

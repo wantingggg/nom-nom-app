@@ -11,6 +11,7 @@ class Restaurant {
     this.priceLevel,
     this.priceRange,
     this.photoName,
+    this.photoGoogleMapsUri,
     this.photoAttribution,
     this.photoAttributions = const [],
     this.primaryType,
@@ -26,6 +27,7 @@ class Restaurant {
   final String? priceLevel;
   final RestaurantPriceRange? priceRange;
   final String? photoName;
+  final String? photoGoogleMapsUri;
   final String? photoAttribution;
   final List<RestaurantPhotoAttribution> photoAttributions;
   final String? primaryType;
@@ -56,6 +58,7 @@ class Restaurant {
       priceLevel: map['priceLevel'] as String?,
       priceRange: RestaurantPriceRange.fromMap(map['priceRange']),
       photoName: map['photoName'] as String?,
+      photoGoogleMapsUri: map['photoGoogleMapsUri'] as String?,
       photoAttribution: legacyAttribution,
       photoAttributions: attributions.isNotEmpty
           ? attributions
@@ -79,6 +82,7 @@ class Restaurant {
       'priceLevel': priceLevel,
       'priceRange': priceRange?.toMap(),
       'photoName': photoName,
+      'photoGoogleMapsUri': photoGoogleMapsUri,
       'photoAttribution': photoAttribution,
       'photoAttributions': photoAttributions
           .map((value) => value.toMap())
@@ -91,6 +95,7 @@ class Restaurant {
   Map<String, dynamic> toFavouriteMap() {
     final map = toMap();
     map.remove('photoName');
+    map.remove('photoGoogleMapsUri');
     map.remove('photoAttribution');
     map.remove('photoAttributions');
     return map;
@@ -233,17 +238,30 @@ class RestaurantPhotoReference {
     required this.name,
     this.attributionName,
     this.attributionUri,
+    this.googleMapsUri,
+    this.attributions = const [],
   });
 
   final String name;
   final String? attributionName;
   final String? attributionUri;
+  final String? googleMapsUri;
+  final List<RestaurantPhotoAttribution> attributions;
 
   factory RestaurantPhotoReference.fromMap(Map<String, dynamic> map) {
     return RestaurantPhotoReference(
       name: map['name'] as String? ?? '',
       attributionName: map['attributionName'] as String?,
       attributionUri: map['attributionUri'] as String?,
+      googleMapsUri: map['googleMapsUri'] as String?,
+      attributions: (map['attributions'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (value) => RestaurantPhotoAttribution.fromMap(
+              Map<String, dynamic>.from(value),
+            ),
+          )
+          .toList(),
     );
   }
 }

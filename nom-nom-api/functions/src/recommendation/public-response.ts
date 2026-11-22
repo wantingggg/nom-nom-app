@@ -58,6 +58,7 @@ export interface PublicRestaurantDisplay {
   priceRange: GooglePriceRangeEvidence | null;
   priceLevel: string | null;
   photoName: string | null;
+  photoGoogleMapsUri: string | null;
   photoAttributions: GooglePhotoAttributionEvidence[];
   openingHours: GoogleOpeningHoursEvidence | null;
 }
@@ -154,6 +155,7 @@ function publicResult(
       priceRange: candidate.priceRange ?? null,
       priceLevel: candidate.priceLevel ?? null,
       photoName: candidate.photoName ?? null,
+      photoGoogleMapsUri: candidate.photoGoogleMapsUri ?? null,
       photoAttributions: (candidate.photoAttributions ?? []).map(
         (value) => ({...value}),
       ),

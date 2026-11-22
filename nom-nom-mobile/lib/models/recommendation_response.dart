@@ -115,6 +115,7 @@ class RecommendationRestaurantDisplay {
     this.priceRange,
     this.priceLevel,
     this.photoName,
+    this.photoGoogleMapsUri,
     this.photoAttributions = const [],
     this.openingHours,
   });
@@ -132,6 +133,7 @@ class RecommendationRestaurantDisplay {
   final RecommendationPriceRange? priceRange;
   final String? priceLevel;
   final String? photoName;
+  final String? photoGoogleMapsUri;
   final List<RecommendationPhotoAttribution> photoAttributions;
   final RecommendationOpeningHours? openingHours;
 
@@ -160,6 +162,7 @@ class RecommendationRestaurantDisplay {
       priceRange: RecommendationPriceRange.fromJson(map['priceRange']),
       priceLevel: map['priceLevel'] as String?,
       photoName: map['photoName'] as String?,
+      photoGoogleMapsUri: map['photoGoogleMapsUri'] as String?,
       photoAttributions: photoAttributions is List
           ? photoAttributions
                 .map(RecommendationPhotoAttribution.fromJson)

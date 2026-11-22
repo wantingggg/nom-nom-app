@@ -47,13 +47,9 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
 
   Future<void> _loadFavouriteState() async {
     try {
-      final favourites = await UserProfileService().getFavouriteRestaurants();
+      final favourites = await UserProfileService().getFavouriteIds();
       if (!mounted) return;
-      setState(
-        () => _isFavourite = favourites.any(
-          (restaurant) => restaurant.id == widget.restaurant.id,
-        ),
-      );
+      setState(() => _isFavourite = favourites.contains(widget.restaurant.id));
     } catch (_) {}
   }
 
@@ -181,6 +177,8 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
     return [
       RestaurantPhotoReference(
         name: name,
+        googleMapsUri: restaurant.photoGoogleMapsUri,
+        attributions: restaurant.photoAttributions,
         attributionName:
             restaurant.photoAttributions.firstOrNull?.displayName ??
             restaurant.photoAttribution,
@@ -226,6 +224,9 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
   }
 
   Future<String?> _photoUrlAt(int index) {
+    if (safePhotoSourceUri(widget.photos[index].googleMapsUri) == null) {
+      return Future.value(null);
+    }
     return _photoUrls.putIfAbsent(
       index,
       () => _restaurantService.getPhotoUrl(widget.photos[index].name),
@@ -254,7 +255,7 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
     final currentAttributions = widget.photos.isEmpty
         ? const <RestaurantPhotoAttribution>[]
         : _attributions(widget.photos[_page]);
-    final attributionSpace = currentAttributions.isEmpty ? 0.0 : 18.0;
+    final attributionSpace = widget.photos.isEmpty ? 0.0 : 44.0;
 
     return SizedBox(
       height: 268 + topPadding + attributionSpace,
@@ -297,13 +298,21 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
                     ),
             ),
           ),
-          if (currentAttributions.isNotEmpty)
+          if (widget.photos.isNotEmpty)
             Positioned(
               left: 20,
               right: 20,
               bottom: 0,
-              child: GooglePhotoAttributionLabel(
-                attributions: currentAttributions,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  GooglePhotoAttributionLabel(
+                    attributions: currentAttributions,
+                  ),
+                  GooglePhotoSourceLink(
+                    source: widget.photos[_page].googleMapsUri,
+                  ),
+                ],
               ),
             ),
           Positioned(
@@ -422,6 +431,9 @@ class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
   }
 
   Future<String?> _photoUrlAt(int index) {
+    if (safePhotoSourceUri(widget.photos[index].googleMapsUri) == null) {
+      return Future.value(null);
+    }
     return _photoUrls.putIfAbsent(
       index,
       () => _restaurantService.getPhotoUrl(widget.photos[index].name),
@@ -484,6 +496,12 @@ class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
                       textColor: const Color(0xFF9CA3AF),
                     ),
                   ),
+                Container(
+                  color: Colors.white,
+                  child: GooglePhotoSourceLink(
+                    source: widget.photos[index].googleMapsUri,
+                  ),
+                ),
               ],
             );
           },
@@ -494,6 +512,7 @@ class _RestaurantPhotoGalleryState extends State<_RestaurantPhotoGallery> {
 }
 
 List<RestaurantPhotoAttribution> _attributions(RestaurantPhotoReference photo) {
+  if (photo.attributions.isNotEmpty) return photo.attributions;
   final name = photo.attributionName?.trim();
   if (name == null || name.isEmpty) return const [];
   return [
@@ -599,6 +618,7 @@ class _RestaurantHeading extends StatelessWidget {
                       : const Color(0xFFB91C1C),
                 ),
               ),
+            const GoogleMapsAttribution(),
           ],
         ),
       ],
@@ -809,6 +829,9 @@ class _ReviewsPanel extends StatelessWidget {
             ],
           ),
           if (reviews.isNotEmpty) ...[
+            const Text(
+              'Reviews are provided in the order returned by Google Maps.',
+            ),
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
               child: Divider(height: 1, color: Color(0xFFE2E8F0)),
@@ -850,30 +873,47 @@ class _ReviewTile extends StatelessWidget {
             CircleAvatar(
               radius: 22,
               backgroundColor: const Color(0xFFFFF7ED),
-              child: Text(
-                initial,
-                style: const TextStyle(
-                  fontFamily: AppTheme.bodyFont,
-                  fontSize: 15,
-                  color: Color(0xFFC2410C),
-                ),
-              ),
+              backgroundImage: review.authorPhotoUri == null
+                  ? null
+                  : NetworkImage(review.authorPhotoUri!),
+              child: review.authorPhotoUri != null
+                  ? null
+                  : Text(
+                      initial,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.bodyFont,
+                        fontSize: 15,
+                        color: Color(0xFFC2410C),
+                      ),
+                    ),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(
-                    review.authorName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: AppTheme.bodyFont,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.darkText,
-                    ),
+                  Row(
+                    children: [
+                      Flexible(
+                        child: InkWell(
+                          onTap: review.authorUri == null
+                              ? null
+                              : () => _openExternal(review.authorUri!),
+                          child: Text(
+                            review.authorName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontFamily: AppTheme.bodyFont,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.darkText,
+                            ),
+                          ),
+                        ),
+                      ),
+                      ReviewSourceButton(source: review.googleMapsUri),
+                    ],
                   ),
                   if (review.relativeTime.isNotEmpty)
                     Text(
@@ -905,6 +945,24 @@ class _ReviewTile extends StatelessWidget {
           ),
         ],
       ],
+    );
+  }
+}
+
+class ReviewSourceButton extends StatelessWidget {
+  const ReviewSourceButton({super.key, required this.source, this.openSource});
+  final String? source;
+  final void Function(String)? openSource;
+
+  @override
+  Widget build(BuildContext context) {
+    final uri = safePhotoSourceUri(source);
+    if (uri == null) return const SizedBox.shrink();
+    return IconButton(
+      tooltip: 'View review on Google Maps',
+      icon: const Icon(Icons.open_in_new, size: 16, color: AppTheme.mutedText),
+      visualDensity: VisualDensity.compact,
+      onPressed: () => (openSource ?? _openExternal)(uri.toString()),
     );
   }
 }

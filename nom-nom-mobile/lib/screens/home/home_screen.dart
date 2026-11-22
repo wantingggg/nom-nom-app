@@ -23,6 +23,7 @@ import '../../services/user_location_marker_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../directory/directory_screen.dart';
@@ -228,12 +229,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _loadFavouriteIds() async {
     try {
-      final favourites = await UserProfileService().getFavouriteRestaurants();
+      final favourites = await UserProfileService().getFavouriteIds();
       if (!mounted) return;
       setState(() {
         _favouriteIds
           ..clear()
-          ..addAll(favourites.map((restaurant) => restaurant.id));
+          ..addAll(favourites);
       });
     } catch (error) {
       debugPrint('Unable to load favourites on Home: $error');
@@ -2125,6 +2126,13 @@ class _RestaurantPreviewCard extends StatelessWidget {
                       ),
                     ),
                     HalalEvidenceLabel(status: halalStatus),
+                    GooglePhotoAttributionLabel(
+                      attributions: restaurant.photoAttributions,
+                    ),
+                    GooglePhotoSourceLink(
+                      source: restaurant.photoGoogleMapsUri,
+                    ),
+                    const GoogleMapsAttribution(),
                   ],
                 ),
               ),
@@ -2247,14 +2255,20 @@ class _RestaurantPhotoState extends State<_RestaurantPhoto> {
   @override
   void didUpdateWidget(covariant _RestaurantPhoto oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.restaurant.photoName != widget.restaurant.photoName) {
+    if (oldWidget.restaurant.photoName != widget.restaurant.photoName ||
+        oldWidget.restaurant.photoGoogleMapsUri !=
+            widget.restaurant.photoGoogleMapsUri) {
       _photoUrl = _loadPhotoUrl();
     }
   }
 
   Future<String?> _loadPhotoUrl() async {
     final photoName = widget.restaurant.photoName;
-    if (photoName == null || photoName.isEmpty) return null;
+    if (photoName == null ||
+        photoName.isEmpty ||
+        safePhotoSourceUri(widget.restaurant.photoGoogleMapsUri) == null) {
+      return null;
+    }
 
     try {
       return await _restaurantService.getPhotoUrl(photoName);

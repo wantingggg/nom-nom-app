@@ -18,6 +18,7 @@ RestaurantDetails detailsWithFreshPhoto() => RestaurantDetails(
   photos: const [
     RestaurantPhotoReference(
       name: 'places/place-1/photos/fresh',
+      googleMapsUri: 'https://www.google.com/maps/photo/fresh',
       attributionName: 'Fresh Photographer',
       attributionUri: 'https://example.com/fresh-photographer',
     ),
@@ -42,6 +43,7 @@ void main() {
 
       expect(detailsCalls, 1);
       expect(result?.url, 'https://example.com/photo.jpg');
+      expect(result?.googleMapsUri, 'https://www.google.com/maps/photo/fresh');
       expect(result?.attributions.single.displayName, 'Fresh Photographer');
     },
   );
@@ -74,7 +76,7 @@ void main() {
   });
 
   test(
-    'legacy reference remains a fallback when refresh is unavailable',
+    'legacy reference without source is hidden when refresh is unavailable',
     () async {
       final result = await resolveRestaurantPhoto(
         restaurant: restaurant(
@@ -84,7 +86,7 @@ void main() {
         loadDetails: (id) async => throw Exception('details unavailable'),
       );
 
-      expect(result?.url, 'https://example.com/legacy.jpg');
+      expect(result, isNull);
     },
   );
 

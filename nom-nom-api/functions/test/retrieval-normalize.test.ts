@@ -4,6 +4,22 @@ import {normalizeGooglePlace}
   from "../src/recommendation/retrieval/normalize.js";
 import {recommendationPlacesFieldMask}
   from "../src/recommendation/retrieval/field-mask.js";
+import {usablePhotoSource} from "../src/recommendation/photo-metadata.js";
+
+test("photo author links must be safe absolute HTTPS URLs", () => {
+  const photo = (uri: unknown) => ({name: "places/a/photos/b",
+    googleMapsUri: "https://www.google.com/maps/photo/1",
+    authorAttributions: [{displayName: "Author", uri}]});
+  for (const uri of ["https://example.com/author", "https://maps.google.com/a"]) {
+    assert.equal(usablePhotoSource(photo(uri)), "https://www.google.com/maps/photo/1");
+  }
+  for (const uri of [undefined, "", " ", "not a url", "http://example.com/a",
+    "javascript:alert(1)", "https:///", "https:example.com/a",
+    "https://user:pass@example.com/a",
+    "https://example.com/\nunsafe", "https://example.com\\evil"]) {
+    assert.equal(usablePhotoSource(photo(uri)), null);
+  }
+});
 
 test("recommendation retrieval requests one Google photo reference", () => {
   assert.ok(recommendationPlacesFieldMask.includes("places.photos"));
@@ -33,16 +49,16 @@ test("normalization preserves Google evidence", () => {
     photos: [
       {
         name: "places/place-1/photos/photo-1",
+        googleMapsUri: "https://www.google.com/maps/photo/first",
         authorAttributions: [
           {
             displayName: "Example Photographer",
             uri: "https://example.com/photographer",
           },
-          {displayName: "Second Photographer"},
-          {uri: "https://example.com/missing-name"},
+          {displayName: "Second Photographer", uri: "https://example.com/second"},
         ],
       },
-      {name: "places/place-1/photos/photo-2"},
+      {name: "places/place-1/photos/photo-2", googleMapsUri: "https://www.google.com/maps/photo/second"},
     ],
   });
 
@@ -52,13 +68,22 @@ test("normalization preserves Google evidence", () => {
   assert.equal(candidate.priceRange?.endPrice?.units, "35");
   assert.equal(candidate.openingHours?.openNow, true);
   assert.equal(candidate.photoName, "places/place-1/photos/photo-1");
+  assert.equal(candidate.photoGoogleMapsUri, "https://www.google.com/maps/photo/first");
   assert.deepEqual(candidate.photoAttributions, [
     {
       displayName: "Example Photographer",
       uri: "https://example.com/photographer",
     },
-    {displayName: "Second Photographer", uri: null},
+    {displayName: "Second Photographer", uri: "https://example.com/second"},
   ]);
+});
+
+test("photo source is withheld when its author metadata is missing", () => {
+  for (const authorAttributions of [undefined, [{displayName: "Author"}]]) {
+    const candidate = normalizeGooglePlace({photos: [{name: "places/a/photos/b",
+      googleMapsUri: "https://www.google.com/maps/photo/1", authorAttributions}]});
+    assert.equal(candidate.photoGoogleMapsUri, null);
+  }
 });
 
 test("missing numeric evidence stays unknown instead of becoming zero", () => {
@@ -69,5 +94,6 @@ test("missing numeric evidence stays unknown instead of becoming zero", () => {
   assert.equal(candidate.priceLevel, null);
   assert.equal(candidate.openingHours, null);
   assert.equal(candidate.photoName, null);
+  assert.equal(candidate.photoGoogleMapsUri, null);
   assert.deepEqual(candidate.photoAttributions, []);
 });

@@ -1,6 +1,42 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/restaurant.dart';
+import 'restaurant_service.dart';
+
+List<String> favouritePlaceIds(Object? raw) {
+  if (raw is! List) return const [];
+  return raw
+      .whereType<Map>()
+      .map((item) => item['id'])
+      .whereType<String>()
+      .where((id) => id.trim().isNotEmpty)
+      .toList();
+}
+
+Map<String, dynamic> favouriteIdEntry(String id) => {'id': id};
+
+class FavouriteLookup {
+  const FavouriteLookup({required this.id, this.restaurant});
+  final String id;
+  final Restaurant? restaurant;
+}
+
+Future<List<FavouriteLookup>> resolveFavouriteRestaurants(
+  Object? raw,
+  Future<Restaurant> Function(String id) load,
+) => Future.wait(
+  favouritePlaceIds(raw).map((id) async {
+    try {
+      final restaurant = await load(id);
+      return FavouriteLookup(
+        id: id,
+        restaurant: restaurant.id == id ? restaurant : null,
+      );
+    } catch (_) {
+      return FavouriteLookup(id: id);
+    }
+  }),
+);
 
 class UserProfileService {
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -48,16 +84,24 @@ class UserProfileService {
     return profile['onboardingCompleted'] == true;
   }
 
-  Future<List<Restaurant>> getFavouriteRestaurants() async {
+  Future<List<String>> getFavouriteIds() async {
+    final profile = await getCurrentUserProfile();
+    return favouritePlaceIds(profile['favouriteRestaurants']);
+  }
+
+  Future<List<FavouriteLookup>> getFavouriteRestaurants() async {
     final profile = await getCurrentUserProfile();
     final rawFavourites = profile['favouriteRestaurants'];
-    if (rawFavourites is! List) return const [];
-
-    return rawFavourites
-        .whereType<Map>()
-        .map((item) => Restaurant.fromMap(Map<String, dynamic>.from(item)))
-        .where((restaurant) => restaurant.id.isNotEmpty)
-        .toList(growable: false);
+    final places = RestaurantService();
+    return resolveFavouriteRestaurants(rawFavourites, (id) async {
+      final restaurant = (await places.getDetails(id)).restaurant;
+      if (restaurant.id != id) {
+        throw const RestaurantServiceException(
+          'Restaurant details did not match the saved place.',
+        );
+      }
+      return restaurant;
+    });
   }
 
   Future<void> saveFavouriteRestaurant(Restaurant restaurant) async {
@@ -74,7 +118,7 @@ class UserProfileService {
                 .toList()
           : <Map<String, dynamic>>[];
       favourites.removeWhere((item) => item['id'] == restaurant.id);
-      favourites.insert(0, restaurant.toFavouriteMap());
+      favourites.insert(0, favouriteIdEntry(restaurant.id));
       transaction.set(reference, {
         'favouriteRestaurants': favourites,
         'updatedAt': FieldValue.serverTimestamp(),

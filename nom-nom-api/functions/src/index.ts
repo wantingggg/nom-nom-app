@@ -16,6 +16,7 @@ import {
 } from "./recommendation/index.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
+import {usablePhotoSource} from "./recommendation/photo-metadata.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -139,6 +140,7 @@ interface GooglePlace {
   };
   photos?: Array<{
     name?: string;
+    googleMapsUri?: string;
     authorAttributions?: Array<{displayName?: string; uri?: string}>;
   }>;
   reviews?: Array<{
@@ -276,8 +278,7 @@ export const recommendRestaurantsV1 = onCall(
         throw new HttpsError(code, error.message);
       }
       logger.error("Recommendation orchestration failed", {
-        userId: request.auth.uid,
-        error: error instanceof Error ? error.message : "unknown_error",
+        code: "recommendation_internal_error",
       });
       throw new HttpsError(
         "internal",
@@ -380,7 +381,7 @@ export const assistantTurnV1 = onCall(
         throw new HttpsError(code, error.message);
       }
       logger.error("AI Assistant callable failed", {
-        error: error instanceof Error ? error.message : "unknown_error",
+        code: "assistant_internal_error",
       });
       throw new HttpsError(
         "internal",
@@ -647,8 +648,7 @@ export const nearbyRestaurants = onCall(
     if (!response.ok) {
       logger.error("Places Nearby Search failed", {
         status: response.status,
-        placesStatus: body.error?.status,
-        message: body.error?.message,
+        code: "places_nearby_http_error",
       });
       throw new HttpsError(
         "internal",
@@ -689,8 +689,13 @@ export const nearbyRestaurants = onCall(
           priceLevel: place.priceLevel ?? null,
           priceRange: place.priceRange ?? null,
           photoName: place.photos?.[0]?.name ?? null,
+          photoGoogleMapsUri: usablePhotoSource(place.photos?.[0]),
           photoAttribution:
             place.photos?.[0]?.authorAttributions?.[0]?.displayName ?? null,
+          photoAttributions: (place.photos?.[0]?.authorAttributions ?? [])
+            .flatMap((author) => author.displayName ?
+              [{displayName: author.displayName,
+                uri: author.uri ?? null}] : []),
           primaryType: place.primaryType ?? null,
           types: place.types ?? [],
         }];
@@ -741,8 +746,7 @@ export const restaurantPhotoUrl = onCall(
     if (!response.ok || !body.photoUri) {
       logger.error("Places Photo request failed", {
         status: response.status,
-        placesStatus: body.error?.status,
-        message: body.error?.message,
+        code: "places_photo_error",
       });
       throw new HttpsError(
         "internal",
@@ -814,8 +818,7 @@ export const restaurantDetails = onCall(
     if (!response.ok) {
       logger.error("Places Details request failed", {
         status: response.status,
-        placesStatus: place.error?.status,
-        message: place.error?.message,
+        code: "places_details_http_error",
       });
       throw new HttpsError(
         "internal",
@@ -846,8 +849,13 @@ export const restaurantDetails = onCall(
         const attribution = photo.authorAttributions?.[0];
         return [{
           name: photo.name,
+          googleMapsUri: usablePhotoSource(photo),
           attributionName: attribution?.displayName ?? null,
           attributionUri: attribution?.uri ?? null,
+          attributions: (photo.authorAttributions ?? []).flatMap((author) =>
+            author.displayName ?
+              [{displayName: author.displayName,
+                uri: author.uri ?? null}] : []),
         }];
       }),
       reviews: (place.reviews ?? []).map((review) => ({
