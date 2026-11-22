@@ -1,0 +1,107 @@
+/* eslint-disable max-len, require-jsdoc, valid-jsdoc */
+import {validateOfficialHalalVerification, HalalVerificationRepository} from "../recommendation/halal-verification.js";
+import {RecommendationReference} from "./recommendation-reference.js";
+
+export type HistoryTarget = {ordinal: number} | {name: string; intentAmbiguous?: boolean};
+export interface CurrentPlace { id: string; name: string; types: string[]; rating?: number; priceLevel?: string }
+export interface HistoryDependencies {
+  details: (id: string, signal: AbortSignal) => Promise<CurrentPlace | null>;
+  registry?: HalalVerificationRepository;
+  timeoutMs?: number;
+}
+
+/** Recognize explicit questions only; other messages go through the normal interpreter. */
+export function parseHistoryQuestion(message: string): HistoryTarget | null {
+  const text = message.trim().replace(/[?.!]+$/, "").trim();
+  if (/\b(other|another|instead|cheaper|different|recommendations|restaurants near)\b/i.test(text)) return null;
+  if (/\bmore\b/i.test(text) && !/^tell me more about\s/i.test(text)) return null;
+  const match = text.match(/^(?:why (?:did you |was |is )?(?:recommend(?:ed)? )?|tell me (?:more )?about |what about )(.+?)(?: recommended)?$/i) ??
+    text.match(/^is (.+?) (?:still )?(?:officially )?halal(?: verified)?$/i);
+  if (!match) return null;
+  const target = match[1].replace(/^the\s+/i, "").trim();
+  const ordinal = target.match(/^(first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))(?:\s+(?:one|restaurant|option))?$/i);
+  if (ordinal) {
+    const word = ordinal[1].toLowerCase();
+    const index = ({first: 1, second: 2, third: 3, fourth: 4, fifth: 5} as Record<string, number>)[word] ?? parseInt(word, 10);
+    return Number.isSafeInteger(index) && index > 0 ? {ordinal: index} : null;
+  }
+  if (/^(?:this|that|it|the restaurant|restaurant)$/i.test(target) || target.length < 2 || target.length > 120) return null;
+  return /^what about\s/i.test(text) ? {name: target, intentAmbiguous: true} : {name: target};
+}
+
+export function googleHistoryDetails(apiKey: string, fetcher: typeof fetch = fetch): HistoryDependencies["details"] {
+  return async (id, signal) => {
+    const response = await fetcher(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}?languageCode=en&regionCode=MY`, {
+      headers: {"X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "id,displayName,types,primaryType,rating,priceLevel"}, signal,
+    });
+    if (!response.ok) return null;
+    const place = await response.json() as {id?: unknown; displayName?: {text?: unknown}; types?: unknown; primaryType?: unknown; rating?: unknown; priceLevel?: unknown};
+    if (place.id !== id || typeof place.displayName?.text !== "string" || !place.displayName.text.trim() ||
+        (place.types !== undefined && (!Array.isArray(place.types) || !place.types.every((x: unknown) => typeof x === "string"))) ||
+        (place.primaryType !== undefined && typeof place.primaryType !== "string")) return null;
+    return {id, name: place.displayName.text, types: [...(Array.isArray(place.types) ? place.types as string[] : []),
+      ...(typeof place.primaryType === "string" ? [place.primaryType] : [])],
+    ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? {rating: place.rating} : {}),
+    ...(typeof place.priceLevel === "string" && ["PRICE_LEVEL_FREE", "PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE", "PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"].includes(place.priceLevel) ? {priceLevel: place.priceLevel} : {})};
+  };
+}
+
+/** Current provider facts are not historical ranking evidence. */
+export function currentPlaceFacts(place: CurrentPlace): string[] {
+  const cuisines = new Map(Object.entries({japanese_restaurant: "Japanese", korean_restaurant: "Korean", chinese_restaurant: "Chinese", indian_restaurant: "Indian", italian_restaurant: "Italian", thai_restaurant: "Thai", vietnamese_restaurant: "Vietnamese", malaysian_restaurant: "Malaysian"}));
+  const labels = [...new Set(place.types.map((type) => cuisines.get(type)).filter((label): label is string => label !== undefined))];
+  const prices = new Map(Object.entries({PRICE_LEVEL_FREE: "free", PRICE_LEVEL_INEXPENSIVE: "inexpensive", PRICE_LEVEL_MODERATE: "moderate", PRICE_LEVEL_EXPENSIVE: "expensive", PRICE_LEVEL_VERY_EXPENSIVE: "very expensive"}));
+  return [
+    ...(labels.length ? [`Google currently lists cuisine categories: ${labels.join(", ")}.`] : []),
+    ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? [`Current Google rating: ${place.rating.toFixed(1)} out of 5.`] : []),
+    ...(place.priceLevel && prices.has(place.priceLevel) ? [`Current Google price category: ${prices.get(place.priceLevel)}; this is not a guaranteed meal price.`] : []),
+  ];
+}
+
+async function deadline<T>(operation: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([operation(controller.signal), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort(); reject(new Error("timeout"));
+      }, ms);
+    })]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/** Returns current facts only; never exposes registry fields or historical scores. */
+export async function answerHistoryQuestion(
+  reference: RecommendationReference, target: HistoryTarget, dependencies: HistoryDependencies, now: Date,
+): Promise<{place?: CurrentPlace; official: boolean; google: boolean; registryUnavailable: boolean; problem?: string}> {
+  const ids = [...reference.mainPlaceIds, ...reference.alternativePlaceIds];
+  if ("name" in target && ids.length > 5) return {official: false, google: false, registryUnavailable: false, problem: "There are too many previous results to identify that name safely. Please use its position in the list."};
+  const selected = "ordinal" in target ? ids.slice(target.ordinal - 1, target.ordinal) : ids.slice(0, 5);
+  if (!selected.length) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't find that position in the latest recommendations."};
+  let results: (CurrentPlace | null)[];
+  try {
+    results = await deadline((signal) => Promise.all(selected.map((id) => dependencies.details(id, signal))), dependencies.timeoutMs ?? 5000);
+  } catch (_) {
+    return {official: false, google: false, registryUnavailable: false, problem: "I couldn't load the current restaurant details. Please try again later."};
+  }
+  if (results.some((place, index) => place === null || place.id !== selected[index])) return {official: false, google: false, registryUnavailable: false, problem: "Some restaurant details are unavailable, so I can't safely identify the restaurant."};
+  const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if ("name" in target && normalize(target.name).length < 2) return {official: false, google: false, registryUnavailable: false, problem: "Please give the restaurant's position in the list."};
+  const matches = (results as CurrentPlace[]).filter((place) => !("name" in target) || normalize(place.name).includes(normalize(target.name)));
+  if (matches.length !== 1) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't identify a unique restaurant. Please use its position in the list."};
+  const place = matches[0];
+  let official = false;
+  let registryUnavailable = dependencies.registry === undefined;
+  if (dependencies.registry) {
+    const registry = dependencies.registry;
+    try {
+      const records = await deadline(() => registry.loadByPlaceIds([place.id]), 2000);
+      official = validateOfficialHalalVerification(place.id, records.get(place.id), now) !== null;
+    } catch (_) {
+      registryUnavailable = true;
+    }
+  }
+  return {place, official, google: place.types.includes("halal_restaurant"), registryUnavailable};
+}

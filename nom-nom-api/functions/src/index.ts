@@ -15,6 +15,7 @@ import {
   toPublicRecommendationResponse,
 } from "./recommendation/index.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
+import {googleHistoryDetails} from "./assistant/history-followup.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -332,6 +333,10 @@ export const assistantTurnV1 = onCall(
           ));
         },
         sessions: assistantSessions,
+        history: {
+          details: googleHistoryDetails(placesApiKey.value()),
+          registry: halalVerifications,
+        },
         locationResolver: (query, signal) =>
           resolveNamedLocation(query, placesClient, signal),
         recommendation: {

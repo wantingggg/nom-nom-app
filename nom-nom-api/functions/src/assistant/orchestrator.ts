@@ -14,7 +14,6 @@ import {
 } from "../recommendation/index.js";
 import {
   AssistantGroundedExplanation,
-  AssistantGroundingContext,
   AssistantSessionRecord,
   AssistantSessionSummary,
   AssistantTurnRequest,
@@ -37,6 +36,9 @@ import {
   AssistantInterpretationValidationReason,
 } from "./validation.js";
 import {VertexAssistantTransportError} from "./vertex-transport.js";
+import {safeHistoryText, safeStoredRecommendation} from "./stored-safety.js";
+import {createRecommendationReference, isRecommendationReference} from "./recommendation-reference.js";
+import {answerHistoryQuestion, currentPlaceFacts, HistoryDependencies, parseHistoryQuestion} from "./history-followup.js";
 
 type JsonObject = Record<string, unknown>;
 type SessionTurnResponse = Exclude<
@@ -65,6 +67,7 @@ export interface AssistantOrchestratorDependencies {
   now?: () => Date;
   interpretationTimeoutMs?: number;
   locationResolver?: NamedLocationResolver;
+  history?: HistoryDependencies;
   locationResolutionTimeoutMs?: number;
   onInterpretationValidationFailure?: (
     reasonCode: AssistantInterpretationValidationReason,
@@ -210,50 +213,6 @@ function allResults(
   ];
 }
 
-// Stored official evidence may have been revoked since the last request.
-function hasStoredOfficialEvidence(
-  response: PublicRecommendationResponse | null,
-): boolean {
-  return allResults(response).some((item) =>
-    item.halalStatus === "officially_verified");
-}
-
-// Older stored public responses may contain a now-private verification date.
-function cleanStoredRecommendation(
-  response: PublicRecommendationResponse | null,
-): PublicRecommendationResponse | null {
-  if (response === null) return null;
-  const cleanItem = (item: PublicRecommendationItem): PublicRecommendationItem => {
-    const clean = {...item} as PublicRecommendationItem & {
-      officialHalalCheckedAt?: unknown;
-    };
-    delete clean.officialHalalCheckedAt;
-    clean.explanations = item.explanations.map((explanation) =>
-      explanation.code === "officially_verified_halal" ? {
-        ...explanation,
-        text: "Listed in Malaysia's Official Halal Directory; " +
-          "status may have changed since verification.",
-      } : explanation);
-    return clean;
-  };
-  return {
-    ...response,
-    mainResults: response.mainResults.map(cleanItem),
-    alternatives: response.alternatives.map(cleanItem),
-  };
-}
-
-function grounding(
-  response: PublicRecommendationResponse | null,
-): AssistantGroundingContext {
-  return {
-    restaurants: allResults(response).map((item) => ({
-      placeId: item.restaurant.placeId,
-      name: item.restaurant.name,
-    })),
-  };
-}
-
 function caveatText(value: PublicRecommendationItem["caveats"][number]): string {
   const values: Record<typeof value, string> = {
     rating_unavailable: "Google rating is unavailable.",
@@ -347,7 +306,7 @@ async function interpretWithDeadline(
         message,
         state: session.state,
         language: "en",
-        grounding: grounding(session.lastRecommendation),
+        grounding: {restaurants: []},
         signal: controller.signal,
       }, dependencies.onInterpretationValidationFailure),
       new Promise<never>((_, reject) => {
@@ -367,12 +326,12 @@ async function interpretWithDeadline(
 
 function assistantMessage(response: AssistantTurnResponse): string {
   switch (response.status) {
-    case "clarification": return response.question;
-    case "explanation": return response.explanation.title;
+    case "clarification": return "More information was requested.";
+    case "explanation": return "An explanation was provided.";
     case "recommendation": return "Restaurant recommendations are ready.";
     case "no_results": return "No restaurants matched the mandatory requirements.";
     case "priority_conflict": return "The requested priorities conflict.";
-    case "controlled_error": return response.error.message;
+    case "controlled_error": return "A request could not be completed.";
     case "session_created": return "New chat created.";
     case "session_list": return "Chats loaded.";
     case "session_loaded": return "Chat loaded.";
@@ -441,6 +400,7 @@ export async function orchestrateAssistantTurn(
     if (session === null || session.expiresAt.getTime() <= now.getTime()) {
       throw new AssistantSessionNotFoundError();
     }
+    const stored = safeStoredRecommendation(session.lastRecommendation);
     const messages = await dependencies.sessions.loadMessages(
       userId,
       request.sessionId,
@@ -451,11 +411,11 @@ export async function orchestrateAssistantTurn(
       session: summary(session),
       messages: messages.map((message) => ({
         ...message,
+        text: safeHistoryText(message.role, message.text),
         createdAt: message.createdAt.toISOString(),
       })),
-      lastRecommendation: hasStoredOfficialEvidence(session.lastRecommendation) ?
-        null : cleanStoredRecommendation(session.lastRecommendation),
-      ...(hasStoredOfficialEvidence(session.lastRecommendation) ? {
+      lastRecommendation: stored.recommendation,
+      ...(stored.refreshRequired ? {
         recommendationRefreshRequired: true,
       } : {}),
     };
@@ -471,17 +431,59 @@ export async function orchestrateAssistantTurn(
     if (loadedSession === null || loadedSession.expiresAt.getTime() <= now.getTime()) {
       throw new AssistantSessionNotFoundError();
     }
-    const refreshRequired = hasStoredOfficialEvidence(
-      loadedSession.lastRecommendation,
-    );
-    const session = refreshRequired ? {
-      ...loadedSession,
-      lastRecommendation: null,
-    } : loadedSession;
+    const stored = safeStoredRecommendation(loadedSession.lastRecommendation);
+    const refreshRequired = stored.refreshRequired;
+    const session = {...loadedSession, lastRecommendation: stored.recommendation};
     if (session.revision !== request.expectedRevision) {
       throw new AssistantSessionConflictError(
         "The conversation was updated by another request.",
       );
+    }
+    const historyTarget = parseHistoryQuestion(request.message);
+    if (historyTarget !== null && refreshRequired &&
+        !isRecommendationReference(loadedSession.lastRecommendation)) {
+      const body: SessionTurnResponseBody = {
+        status: "clarification",
+        question: "I can't safely identify that earlier recommendation. Please ask for new recommendations.",
+        issues: [],
+      };
+      const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
+      const committed = await dependencies.sessions.commit(userId, session.sessionId, {
+        expectedRevision: request.expectedRevision, state: session.state,
+        lastRecommendation: null, userMessage: request.message,
+        assistantMessage: assistantMessage(provisional), responseKind: provisional.status, now,
+      });
+      return {...body, session: summary(committed)} as AssistantTurnResponse;
+    }
+    if (historyTarget !== null && dependencies.history !== undefined &&
+        isRecommendationReference(loadedSession.lastRecommendation)) {
+      const result = await answerHistoryQuestion(loadedSession.lastRecommendation,
+        historyTarget, dependencies.history, now);
+      const body: SessionTurnResponseBody = result.place === undefined ? {
+        status: "clarification", question: result.problem ?? "Which restaurant do you mean?", issues: [],
+      } : "name" in historyTarget && historyTarget.intentAmbiguous === true ? {
+        status: "clarification",
+        question: "Would you like current details about that previous restaurant, or new recommendations? Please include the restaurant name.",
+        issues: [],
+      } : {
+        status: "explanation",
+        explanation: {
+          kind: "restaurant_reason", title: result.place.name, placeId: result.place.id,
+          points: ["These are current details, not the original ranking reasons or Match score.",
+            ...currentPlaceFacts(result.place),
+            result.registryUnavailable ? "I couldn't check the official Halal directory evidence right now." :
+              result.official ? "Listed in Malaysia's Official Halal Directory when last checked; status may have changed." :
+                "Current official Halal evidence could not be confirmed.",
+            ...(result.google ? ["Google lists this restaurant as Halal; this is not official certification."] : [])],
+        },
+      };
+      const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
+      const committed = await dependencies.sessions.commit(userId, session.sessionId, {
+        expectedRevision: request.expectedRevision, state: session.state,
+        lastRecommendation: loadedSession.lastRecommendation, userMessage: request.message,
+        assistantMessage: assistantMessage(provisional), responseKind: provisional.status, now,
+      });
+      return {...body, session: summary(committed)} as AssistantTurnResponse;
     }
     const loadedProfile = await dependencies.recommendation.loadProfile(userId);
     const profile = parseSavedProfilePreferences(loadedProfile);
@@ -516,7 +518,8 @@ export async function orchestrateAssistantTurn(
         {
           expectedRevision: request.expectedRevision,
           state: session.state,
-          lastRecommendation: session.lastRecommendation,
+          lastRecommendation: isRecommendationReference(loadedSession.lastRecommendation) ?
+            loadedSession.lastRecommendation : null,
           userMessage: request.message,
           assistantMessage: assistantMessage(provisional),
           responseKind: provisional.status,
@@ -528,7 +531,8 @@ export async function orchestrateAssistantTurn(
 
     let responseWithoutSession: SessionTurnResponseBody;
     const nextState = reduced.state;
-    let lastRecommendation = session.lastRecommendation;
+    let lastRecommendation = isRecommendationReference(loadedSession.lastRecommendation) ?
+      loadedSession.lastRecommendation : null;
     if (reduced.kind === "clarification_required") {
       responseWithoutSession = {
         status: "clarification",
@@ -536,14 +540,12 @@ export async function orchestrateAssistantTurn(
         issues: [...reduced.ambiguities, ...reduced.contradictions],
       };
     } else if (reduced.kind === "explanation") {
-      const explanation = buildGroundedExplanation(
-        reduced.target,
-        session.lastRecommendation,
-      );
+      const explanation = refreshRequired ? null :
+        buildGroundedExplanation(reduced.target, session.lastRecommendation);
       responseWithoutSession = explanation === null ? {
         status: "clarification",
         question: refreshRequired ?
-          "Please search again to refresh restaurant verification before explaining these results." :
+          "I can't access the details of those earlier recommendations. Ask me for new recommendations and I can explain those results." :
           "Which restaurant from the latest recommendations do you mean?",
         issues: [],
       } : {status: "explanation", explanation};
@@ -610,7 +612,7 @@ export async function orchestrateAssistantTurn(
           loadProfile: async () => loadedProfile,
         });
         const recommendation = toPublicRecommendationResponse(internal);
-        lastRecommendation = recommendation;
+        lastRecommendation = createRecommendationReference(recommendation);
         if (recommendation.status === "priority_conflict") {
           responseWithoutSession = {
             status: "priority_conflict",

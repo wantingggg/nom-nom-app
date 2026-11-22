@@ -1,6 +1,7 @@
 /* eslint-disable require-jsdoc, valid-jsdoc, max-len */
 import {randomUUID} from "node:crypto";
 import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {isRecommendationReference} from "./recommendation-reference.js";
 import {
   AssistantConversationState,
   AssistantSessionRecord,
@@ -164,7 +165,8 @@ export class FirestoreAssistantSessionRepository implements
   ): Promise<AssistantSessionRecord> {
     const sessionRef = this.sessions(userId).doc(sessionId);
     const userMessageRef = sessionRef.collection("assistantMessages").doc();
-    const assistantMessageRef = sessionRef.collection("assistantMessages").doc();
+    const reference = isRecommendationReference(value.lastRecommendation) ?
+      value.lastRecommendation : null;
     return this.firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(sessionRef);
       if (!snapshot.exists) throw new AssistantSessionNotFoundError();
@@ -174,11 +176,16 @@ export class FirestoreAssistantSessionRepository implements
           "The conversation was updated by another request.",
         );
       }
+      const isNewReference = reference && (!isRecommendationReference(current.lastRecommendation) ||
+        current.lastRecommendation.generationId !== reference.generationId);
+      const assistantMessageRef = isNewReference ?
+        sessionRef.collection("assistantMessages").doc(reference.messageId) :
+        sessionRef.collection("assistantMessages").doc();
       const next: AssistantSessionRecord = {
         ...current,
         revision: current.revision + 1,
         state: value.state,
-        lastRecommendation: value.lastRecommendation,
+        lastRecommendation: reference,
         updatedAt: value.now,
         expiresAt: expiry(value.now),
       };

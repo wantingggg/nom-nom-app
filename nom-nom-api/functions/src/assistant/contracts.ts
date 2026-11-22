@@ -157,7 +157,8 @@ export interface AssistantSessionRecord {
   sessionId: string;
   revision: number;
   state: AssistantConversationState;
-  lastRecommendation: PublicRecommendationResponse | null;
+  lastRecommendation: PublicRecommendationResponse |
+    import("./recommendation-reference.js").RecommendationReference | null;
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;

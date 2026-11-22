@@ -267,23 +267,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
           (entry) => _MessageGroup(entry: entry, onRestaurantTap: _openDetails),
         ),
         if (_controller.recommendationRefreshRequired)
-          Padding(
-            padding: const EdgeInsets.only(top: 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const _Bubble(
-                  text: 'Your previous recommendations need to be refreshed.',
-                  isUser: false,
-                ),
-                TextButton.icon(
-                  onPressed: _controller.isBusy
-                      ? null
-                      : () => _send('Please refresh my recommendations.'),
-                  icon: const Icon(Icons.refresh),
-                  label: const Text('Refresh recommendations'),
-                ),
-              ],
+          const Padding(
+            padding: EdgeInsets.only(top: 16),
+            child: _Bubble(
+              text:
+                  'Previous recommendation details are unavailable. '
+                  'You can ask why the first restaurant was recommended or request new suggestions.',
+              isUser: false,
             ),
           ),
         if (_controller.isBusy) const _TypingBubble(),
@@ -359,18 +349,25 @@ class _AssistantHeader extends StatelessWidget {
           children: [
             Row(
               children: [
-                Text(
-                  'AI Guide',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTheme.brandName.copyWith(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w400,
+                Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'AI Guide',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppTheme.brandName.copyWith(
+                            fontSize: 20,
+                            fontWeight: FontWeight.w400,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      const NomNomAiGuideMascot(size: 34),
+                    ],
                   ),
                 ),
-                const SizedBox(width: 7),
-                const NomNomAiGuideMascot(size: 34),
-                const Spacer(),
                 _HeaderActionButton(
                   tooltip: 'Chat history',
                   onTap: onHistory,
@@ -475,16 +472,45 @@ class _MessageGroup extends StatelessWidget {
             ? CrossAxisAlignment.end
             : CrossAxisAlignment.start,
         children: [
-          Align(
-            alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
-            child: FractionallySizedBox(
-              widthFactor: isUser ? .82 : .9,
-              child: _Bubble(
-                text: entry.text,
-                isUser: isUser,
-                isError: entry.isError,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (!isUser) ...[
+                const NomNomAiGuideMascot(size: 36),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: Align(
+                  alignment: isUser
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: isUser ? .9 : 1,
+                    child: _Bubble(
+                      text: entry.text,
+                      isUser: isUser,
+                      isError: entry.isError,
+                    ),
+                  ),
+                ),
               ),
-            ),
+              if (isUser) ...[
+                const SizedBox(width: 8),
+                Container(
+                  width: 36,
+                  height: 36,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: const Color(0xFFFACC15),
+                      width: 2,
+                    ),
+                  ),
+                  child: const NomNomProfileMascot(size: 22),
+                ),
+              ],
+            ],
           ),
           if (entry.explanation case final explanation?) ...[
             const SizedBox(height: 8),

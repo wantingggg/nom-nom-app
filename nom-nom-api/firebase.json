@@ -11,6 +11,7 @@
         "firebase-debug.*.log",
         "*.local",
         "data",
+        "test",
         ".test-build",
         "**/halal-verification-pending.json",
         "**/*.png",

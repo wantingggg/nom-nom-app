@@ -23,6 +23,100 @@ class _QueueClient implements AssistantCallableClient {
 }
 
 void main() {
+  test('null migrated recommendation does not restore a card', () async {
+    final client = _QueueClient()
+      ..responses.add({
+        'status': 'session_loaded',
+        'session': _session(2),
+        'messages': [
+          {
+            'role': 'assistant',
+            'text': 'Restaurant recommendations are ready.',
+            'createdAt': '2026-11-17T10:00:00.000Z',
+            'responseKind': 'recommendation',
+          },
+        ],
+        'lastRecommendation': null,
+      });
+    final controller = AssistantController(_service(client));
+    await controller.resume('123e4567-e89b-42d3-a456-426614174000');
+    expect(controller.entries.single.recommendation, isNull);
+    expect(controller.recommendationRefreshRequired, isFalse);
+  });
+  test('reference-only resume cannot expose a stale official card', () async {
+    final client = _QueueClient()
+      ..responses.add({
+        'status': 'session_loaded',
+        'session': _session(2),
+        'messages': [
+          {
+            'role': 'assistant',
+            'text': 'Restaurant recommendations are ready.',
+            'createdAt': '2026-11-17T10:00:00.000Z',
+            'responseKind': 'recommendation',
+          },
+        ],
+        'lastRecommendation': null,
+        'recommendationRefreshRequired': true,
+      });
+    final controller = AssistantController(_service(client));
+    await controller.resume('123e4567-e89b-42d3-a456-426614174000');
+    expect(controller.recommendationRefreshRequired, isTrue);
+    expect(controller.entries.single.recommendation, isNull);
+    expect(client.requests, hasLength(1));
+  });
+  test(
+    'older controller hides returned stale cards when refresh is required',
+    () async {
+      final client = _QueueClient()
+        ..responses.add({
+          'status': 'session_loaded',
+          'session': _session(2),
+          'messages': [
+            {
+              'role': 'assistant',
+              'text': 'Restaurant recommendations are ready.',
+              'createdAt': '2026-11-17T10:00:00.000Z',
+              'responseKind': 'recommendation',
+            },
+          ],
+          'lastRecommendation': {
+            'status': 'ranked',
+            'origin': {'source': 'gps', 'latitude': 3.0, 'longitude': 101.0},
+            'mainResults': [
+              {
+                'restaurant': {
+                  'placeId': 'place-1',
+                  'name': 'Test',
+                  'latitude': 3.0,
+                  'longitude': 101.0,
+                },
+                'halalStatus': 'officially_verified',
+                'budgetGroup': 'main',
+                'displayPosition': 1,
+              'cuisineEvidence': <Object>[],
+              'priceAssessments': <Object>[],
+              'explanations': <Object>[],
+              },
+            ],
+            'alternatives': <Object>[],
+            'counts': {
+              'received': 1,
+              'eligible': 1,
+              'main': 1,
+              'alternatives': 0,
+              'excluded': 0,
+            },
+            'exclusionReasons': <String, int>{},
+            'retrievalWarnings': <String>[],
+          },
+          'recommendationRefreshRequired': true,
+        });
+      final controller = AssistantController(_service(client));
+      await controller.resume('123e4567-e89b-42d3-a456-426614174000');
+      expect(controller.entries.single.recommendation, isNull);
+    },
+  );
   test('resuming a stale session requires a fresh recommendation', () async {
     final client = _QueueClient()
       ..responses.addAll([

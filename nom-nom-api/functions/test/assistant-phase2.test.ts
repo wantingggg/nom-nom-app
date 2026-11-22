@@ -29,6 +29,7 @@ import {
   GooglePlacesPage,
   PlacesTransport,
 } from "../src/recommendation/retrieval/contracts.js";
+import {safeStoredRecommendation} from "../src/assistant/stored-safety.js";
 
 const origin = {source: "gps" as const, latitude: 3, longitude: 101};
 const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -861,7 +862,159 @@ test("follow-up retains hard cuisine and explicitly removes budget", async () =>
   assert.equal(setup.sessions.value?.state.hard.budget, undefined);
 });
 
-test("grounded explanation uses stored evidence without another Places call", async () => {
+test("ordinal history follow-up uses one details lookup without changing recommendations", async () => {
+  const places = new MockPlaces([place("ramen")]);
+  const setup = dependencies([interpretation()], places);
+  let calls = 0;
+  const deps = {...setup.dependencies, history: {details: async (id: string) => {
+    calls++;
+    return {id, name: "Current Restaurant", types: []};
+  }}};
+  await setup.sessions.create("user-1", now);
+  const initial = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0, message: "Recommend", origin,
+  }, deps);
+  assert.equal(initial.status, "recommendation");
+  const searchCalls = places.calls;
+  await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
+  assert.equal(calls, 0);
+  const response = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 1,
+    message: "Why did you recommend the first restaurant?",
+  }, deps);
+  assert.equal(response.status, "explanation");
+  if (response.status !== "explanation") return;
+  assert.equal(response.explanation.placeId, "ramen");
+  assert.match(response.explanation.points[0], /not the original ranking reasons/);
+  assert.match(response.explanation.points[1], /couldn't check/);
+  assert.equal(calls, 1);
+  assert.equal(places.calls, searchCalls);
+});
+
+test("reopened first and second follow-ups use fresh facts without persisting them", async () => {
+  for (const [message, expectedId, cuisine] of [
+    ["Why did you recommend the first restaurant?", "place-one", "Japanese"],
+    ["Why did you recommend the second restaurant?", "place-two", "Korean"],
+  ]) {
+    const setup = dependencies([], new MockPlaces([]));
+    await setup.sessions.create("user-1", now);
+    assert.ok(setup.sessions.value);
+    const reference = {kind: "recommendation_reference" as const, version: 1 as const,
+      generationId: "generation-1", messageId: "message-1",
+      mainPlaceIds: ["place-one", "place-two"], alternativePlaceIds: []};
+    setup.sessions.value.lastRecommendation = reference;
+    const checked: string[][] = [];
+    const deps = {...setup.dependencies, history: {
+      details: async (id: string) => ({id, name: "Current Place", types: [id === "place-one" ? "japanese_restaurant" : "korean_restaurant"], rating: 4.2, priceLevel: "PRICE_LEVEL_MODERATE"}),
+      registry: {loadByPlaceIds: async (ids: string[]) => {
+        checked.push(ids);
+        return new Map<string, unknown>();
+      }},
+    }};
+    await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
+    const response = await orchestrateAssistantTurn("user-1", {action: "turn", sessionId, expectedRevision: 0, message}, deps);
+    assert.equal(response.status, "explanation");
+    if (response.status !== "explanation") continue;
+    assert.equal(response.explanation.placeId, expectedId);
+    assert.match(response.explanation.points.join(" "), new RegExp(`${cuisine}.*4\\.2.*moderate`));
+    assert.match(response.explanation.points[0], /not the original ranking reasons or Match score/);
+    assert.deepEqual(checked, [[expectedId]]);
+    assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
+    assert.deepEqual(setup.sessions.commits[0].lastRecommendation, reference);
+  }
+});
+
+test("common follow-ups resolve their exact saved ID and check its registry record", async () => {
+  for (const [message, expected] of [
+    ["Tell me more about the second one.", "place-two"],
+    ["What about Sushi King?", "place-one"],
+    ["Is the first restaurant still officially Halal verified?", "place-one"],
+  ]) {
+    const places = new MockPlaces([]);
+    const setup = dependencies([], places);
+    await setup.sessions.create("user-1", now);
+    assert.ok(setup.sessions.value);
+    setup.sessions.value.lastRecommendation = {
+      kind: "recommendation_reference", version: 1,
+      generationId: "generation-1", messageId: "message-1",
+      mainPlaceIds: ["place-one", "place-two"], alternativePlaceIds: [],
+    };
+    const registryIds: string[][] = [];
+    const deps = {...setup.dependencies, history: {
+      details: async (id: string) => ({id, name: id === "place-one" ? "Sushi King" : "Second Place", types: []}),
+      registry: {loadByPlaceIds: async (ids: string[]) => {
+        registryIds.push(ids);
+        return new Map<string, unknown>();
+      }},
+    }};
+    const response = await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: 0, message,
+    }, deps);
+    assert.deepEqual(registryIds, [[expected]]);
+    if (message.startsWith("What about")) {
+      assert.equal(response.status, "clarification");
+      if (response.status === "clarification") assert.match(response.question, /current details/);
+      assert.equal(setup.sessions.commits[0].assistantMessage, "More information was requested.");
+    } else {
+      assert.equal(response.status, "explanation");
+      if (response.status === "explanation") {
+        assert.equal(response.explanation.placeId, expected);
+        assert.match(response.explanation.points.join(" "), /could not be confirmed/);
+      }
+      assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
+    }
+    assert.equal(setup.sessions.commits[0].userMessage, message);
+    assert.equal(places.calls, 0);
+  }
+});
+
+test("null stored recommendation resumes safely, allows new searches, and cannot explain old cards", async () => {
+  const places = new MockPlaces([place("ramen")]);
+  const setup = dependencies([interpretation({intent: "explain",
+    explanationTarget: {kind: "restaurant_reason", placeId: "ramen"}}), interpretation()], places);
+  await setup.sessions.create("user-1", now);
+  const resumed = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, setup.dependencies);
+  assert.equal(resumed.status, "session_loaded");
+  if (resumed.status !== "session_loaded") return;
+  assert.equal(resumed.lastRecommendation, null);
+  const followup = await orchestrateAssistantTurn("user-1", {action: "turn", sessionId,
+    expectedRevision: 0, message: "Why this restaurant?"}, setup.dependencies);
+  assert.equal(followup.status, "clarification");
+  assert.equal(places.calls, 0);
+  const fresh = await orchestrateAssistantTurn("user-1", {action: "turn", sessionId,
+    expectedRevision: 1, message: "Find restaurants", origin}, setup.dependencies);
+  assert.equal(fresh.status, "recommendation");
+  assert.ok(places.calls > 0);
+});
+
+test("new recommendation requests continue through the interpreter and search", async () => {
+  for (const message of ["Find more Korean restaurants.", "Can you recommend something cheaper?",
+    "Other than these, what else can you recommend?"]) {
+    const places = new MockPlaces([place("ramen")]);
+    const setup = dependencies([interpretation()], places);
+    await setup.sessions.create("user-1", now);
+    assert.ok(setup.sessions.value);
+    setup.sessions.value.lastRecommendation = {
+      kind: "recommendation_reference", version: 1,
+      generationId: "generation-1", messageId: "message-1",
+      mainPlaceIds: ["place-one"], alternativePlaceIds: [],
+    };
+    let detailsCalls = 0;
+    const deps = {...setup.dependencies, history: {details: async () => {
+      detailsCalls++;
+      return null;
+    }}};
+    const response = await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: 0, message, origin,
+    }, deps);
+    assert.equal(response.status, "recommendation");
+    assert.equal(detailsCalls, 0);
+    assert.ok(places.calls > 0);
+    assert.equal(setup.dependencies.transport.calls.length, 1);
+  }
+});
+
+test("reference-only follow-up explains the limitation without another Places call", async () => {
   const places = new MockPlaces([place("ramen")]);
   const setup = dependencies([
     interpretation(),
@@ -881,10 +1034,12 @@ test("grounded explanation uses stored evidence without another Places call", as
     message: "Why did you recommend this restaurant?",
   }, setup.dependencies);
 
-  assert.equal(response.status, "explanation");
-  if (response.status !== "explanation") return;
-  assert.equal(response.explanation.placeId, "ramen");
-  assert.ok(response.explanation.points.length > 0);
+  assert.equal(response.status, "clarification");
+  if (response.status !== "clarification") return;
+  assert.match(response.question, /can't access the details/i);
+  assert.equal(setup.sessions.value?.lastRecommendation &&
+    "kind" in setup.sessions.value.lastRecommendation &&
+    setup.sessions.value.lastRecommendation.kind, "recommendation_reference");
   assert.equal(places.calls, callsAfterRecommendation);
 });
 
@@ -903,8 +1058,9 @@ test("stored official evidence is never reused on resume or explanation", async 
     message: "Recommend somewhere", origin,
   }, setup.dependencies);
   assert.equal(first.status, "recommendation");
-  assert.ok(setup.sessions.value?.lastRecommendation);
-  const stored = setup.sessions.value.lastRecommendation;
+  if (first.status !== "recommendation" || !setup.sessions.value) return;
+  const stored = structuredClone(first.recommendation);
+  setup.sessions.value.lastRecommendation = stored;
   stored.mainResults[0].halalStatus = "officially_verified";
   stored.mainResults[0].explanations.push({
     code: "officially_verified_halal",
@@ -925,7 +1081,7 @@ test("stored official evidence is never reused on resume or explanation", async 
   }, setup.dependencies);
   assert.equal(explained.status, "clarification");
   if (explained.status !== "clarification") return;
-  assert.match(explained.question, /search again/i);
+  assert.match(explained.question, /new recommendations/i);
   assert.equal(setup.sessions.value?.lastRecommendation, null);
   assert.equal(places.calls, count);
 });
@@ -933,11 +1089,13 @@ test("stored official evidence is never reused on resume or explanation", async 
 test("legacy stored response fields and official explanation dates are not returned", async () => {
   const setup = dependencies([interpretation()], new MockPlaces([place("a")]));
   await setup.sessions.create("user-1", now);
-  await orchestrateAssistantTurn("user-1", {
+  const first = await orchestrateAssistantTurn("user-1", {
     action: "turn", sessionId, expectedRevision: 0, message: "Recommend", origin,
   }, setup.dependencies);
-  const stored = setup.sessions.value?.lastRecommendation;
-  assert.ok(stored);
+  assert.equal(first.status, "recommendation");
+  if (first.status !== "recommendation" || !setup.sessions.value) return;
+  const stored = structuredClone(first.recommendation);
+  setup.sessions.value.lastRecommendation = stored;
   const item = stored.mainResults[0] as typeof stored.mainResults[number] & {
     officialHalalCheckedAt?: string;
   };
@@ -991,7 +1149,35 @@ test("ambiguity returns clarification without running Google Places", async () =
   if (response.status === "clarification") {
     assert.equal(response.question, "How far should I search?");
   }
+  assert.equal(setup.sessions.commits[0].userMessage, "Somewhere not too far");
+  assert.equal(setup.sessions.commits[0].assistantMessage, "More information was requested.");
+  const resumed = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, setup.dependencies);
+  assert.equal(resumed.status, "session_loaded");
+  if (resumed.status === "session_loaded") {
+    assert.equal(resumed.messages[0].text, "Somewhere not too far");
+    assert.equal(resumed.messages[1].text, "More information was requested.");
+  }
   assert.equal(places.calls, 0);
+});
+
+test("accepted legacy snapshots never ground Gemini with restaurant data", async () => {
+  const places = new MockPlaces([place("legacy-place")]);
+  const setup = dependencies([interpretation(), interpretation()], places);
+  await setup.sessions.create("user-1", now);
+  const first = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 0, message: "Recommend somewhere", origin,
+  }, setup.dependencies);
+  assert.equal(first.status, "recommendation");
+  if (first.status !== "recommendation" || !setup.sessions.value) return;
+  const legacy = structuredClone(first.recommendation);
+  assert.notEqual(safeStoredRecommendation(legacy).recommendation, null);
+  setup.sessions.value.lastRecommendation = legacy;
+  await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 1, message: "Find more", origin,
+  }, setup.dependencies);
+  const call = setup.dependencies.transport.calls[1];
+  assert.deepEqual(call.grounding, {restaurants: []});
+  assert.doesNotMatch(JSON.stringify(call), /legacy-place/);
 });
 
 test("deterministic AHP conflict becomes a safe clarification", async () => {
@@ -1027,7 +1213,7 @@ test("deterministic AHP conflict becomes a safe clarification", async () => {
 });
 
 test("stale expected revision is rejected before another model call", async () => {
-  const setup = dependencies([interpretation()], new MockPlaces([place("a")]));
+  const setup = dependencies([interpretation()], new MockPlaces([place("outlet")]));
   await setup.sessions.create("user-1", now);
   await orchestrateAssistantTurn("user-1", {
     action: "turn", sessionId, expectedRevision: 0,
@@ -1085,7 +1271,7 @@ test("user-controlled deletion removes the authenticated user's session", async 
 });
 
 test("persisted chats can be listed and resumed after an app restart", async () => {
-  const setup = dependencies([interpretation()], new MockPlaces([place("a")]));
+  const setup = dependencies([interpretation()], new MockPlaces([place("outlet")]));
   await setup.sessions.create("user-1", now);
   await orchestrateAssistantTurn("user-1", {
     action: "turn", sessionId, expectedRevision: 0,
@@ -1106,6 +1292,7 @@ test("persisted chats can be listed and resumed after an app restart", async () 
   assert.equal(resumed.status, "session_loaded");
   if (resumed.status === "session_loaded") {
     assert.equal(resumed.messages.length, 2);
-    assert.equal(resumed.lastRecommendation?.mainResults[0]?.restaurant.placeId, "a");
+    assert.equal(resumed.lastRecommendation, null);
+    assert.equal(resumed.recommendationRefreshRequired, true);
   }
 });
