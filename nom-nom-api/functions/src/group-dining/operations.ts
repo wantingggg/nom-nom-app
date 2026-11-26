@@ -4,7 +4,6 @@ import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {validateGroupPreferences} from "./contract.js";
 
-const lifetimeMs = 24 * 60 * 60 * 1000;
 const maxMembers = 20;
 
 function text(value: unknown, max: number): string {
@@ -27,8 +26,8 @@ function groupId(value: unknown): string {
   return id;
 }
 
-function active(group: FirebaseFirestore.DocumentData | undefined, now: number): group is FirebaseFirestore.DocumentData {
-  return !!group && group.status === "open" && group.expiresAt instanceof Timestamp && group.expiresAt.toMillis() > now;
+function active(group: FirebaseFirestore.DocumentData | undefined): group is FirebaseFirestore.DocumentData {
+  return !!group && group.status === "open";
 }
 
 export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number): Promise<Record<string, unknown>> {
@@ -48,13 +47,12 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
     const ref = db.collection("groups").doc();
     const invite = db.collection("groupInvitations").doc(code);
     const createdAt = Timestamp.fromMillis(clock());
-    const expiresAt = Timestamp.fromMillis(createdAt.toMillis() + lifetimeMs);
     await db.runTransaction(async (tx) => {
       if ((await tx.get(invite)).exists) throw new HttpsError("aborted", "Please try creating the group again.");
       tx.create(ref, {name: title, hostUid: uid, hostName: name, location: {latitude: lat, longitude: lng, label}, code,
-        status: "open", memberCount: 1, readyCount: 0, allReady: false, version: 1, createdAt, expiresAt});
+        status: "open", memberCount: 1, readyCount: 0, allReady: false, version: 1, createdAt});
       tx.create(ref.collection("members").doc(uid), {name, ready: false, version: 0, joinedAt: createdAt});
-      tx.create(invite, {groupId: ref.id, expiresAt});
+      tx.create(invite, {groupId: ref.id});
     });
     return {groupId: ref.id};
   }
@@ -65,16 +63,14 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
     return db.runTransaction(async (tx) => {
       const invitation = await tx.get(invite);
       const id = invitation.data()?.groupId;
-      const inviteExpiry = invitation.data()?.expiresAt;
-      if (!invitation.exists || !(inviteExpiry instanceof Timestamp) ||
-          inviteExpiry.toMillis() <= clock() || typeof id !== "string" ||
+      if (!invitation.exists || typeof id !== "string" ||
           !/^[A-Za-z0-9_-]{20}$/.test(id)) {
         throw new HttpsError("not-found", "Invitation is invalid or expired.");
       }
       const ref = db.collection("groups").doc(id);
       const [snapshot, member] = await tx.getAll(ref, ref.collection("members").doc(uid));
       const group = snapshot.data();
-      if (!active(group, clock()) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or expired.");
+      if (!active(group) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or expired.");
       if (member.exists) return {groupId: id};
       if (group.memberCount >= maxMembers) throw new HttpsError("resource-exhausted", "The group is full.");
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
@@ -88,7 +84,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
   return db.runTransaction(async (tx) => {
     const [snapshot, member] = await tx.getAll(ref, memberRef);
     const group = snapshot.data();
-    if (!active(group, clock()) || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
+    if (!active(group) || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     if (action === "preferences") {
       let preferences;
       try {
@@ -96,7 +92,8 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       } catch (_) {
         throw new HttpsError("invalid-argument", "Please check your dining preferences.");
       }
-      tx.update(memberRef, {preferences, ready: true, version: (member.data()?.version ?? 0) + 1});
+      tx.set(ref.collection("privatePreferences").doc(uid), preferences);
+      tx.update(memberRef, {ready: true, version: (member.data()?.version ?? 0) + 1});
       const readyCount = group.readyCount + (member.data()?.ready === true ? 0 : 1);
       tx.update(ref, {readyCount, allReady: readyCount === group.memberCount, version: group.version + 1});
       return {groupId: id};
@@ -117,6 +114,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         tx.delete(db.collection("groupInvitations").doc(group.code));
       } else {
         tx.delete(memberRef);
+        tx.delete(ref.collection("privatePreferences").doc(uid));
         const memberCount = group.memberCount - 1;
         const readyCount = group.readyCount - (member.data()?.ready === true ? 1 : 0);
         tx.update(ref, {memberCount, readyCount, allReady: memberCount > 0 && readyCount === memberCount,

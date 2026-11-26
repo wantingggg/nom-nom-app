@@ -1,8 +1,9 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {strict as assert} from "node:assert";
 import {test} from "node:test";
-import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {Firestore} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
+import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
 
 const projectId = "demo-nomnom-group-phase1";
 const host = "127.0.0.1:18285";
@@ -64,11 +65,9 @@ test("transactions enforce membership, readiness, concurrency, closure and expir
   assert.notEqual(expiredCode, code);
   await Promise.all(Array.from({length: 2}, () => groupOperation(db, "duplicate", "Member", {action: "join", code: expiredCode}, now)));
   assert.equal((await expiredRef.get()).get("memberCount"), 2);
-  await db.collection("groupInvitations").doc(expiredCode).update({expiresAt: Timestamp.fromMillis(now - 1)});
-  await assert.rejects(groupOperation(db, "other", "Other", {action: "join", code: expiredCode}, now));
-  await db.collection("groupInvitations").doc(expiredCode).update({expiresAt: Timestamp.fromMillis(now + 10000)});
-  await expiredRef.update({expiresAt: Timestamp.fromMillis(now - 1)});
-  await assert.rejects(groupOperation(db, "other", "Other", {action: "join", code: expiredCode}, now));
+  await groupOperation(db, "other", "Other", {action: "join", code: expiredCode}, now + 10 * 86400000);
+  await cleanupClosedGroups(db, now + 10 * 86400000);
+  assert.equal((await expiredRef.get()).exists, true);
 });
 
 function token(uid: string): string {
@@ -79,6 +78,10 @@ function token(uid: string): string {
 test("rules permit only members to read group data and reject direct writes", {skip: !emulatorEnabled}, async () => {
   const created = await groupOperation(db, "rules-host", "Host", {action: "create", name: "Rules", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
   const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "rules-guest", "Guest", {action: "join", code}, now);
+  await groupOperation(db, "rules-guest", "Guest", {action: "preferences", groupId: id, preferences: prefs}, now);
   const base = `http://${host}/v1/projects/${projectId}/databases/(default)/documents`;
   const request = (path: string, uid?: string, method = "GET") => fetch(`${base}/${path}`, {
     method, headers: {...(uid ? {Authorization: `Bearer ${token(uid)}`} : {}), "Content-Type": "application/json"},
@@ -92,8 +95,80 @@ test("rules permit only members to read group data and reject direct writes", {s
   assert.equal((await request(`groups/${id}/members`, "rules-host")).status, 200);
   assert.equal((await request(`groups/${id}/members`, "outsider")).status, 403);
   assert.equal((await request("groups", "rules-host")).status, 403);
-  const code = (await db.collection("groups").doc(id).get()).get("code");
+  assert.equal((await request(`groups/${id}/privatePreferences/rules-guest`, "rules-guest")).status, 200);
+  assert.equal((await request(`groups/${id}/privatePreferences/rules-guest`, "rules-host")).status, 403);
+  assert.equal((await request(`groups/${id}/privatePreferences/rules-guest`, "outsider")).status, 403);
+  assert.equal((await request(`groups/${id}/privatePreferences`, "rules-guest")).status, 403);
+  assert.equal((await ref.collection("members").doc("rules-guest").get()).get("preferences"), undefined);
   assert.equal((await request(`groupInvitations/${code}`, "rules-host")).status, 403);
   assert.equal((await request(`groupInvitations/${code}`, "rules-host", "PATCH")).status, 403);
   assert.equal((await request("users/rules-host", "outsider")).status, 403);
+});
+
+test("cleanup keeps active groups and removes closed group descendants after seven days", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "cleanup-host", "Host", {action: "create", name: "Cleanup", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code") as string;
+  await groupOperation(db, "cleanup-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
+  await ref.collection("members").doc("cleanup-host").collection("nested").doc("child").set({value: true});
+  await cleanupClosedGroups(db, now + 10 * 86400000);
+  assert.equal((await ref.get()).exists, true);
+  await groupOperation(db, "cleanup-host", "Host", {action: "leave", groupId: ref.id}, now);
+  await db.collection("groupInvitations").doc(code).set({groupId: ref.id});
+  assert.equal((await ref.get()).get("closedAt").toMillis(), now);
+  await assert.rejects(groupOperation(db, "cleanup-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, now));
+  await cleanupClosedGroups(db, now + 7 * 86400000 - 1);
+  assert.equal((await ref.get()).exists, true);
+  // Simulate a previous run stopping after claiming the group.
+  await ref.update({status: "deleting"});
+  await cleanupClosedGroups(db, now + 7 * 86400000);
+  assert.equal((await ref.get()).exists, false);
+  assert.equal((await db.collection("groupInvitations").doc(code).get()).exists, false);
+  assert.equal((await ref.collection("privatePreferences").get()).empty, true);
+  assert.equal((await ref.collection("members").doc("cleanup-host").collection("nested").get()).empty, true);
+  await cleanupClosedGroups(db, now + 8 * 86400000);
+});
+
+test("cleanup resumes after a forced partial deletion failure", {skip: !emulatorEnabled}, async () => {
+  const past = now - 20 * 86400000;
+  const request = {action: "create", name: "Retry", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const closed = await groupOperation(db, "retry-host", "Host", request, past);
+  const active = await groupOperation(db, "retry-active", "Active", request, past);
+  const ref = db.collection("groups").doc(closed.groupId as string);
+  const activeRef = db.collection("groups").doc(active.groupId as string);
+  const code = (await ref.get()).get("code") as string;
+  await groupOperation(db, "retry-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, past);
+  await ref.collection("members").doc("retry-host").collection("nested").doc("child").set({test: true});
+  await groupOperation(db, "retry-host", "Host", {action: "leave", groupId: ref.id}, past);
+  await db.collection("groupInvitations").doc(code).set({groupId: ref.id});
+  let deleted = 0;
+  await assert.rejects(cleanupClosedGroups(db, now, async (collection) => {
+    await db.recursiveDelete(collection);
+    deleted++;
+    throw new Error("simulated interruption");
+  }), /simulated interruption/);
+  assert.equal(deleted, 1);
+  assert.equal((await ref.get()).get("status"), "deleting");
+  assert.equal((await activeRef.get()).get("status"), "open");
+  await assert.rejects(groupOperation(db, "retry-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, now));
+  await assert.rejects(groupOperation(db, "retry-new", "New", {action: "join", code}, now));
+  await cleanupClosedGroups(db, now);
+  assert.equal((await ref.get()).exists, false);
+  assert.equal((await ref.collection("members").get()).empty, true);
+  assert.equal((await ref.collection("privatePreferences").get()).empty, true);
+  assert.equal((await ref.collection("members").doc("retry-host").collection("nested").get()).empty, true);
+  assert.equal((await db.collection("groupInvitations").doc(code).get()).exists, false);
+  await cleanupClosedGroups(db, now);
+  assert.equal((await activeRef.get()).get("status"), "open");
+});
+
+test("group capacity admits twenty members and rejects the next", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "capacity-host", "Host", {action: "create", name: "Capacity", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code") as string;
+  for (let i = 0; i < 19; i++) await groupOperation(db, `capacity-${i}`, "Member", {action: "join", code}, now);
+  assert.equal((await ref.get()).get("memberCount"), 20);
+  await assert.rejects(groupOperation(db, "capacity-overflow", "Member", {action: "join", code}, now));
+  await groupOperation(db, "capacity-0", "Member", {action: "join", code}, now);
+  assert.equal((await ref.get()).get("memberCount"), 20);
 });

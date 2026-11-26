@@ -57,6 +57,7 @@ class FakeService implements GroupDiningService {
       StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
   final people =
       StreamController<QuerySnapshot<Map<String, dynamic>>>.broadcast();
+  final personal = StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
   final requests = <Map<String, dynamic>>[];
   Object? failure;
   String? remembered;
@@ -75,6 +76,8 @@ class FakeService implements GroupDiningService {
   @override
   Stream<QuerySnapshot<Map<String, dynamic>>> members(String groupId) =>
       people.stream;
+  @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> preferences(String groupId) => personal.stream;
   @override
   Future<String> call(Map<String, dynamic> data) async {
     requests.add(data);
@@ -100,16 +103,33 @@ Map<String, dynamic> group({
   'memberCount': count,
   'readyCount': ready,
   'allReady': all,
-  'expiresAt': Timestamp.fromDate(DateTime.now().add(const Duration(hours: 1))),
 };
 
 void main() {
+  testWidgets('edit opens only the current member private preferences stream', (tester) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService();
+    await tester.pumpWidget(MaterialApp(home: GroupRoomScreen(service: service, groupId: id)));
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true))); await tester.pump();
+    service.people.add(Members([Doc('host', {'name': 'Aina', 'ready': true})])); await tester.pump();
+    await tester.tap(find.text('Edit Preferences')); await tester.pump(); await tester.pump(const Duration(seconds: 1));
+    expect(service.personal.hasListener, isTrue);
+    service.personal.add(GroupDoc({'cuisineIds': ['japanese'], 'budgetPerPerson': 40, 'preferredDistanceKm': 5, 'halalRequired': true}));
+    await tester.pump(); await tester.pump();
+    expect(find.text('My Dining Preferences'), findsOneWidget);
+    expect(find.text('40'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    expect(service.personal.hasListener, isFalse);
+    await service.groups.close(); await service.people.close(); await service.personal.close();
+  });
   test('callable error codes are safely mapped', () {
     expect(
       groupError(
         FirebaseFunctionsException(code: 'not-found', message: 'private'),
       ),
-      'This invitation is invalid or expired.',
+      'This invitation is invalid or the group is closed.',
     );
     expect(
       groupError(
@@ -118,7 +138,7 @@ void main() {
           message: 'private',
         ),
       ),
-      'This group is closed, expired or unavailable.',
+      'This group is closed or unavailable.',
     );
     expect(
       groupError(Exception('private')),
@@ -276,10 +296,7 @@ void main() {
     await tester.ensureVisible(find.text('Save & Mark Ready'));
     await tester.tap(find.text('Save & Mark Ready'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('This group is closed, expired or unavailable.'),
-      findsOneWidget,
-    );
+    expect(find.text('This group is closed or unavailable.'), findsOneWidget);
     expect(service.requests.single['preferences'], {
       'cuisineIds': ['japanese'],
       'budgetPerPerson': 50.0,
@@ -315,7 +332,7 @@ void main() {
       await tester.tap(find.text('Join Group'));
       await tester.pumpAndSettle();
       expect(
-        find.text('This invitation is invalid or expired.'),
+        find.text('This invitation is invalid or the group is closed.'),
         findsOneWidget,
       );
     },
@@ -385,7 +402,7 @@ void main() {
       service.groups.add(GroupDoc(group(count: 2, ready: 1, status: 'closed')));
       await tester.pump();
       await tester.pump();
-      expect(find.text('This group is closed or expired.'), findsOneWidget);
+      expect(find.text('This group is closed.'), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
       expect(service.groups.hasListener, isFalse);
       expect(service.people.hasListener, isFalse);

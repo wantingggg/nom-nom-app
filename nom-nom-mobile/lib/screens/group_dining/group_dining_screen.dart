@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
@@ -14,9 +13,9 @@ String groupError(Object error) {
   if (error is FirebaseFunctionsException) {
     switch (error.code) {
       case 'not-found':
-        return 'This invitation is invalid or expired.';
+        return 'This invitation is invalid or the group is closed.';
       case 'permission-denied':
-        return 'This group is closed, expired or unavailable.';
+        return 'This group is closed or unavailable.';
       case 'resource-exhausted':
         return 'This group is full.';
       case 'unauthenticated':
@@ -58,13 +57,23 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
           .doc(id)
           .get(const GetOptions(source: Source.server));
       final data = doc.data();
-      final expiry = data?['expiresAt'];
-      if (data?['status'] == 'open' &&
-          expiry is Timestamp &&
-          expiry.toDate().isAfter(DateTime.now())) {
+      if (data?['status'] == 'open') {
         if (mounted) await _openRoom(id);
       } else {
         await service.remember(null);
+      }
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied' || e.code == 'not-found') {
+        await service.remember(null);
+        if (mounted) {
+          setState(() => error = 'Your previous group is no longer available.');
+        }
+        return;
+      }
+      if (mounted) {
+        setState(
+          () => error = 'Could not restore your group. Check your connection.',
+        );
       }
     } catch (_) {
       if (mounted) {
@@ -287,22 +296,8 @@ class GroupRoomScreen extends StatefulWidget {
 
 class _GroupRoomScreenState extends State<GroupRoomScreen> {
   bool busy = false;
-  Timer? expiryTimer;
   late final groupStream = widget.service.group(widget.groupId);
   late final memberStream = widget.service.members(widget.groupId);
-  @override
-  void initState() {
-    super.initState();
-    expiryTimer = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  @override
-  void dispose() {
-    expiryTimer?.cancel();
-    super.dispose();
-  }
 
   Future<void> action(String action) async {
     setState(() => busy = true);
@@ -347,11 +342,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
         if (group == null) {
           return const Center(child: Text('Group unavailable.'));
         }
-        final expiry = group['expiresAt'];
-        final active =
-            group['status'] == 'open' &&
-            expiry is Timestamp &&
-            expiry.toDate().isAfter(DateTime.now());
+        final active = group['status'] == 'open';
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: memberStream,
           builder: (context, memberSnap) {
@@ -392,6 +383,12 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         'Hosted by ${group['hostName'] ?? 'Member'}',
                         style: const TextStyle(color: AppTheme.mutedText),
                       ),
+                      if (group['location'] is Map &&
+                          (group['location'] as Map)['label'] is String)
+                        Text(
+                          (group['location'] as Map)['label'] as String,
+                          style: const TextStyle(color: AppTheme.mutedText),
+                        ),
                       const SizedBox(height: 16),
                       SelectableText('Group code: ${group['code'] ?? ''}'),
                       TextButton.icon(
@@ -421,7 +418,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                 ),
                 const SizedBox(height: 14),
                 if (!active)
-                  const Text('This group is closed or expired.')
+                  const Text('This group is closed.')
                 else ...[
                   _card(
                     Column(
@@ -435,8 +432,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         ),
                         const SizedBox(height: 12),
                         _button(
-                          own.isNotEmpty &&
-                                  own.first.data()['preferences'] != null
+                          own.isNotEmpty && own.first.data()['ready'] == true
                               ? 'Edit Preferences'
                               : 'Set Preferences',
                           busy || own.isEmpty
@@ -444,13 +440,42 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                               : () => Navigator.push(
                                   context,
                                   MaterialPageRoute(
-                                    builder: (_) => GroupPreferencesScreen(
-                                      service: widget.service,
-                                      groupId: widget.groupId,
-                                      initial:
-                                          own.first.data()['preferences']
-                                              as Map<String, dynamic>?,
-                                    ),
+                                    builder: (_) =>
+                                        StreamBuilder<
+                                          DocumentSnapshot<Map<String, dynamic>>
+                                        >(
+                                          stream: widget.service.preferences(
+                                            widget.groupId,
+                                          ),
+                                          builder: (context, snapshot) {
+                                            if (snapshot.hasError) {
+                                              return const Scaffold(
+                                                body: Center(
+                                                  child: Text(
+                                                    'Unable to load preferences.',
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                            if (!snapshot.hasData ||
+                                                snapshot
+                                                    .data!
+                                                    .metadata
+                                                    .isFromCache) {
+                                              return const Scaffold(
+                                                body: Center(
+                                                  child:
+                                                      CircularProgressIndicator(),
+                                                ),
+                                              );
+                                            }
+                                            return GroupPreferencesScreen(
+                                              service: widget.service,
+                                              groupId: widget.groupId,
+                                              initial: snapshot.data!.data(),
+                                            );
+                                          },
+                                        ),
                                   ),
                                 ),
                         ),

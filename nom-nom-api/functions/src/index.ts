@@ -1,5 +1,6 @@
 import {defineSecret} from "firebase-functions/params";
 import {HttpsError, onCall} from "firebase-functions/v2/https";
+import {onSchedule} from "firebase-functions/v2/scheduler";
 import * as logger from "firebase-functions/logger";
 import {getApps, initializeApp} from "firebase-admin/app";
 import {getAuth} from "firebase-admin/auth";
@@ -22,6 +23,7 @@ import {photoMetadata} from "./standard-recommendation/photo-metadata.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
 import {groupOperation} from "./group-dining/operations.js";
+import {cleanupClosedGroups} from "./group-dining/cleanup.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -43,6 +45,13 @@ const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
 const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
 const halalVerifications = new FirestoreHalalVerificationRepository(firestore);
+
+export const cleanupClosedGroupsV1 = onSchedule(
+  {region: "asia-southeast1", schedule: "every 24 hours", maxInstances: 1},
+  async () => {
+    await cleanupClosedGroups(firestore);
+  },
+);
 
 export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
   request,

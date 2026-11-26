@@ -20,6 +20,10 @@ service cloud.firestore {
         allow read: if member();
         allow write: if false;
       }
+      match /privatePreferences/{memberId} {
+        allow get: if member() && request.auth.uid == memberId;
+        allow list, write: if false;
+      }
     }
     match /groupInvitations/{code} {
       allow read, write: if false;

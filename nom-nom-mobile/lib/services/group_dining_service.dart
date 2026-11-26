@@ -51,4 +51,10 @@ class GroupDiningService {
       .doc(id)
       .collection('members')
       .snapshots(includeMetadataChanges: true);
+  Stream<DocumentSnapshot<Map<String, dynamic>>> preferences(String id) => db
+      .collection('groups')
+      .doc(id)
+      .collection('privatePreferences')
+      .doc(uid)
+      .snapshots(includeMetadataChanges: true);
 }
