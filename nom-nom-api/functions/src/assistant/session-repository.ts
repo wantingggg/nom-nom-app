@@ -12,6 +12,20 @@ export const ASSISTANT_SESSION_RETENTION_DAYS = 30;
 export class AssistantSessionNotFoundError extends Error {}
 export class AssistantSessionConflictError extends Error {}
 
+export interface StoredFollowupReference {
+  placeId: string;
+  generationId: string;
+  recommendationMessageId: string;
+}
+
+export function isStoredFollowupReference(value: unknown): value is StoredFollowupReference {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const ref = value as Record<string, unknown>;
+  const keys = ["placeId", "generationId", "recommendationMessageId"];
+  return Object.keys(ref).length === keys.length && keys.every((key) =>
+    typeof ref[key] === "string" && /^[A-Za-z0-9_-]{5,300}$/.test(ref[key] as string));
+}
+
 export interface AssistantSessionCommit {
   expectedRevision: number;
   state: AssistantConversationState;
@@ -19,6 +33,7 @@ export interface AssistantSessionCommit {
   userMessage: string;
   assistantMessage: string;
   responseKind: string;
+  followupReference?: StoredFollowupReference;
   now: Date;
 }
 
@@ -35,6 +50,9 @@ export interface AssistantSessionRepository {
     text: string;
     responseKind: string | null;
     createdAt: Date;
+    followupReference?: StoredFollowupReference;
+    messageId?: string;
+    recommendationGenerationId?: string;
   }>>;
   commit(
     userId: string,
@@ -134,6 +152,9 @@ export class FirestoreAssistantSessionRepository implements
     text: string;
     responseKind: string | null;
     createdAt: Date;
+    followupReference?: StoredFollowupReference;
+    messageId?: string;
+    recommendationGenerationId?: string;
   }>> {
     const snapshot = await this.sessions(userId).doc(sessionId)
       .collection("assistantMessages")
@@ -150,6 +171,12 @@ export class FirestoreAssistantSessionRepository implements
         responseKind: typeof data.responseKind === "string" ?
           data.responseKind : null,
         createdAt: date(data.createdAt, "message.createdAt"),
+        messageId: document.id,
+        ...(data.role === "assistant" && (data.responseKind === "recommendation" || data.responseKind === "no_results") &&
+          typeof data.recommendationGenerationId === "string" && /^[A-Za-z0-9_-]{5,300}$/.test(data.recommendationGenerationId) ?
+          {recommendationGenerationId: data.recommendationGenerationId} : {}),
+        ...(data.role === "assistant" && data.responseKind === "explanation" && isStoredFollowupReference(data.followupReference) ?
+          {followupReference: data.followupReference} : {}),
         order: typeof data.order === "number" ? data.order : 0,
       }];
     }).sort((left, right) =>
@@ -175,6 +202,16 @@ export class FirestoreAssistantSessionRepository implements
         throw new AssistantSessionConflictError(
           "The conversation was updated by another request.",
         );
+      }
+      if (value.followupReference !== undefined &&
+          (!isStoredFollowupReference(value.followupReference) || value.responseKind !== "explanation" ||
+           !isRecommendationReference(current.lastRecommendation) ||
+           !reference || reference.generationId !== current.lastRecommendation.generationId ||
+           reference.messageId !== current.lastRecommendation.messageId ||
+           value.followupReference.generationId !== current.lastRecommendation.generationId ||
+           value.followupReference.recommendationMessageId !== current.lastRecommendation.messageId ||
+           ![...current.lastRecommendation.mainPlaceIds, ...current.lastRecommendation.alternativePlaceIds].includes(value.followupReference.placeId))) {
+        throw new AssistantSessionConflictError("The recommendation reference changed.");
       }
       const isNewReference = reference && (!isRecommendationReference(current.lastRecommendation) ||
         current.lastRecommendation.generationId !== reference.generationId);
@@ -207,6 +244,8 @@ export class FirestoreAssistantSessionRepository implements
         role: "assistant",
         text: value.assistantMessage,
         responseKind: value.responseKind,
+        ...(isNewReference ? {recommendationGenerationId: reference.generationId} : {}),
+        ...(value.followupReference ? {followupReference: value.followupReference} : {}),
         order: 1,
         createdAt: value.now,
         expiresAt: next.expiresAt,

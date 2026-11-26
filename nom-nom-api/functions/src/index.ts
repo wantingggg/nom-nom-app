@@ -8,15 +8,20 @@ import {handleAccountDeletion} from "./account-deletion.js";
 import {
   GooglePlacesClient,
   FirestoreHalalVerificationRepository,
+} from "./recommendation/index.js";
+import {
+  GooglePlacesClient as StandardGooglePlacesClient,
   RecommendationProfileError,
   RecommendationRetrievalError,
   RecommendationValidationError,
   orchestrateRecommendation,
-  toPublicRecommendationResponse,
-} from "./recommendation/index.js";
+} from "./standard-recommendation/index.js";
+import {toPublicRecommendationResponse}
+  from "./standard-recommendation/public-response.js";
+import {photoMetadata} from "./standard-recommendation/photo-metadata.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
-import {usablePhotoSource} from "./recommendation/photo-metadata.js";
+import {groupOperation} from "./group-dining/operations.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -38,6 +43,16 @@ const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
 const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
 const halalVerifications = new FirestoreHalalVerificationRepository(firestore);
+
+export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
+  request,
+) => {
+  if (!request.auth) throw new HttpsError("unauthenticated", "Please sign in.");
+  const rawName = request.auth.token.name;
+  const name = typeof rawName === "string" && rawName.trim() ?
+    rawName.trim().slice(0, 60) : "Member";
+  return groupOperation(firestore, request.auth.uid, name, request.data);
+});
 
 /**
  * Writes only the approved non-sensitive assistant diagnostic fields.
@@ -239,7 +254,7 @@ export const recommendRestaurantsV1 = onCall(
               .doc(userId).get();
             return {exists: snapshot.exists, data: snapshot.data()};
           },
-          placesTransport: new GooglePlacesClient(
+          placesTransport: new StandardGooglePlacesClient(
             placesApiKey.value(),
             globalThis.fetch,
             {
@@ -689,13 +704,10 @@ export const nearbyRestaurants = onCall(
           priceLevel: place.priceLevel ?? null,
           priceRange: place.priceRange ?? null,
           photoName: place.photos?.[0]?.name ?? null,
-          photoGoogleMapsUri: usablePhotoSource(place.photos?.[0]),
+          photoGoogleMapsUri: photoMetadata(place.photos?.[0]).source,
           photoAttribution:
             place.photos?.[0]?.authorAttributions?.[0]?.displayName ?? null,
-          photoAttributions: (place.photos?.[0]?.authorAttributions ?? [])
-            .flatMap((author) => author.displayName ?
-              [{displayName: author.displayName,
-                uri: author.uri ?? null}] : []),
+          photoAttributions: photoMetadata(place.photos?.[0]).authors,
           primaryType: place.primaryType ?? null,
           types: place.types ?? [],
         }];
@@ -849,13 +861,10 @@ export const restaurantDetails = onCall(
         const attribution = photo.authorAttributions?.[0];
         return [{
           name: photo.name,
-          googleMapsUri: usablePhotoSource(photo),
+          googleMapsUri: photoMetadata(photo).source,
           attributionName: attribution?.displayName ?? null,
           attributionUri: attribution?.uri ?? null,
-          attributions: (photo.authorAttributions ?? []).flatMap((author) =>
-            author.displayName ?
-              [{displayName: author.displayName,
-                uri: author.uri ?? null}] : []),
+          attributions: photoMetadata(photo).authors,
         }];
       }),
       reviews: (place.reviews ?? []).map((review) => ({

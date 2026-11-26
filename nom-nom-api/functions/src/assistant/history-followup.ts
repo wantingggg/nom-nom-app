@@ -56,9 +56,9 @@ export function currentPlaceFacts(place: CurrentPlace): string[] {
   const labels = [...new Set(place.types.map((type) => cuisines.get(type)).filter((label): label is string => label !== undefined))];
   const prices = new Map(Object.entries({PRICE_LEVEL_FREE: "free", PRICE_LEVEL_INEXPENSIVE: "inexpensive", PRICE_LEVEL_MODERATE: "moderate", PRICE_LEVEL_EXPENSIVE: "expensive", PRICE_LEVEL_VERY_EXPENSIVE: "very expensive"}));
   return [
-    ...(labels.length ? [`Google currently lists cuisine categories: ${labels.join(", ")}.`] : []),
-    ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? [`Current Google rating: ${place.rating.toFixed(1)} out of 5.`] : []),
-    ...(place.priceLevel && prices.has(place.priceLevel) ? [`Current Google price category: ${prices.get(place.priceLevel)}; this is not a guaranteed meal price.`] : []),
+    ...(labels.length ? [`Google lists it as ${labels.join(" and ")}.`] : []),
+    ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? [`Its current Google rating is ${place.rating.toFixed(1)} out of 5.`] : []),
+    ...(place.priceLevel && prices.has(place.priceLevel) ? [`Google currently lists its price category as ${prices.get(place.priceLevel)}.`] : []),
   ];
 }
 

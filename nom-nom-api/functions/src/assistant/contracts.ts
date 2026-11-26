@@ -189,6 +189,7 @@ export interface AssistantSessionMessage {
   text: string;
   createdAt: string;
   responseKind: string | null;
+  explanation?: AssistantGroundedExplanation;
 }
 
 export type AssistantTurnResponse =

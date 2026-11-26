@@ -1,0 +1,106 @@
+import {
+  InterpretedPreferences,
+  RestaurantCandidate,
+  SearchOrigin,
+} from "../contracts.js";
+
+export type RetrievalMode = "directory" | "ai";
+export type PlacesSearchKind = "nearby" | "text";
+export type NearbyRankPreference = "DISTANCE" | "POPULARITY";
+
+export interface RecommendationRetrievalRequest {
+  mode: RetrievalMode;
+  preferences: InterpretedPreferences;
+  searchQuery?: string | null;
+  languageCode?: string;
+  regionCode?: string;
+}
+
+export interface RetrievalConfig {
+  defaultDiscoveryRadiusMeters: number;
+  maximumDiscoveryRadiusMeters: number;
+  directoryMaximumCalls: number;
+  aiMaximumCalls: number;
+  targetUniqueCandidates: number;
+  resultsPerCall: number;
+}
+
+export interface NearbySearchBody {
+  includedTypes: string[];
+  maxResultCount: number;
+  locationRestriction: {
+    circle: {
+      center: {latitude: number; longitude: number};
+      radius: number;
+    };
+  };
+  rankPreference: NearbyRankPreference;
+  languageCode?: string;
+  regionCode?: string;
+}
+
+export interface TextSearchBody {
+  textQuery: string;
+  pageSize: number;
+  locationBias: {
+    circle: {
+      center: {latitude: number; longitude: number};
+      radius: number;
+    };
+  };
+  includedType?: string;
+  strictTypeFiltering?: boolean;
+  pageToken?: string;
+  languageCode?: string;
+  regionCode?: string;
+}
+
+export interface RetrievalStrategy {
+  id: string;
+  kind: PlacesSearchKind;
+  nearbyBody?: NearbySearchBody;
+  textBody?: TextSearchBody;
+}
+
+export interface GooglePlacesPage {
+  places?: unknown[];
+  nextPageToken?: string;
+}
+
+export interface PlacesTransport {
+  searchNearby(body: NearbySearchBody, fieldMask: string, signal?: AbortSignal):
+    Promise<GooglePlacesPage>;
+  searchText(body: TextSearchBody, fieldMask: string, signal?: AbortSignal):
+    Promise<GooglePlacesPage>;
+}
+
+export interface RetrievalCallRecord {
+  strategyId: string;
+  kind: PlacesSearchKind;
+  page: number;
+  received: number;
+  uniqueAdded: number;
+}
+
+export interface RecommendationRetrievalResult {
+  origin: SearchOrigin;
+  radiusMeters: number;
+  candidates: RestaurantCandidate[];
+  callsUsed: number;
+  maximumCalls: number;
+  targetReached: boolean;
+  calls: RetrievalCallRecord[];
+  coverage: {
+    requestedRadiusMeters: number;
+    appliedRadiusMeters: number;
+    googleNearbyRadiusCapMeters: number;
+    radiusWasCapped: boolean;
+  };
+  limitations: RetrievalLimitation[];
+}
+
+export type RetrievalLimitation =
+  | "google_nearby_radius_capped"
+  | "google_listed_halal_not_jakim_certification"
+  | "halal_verification_unavailable"
+  | "halal_type_discovery_not_exhaustive";

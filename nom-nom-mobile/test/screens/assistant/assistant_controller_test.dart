@@ -23,6 +23,29 @@ class _QueueClient implements AssistantCallableClient {
 }
 
 void main() {
+  test('resume preserves reconstructed explanations in message order', () async {
+    final client = _QueueClient()..responses.add({
+      'status': 'session_loaded', 'session': _session(2),
+      'recommendationRefreshRequired': true,
+      'messages': [
+        {'role': 'user', 'text': 'Tell me more about the first restaurant.',
+          'createdAt': '2026-11-17T10:00:00.000Z'},
+        {'role': 'assistant', 'text': 'Current details', 'responseKind': 'explanation',
+          'createdAt': '2026-11-17T10:00:01.000Z',
+          'explanation': {'kind': 'restaurant', 'title': 'Current details',
+            'placeId': 'place-one', 'points': ['It serves Japanese food.']}},
+        {'role': 'assistant', 'text': 'Earlier explanation unavailable.',
+          'responseKind': 'explanation', 'createdAt': '2026-11-17T10:00:02.000Z'},
+      ],
+    });
+    final controller = AssistantController(_service(client));
+    await controller.resume('123e4567-e89b-42d3-a456-426614174000');
+    expect(controller.entries, hasLength(3));
+    expect(controller.entries[1].explanation?.placeId, 'place-one');
+    expect(controller.entries[1].explanation?.points, ['It serves Japanese food.']);
+    expect(controller.entries[2].text, 'Earlier explanation unavailable.');
+    expect(controller.entries[2].explanation, isNull);
+  });
   test('null migrated recommendation does not restore a card', () async {
     final client = _QueueClient()
       ..responses.add({

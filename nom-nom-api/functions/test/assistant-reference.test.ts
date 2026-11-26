@@ -54,6 +54,13 @@ test("Firestore writer associates a new reference once and preserves it across t
   await repository.commit("user", "session", {...commit, expectedRevision: 1});
   assert.notEqual(writes[3].id, "message-1");
   assert.deepEqual(stored.lastRecommendation, reference);
+  assert.equal(writes[1].value.recommendationGenerationId, "generation-1");
+  const followupReference = {placeId: "place-one", generationId: "generation-1", recommendationMessageId: "message-1"};
+  await repository.commit("user", "session", {...commit, expectedRevision: 2,
+    responseKind: "explanation", assistantMessage: "An explanation was provided.", followupReference});
+  assert.deepEqual(writes[5].value.followupReference, followupReference);
+  await assert.rejects(repository.commit("user", "session", {...commit, expectedRevision: 3,
+    responseKind: "explanation", followupReference: {...followupReference, placeId: "other-place"}}));
 });
 
 test("malformed or contaminated references are never accepted", () => {

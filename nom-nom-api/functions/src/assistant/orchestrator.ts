@@ -15,6 +15,7 @@ import {
 import {
   AssistantGroundedExplanation,
   AssistantSessionRecord,
+  AssistantSessionMessage,
   AssistantSessionSummary,
   AssistantTurnRequest,
   AssistantTurnResponse,
@@ -29,6 +30,7 @@ import {
   AssistantSessionConflictError,
   AssistantSessionNotFoundError,
   AssistantSessionRepository,
+  isStoredFollowupReference,
 } from "./session-repository.js";
 import {interpretAssistantMessage} from "./transport.js";
 import {
@@ -339,6 +341,33 @@ function assistantMessage(response: AssistantTurnResponse): string {
   }
 }
 
+function currentFollowupExplanation(
+  result: Awaited<ReturnType<typeof answerHistoryQuestion>>, message: string, includeHalal: boolean,
+): AssistantGroundedExplanation | null {
+  if (!result.place) return null;
+  const facts = currentPlaceFacts(result.place);
+  return {
+    kind: "restaurant_reason", title: result.place.name, placeId: result.place.id,
+    points: [
+      "Here's what I can tell you from the current details.",
+      ...facts,
+      ...(facts.length ? [] : ["Current cuisine, rating and price details aren't available."]),
+      ...(/\b(why|rank|match|score)\b/i.test(message) ? ["These current details don't establish the original ranking reasons or Match score."] : []),
+      ...(includeHalal ? [result.registryUnavailable ? "I couldn't check the official Halal directory right now." :
+        result.official ? "It was listed in Malaysia's Official Halal Directory when last checked; its status may have changed." :
+          "I can't confirm official Halal certification for this restaurant."] : []),
+    ],
+  };
+}
+
+async function halalPreference(userId: string, dependencies: AssistantOrchestratorDependencies): Promise<boolean> {
+  try {
+    return parseSavedProfilePreferences(await dependencies.recommendation.loadProfile(userId)).halalRequired === true;
+  } catch (_) {
+    return true;
+  }
+}
+
 function mapFailure(error: unknown): never {
   if (error instanceof AssistantSessionConflictError ||
       error instanceof AssistantSessionNotFoundError ||
@@ -400,20 +429,55 @@ export async function orchestrateAssistantTurn(
     if (session === null || session.expiresAt.getTime() <= now.getTime()) {
       throw new AssistantSessionNotFoundError();
     }
+    const savedSession = session;
     const stored = safeStoredRecommendation(session.lastRecommendation);
     const messages = await dependencies.sessions.loadMessages(
       userId,
       request.sessionId,
       100,
     );
+    const profileHalal = messages.some((message) => message.followupReference) ? await halalPreference(userId, dependencies) : false;
+    const restoreDeadline = Date.now() + 12000;
+    const restored: AssistantSessionMessage[] = new Array(messages.length);
+    let nextMessage = 0;
+    const restoreMessage = async (index: number): Promise<AssistantSessionMessage> => {
+      const message = messages[index];
+      const {followupReference, messageId, recommendationGenerationId, ...base} = message;
+      void messageId; void recommendationGenerationId;
+      const text = safeHistoryText(message.role, message.text);
+      if (message.role !== "assistant" || message.responseKind !== "explanation") {
+        return {...base, text, createdAt: message.createdAt.toISOString()};
+      }
+      const group = messages.slice(0, index).find((item) => item.messageId === followupReference?.recommendationMessageId &&
+        item.role === "assistant" && (item.responseKind === "recommendation" || item.responseKind === "no_results"));
+      const currentReference = savedSession.lastRecommendation;
+      const matchesCurrent = isStoredFollowupReference(followupReference) && isRecommendationReference(currentReference) &&
+        currentReference.generationId === followupReference?.generationId &&
+        currentReference.messageId === followupReference?.recommendationMessageId &&
+        [...currentReference.mainPlaceIds, ...currentReference.alternativePlaceIds].includes(followupReference.placeId);
+      if (!isStoredFollowupReference(followupReference) || !dependencies.history || !group ||
+          (group.recommendationGenerationId !== followupReference.generationId && !matchesCurrent) || Date.now() >= restoreDeadline) {
+        return {...base, text: "Earlier explanation unavailable.", createdAt: message.createdAt.toISOString()};
+      }
+      const prompt = index > 0 && messages[index - 1].role === "user" ? messages[index - 1].text : "";
+      const reference = {kind: "recommendation_reference" as const, version: 1 as const,
+        generationId: followupReference.generationId, messageId: followupReference.recommendationMessageId,
+        mainPlaceIds: [followupReference.placeId], alternativePlaceIds: []};
+      const result = await answerHistoryQuestion(reference, {ordinal: 1}, dependencies.history, now);
+      const explanation = currentFollowupExplanation(result, prompt, profileHalal || savedSession.state.hard.halalRequired === true || /\bhalal\b/i.test(prompt));
+      return {...base, text: explanation?.title ?? "Earlier restaurant details are unavailable.",
+        ...(explanation ? {explanation} : {}), createdAt: message.createdAt.toISOString()};
+    };
+    await Promise.all(Array.from({length: Math.min(6, messages.length)}, async () => {
+      while (nextMessage < messages.length) {
+        const index = nextMessage++;
+        restored[index] = await restoreMessage(index);
+      }
+    }));
     return {
       status: "session_loaded",
       session: summary(session),
-      messages: messages.map((message) => ({
-        ...message,
-        text: safeHistoryText(message.role, message.text),
-        createdAt: message.createdAt.toISOString(),
-      })),
+      messages: restored,
       lastRecommendation: stored.recommendation,
       ...(stored.refreshRequired ? {
         recommendationRefreshRequired: true,
@@ -457,6 +521,7 @@ export async function orchestrateAssistantTurn(
     }
     if (historyTarget !== null && dependencies.history !== undefined &&
         isRecommendationReference(loadedSession.lastRecommendation)) {
+      const profileHalal = await halalPreference(userId, dependencies);
       const result = await answerHistoryQuestion(loadedSession.lastRecommendation,
         historyTarget, dependencies.history, now);
       const body: SessionTurnResponseBody = result.place === undefined ? {
@@ -467,21 +532,18 @@ export async function orchestrateAssistantTurn(
         issues: [],
       } : {
         status: "explanation",
-        explanation: {
-          kind: "restaurant_reason", title: result.place.name, placeId: result.place.id,
-          points: ["These are current details, not the original ranking reasons or Match score.",
-            ...currentPlaceFacts(result.place),
-            result.registryUnavailable ? "I couldn't check the official Halal directory evidence right now." :
-              result.official ? "Listed in Malaysia's Official Halal Directory when last checked; status may have changed." :
-                "Current official Halal evidence could not be confirmed.",
-            ...(result.google ? ["Google lists this restaurant as Halal; this is not official certification."] : [])],
-        },
+        explanation: currentFollowupExplanation(result, request.message,
+          profileHalal || session.state.hard.halalRequired === true || /\bhalal\b/i.test(request.message))!,
       };
       const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
       const committed = await dependencies.sessions.commit(userId, session.sessionId, {
         expectedRevision: request.expectedRevision, state: session.state,
         lastRecommendation: loadedSession.lastRecommendation, userMessage: request.message,
         assistantMessage: assistantMessage(provisional), responseKind: provisional.status, now,
+        ...(body.status === "explanation" && result.place ? {followupReference: {
+          placeId: result.place.id, generationId: loadedSession.lastRecommendation.generationId,
+          recommendationMessageId: loadedSession.lastRecommendation.messageId,
+        }} : {}),
       });
       return {...body, session: summary(committed)} as AssistantTurnResponse;
     }

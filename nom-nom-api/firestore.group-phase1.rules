@@ -1,0 +1,28 @@
+// Candidate merged with the deployed cloud.firestore ruleset
+// 868a5cbd-f5c2-44a6-9f17-de1bf0b7bfdd. Recheck before any deployment.
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{userId} {
+      allow read, write:
+        if request.auth != null
+        && request.auth.uid == userId;
+    }
+    match /groups/{groupId} {
+      function member() {
+        return request.auth != null &&
+          exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+      }
+      allow get: if member();
+      allow list, write: if false;
+      match /members/{memberId} {
+        allow read: if member();
+        allow write: if false;
+      }
+    }
+    match /groupInvitations/{code} {
+      allow read, write: if false;
+    }
+  }
+}

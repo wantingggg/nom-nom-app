@@ -13,6 +13,7 @@ import '../home/home_screen.dart';
 import '../directory/directory_screen.dart';
 import '../favourites/favourites_screen.dart';
 import '../assistant/assistant_screen.dart';
+import '../group_dining/group_dining_screen.dart';
 
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
@@ -314,6 +315,16 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
               const _SectionLabel(title: 'Your recommendations'),
               _MenuGroup(
                 children: [
+                  _ProfileMenuItem(
+                    icon: Icons.group_outlined,
+                    title: 'Group Dining',
+                    subtitle: 'Host or join a group',
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const GroupDiningScreen(),
+                      ),
+                    ),
+                  ),
                   _ProfileMenuItem(
                     icon: Icons.restaurant_outlined,
                     title: 'Food Preferences',

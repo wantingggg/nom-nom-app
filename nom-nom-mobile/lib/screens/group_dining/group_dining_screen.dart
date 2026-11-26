@@ -1,0 +1,643 @@
+import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:cloud_functions/cloud_functions.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../models/malaysian_area.dart';
+import '../../models/restaurant_cuisine.dart';
+import '../../services/group_dining_service.dart';
+import '../../theme/app_theme.dart';
+import '../../widgets/nom_nom_mascot.dart';
+import '../home/location_picker_screen.dart';
+
+String groupError(Object error) {
+  if (error is FirebaseFunctionsException) {
+    switch (error.code) {
+      case 'not-found':
+        return 'This invitation is invalid or expired.';
+      case 'permission-denied':
+        return 'This group is closed, expired or unavailable.';
+      case 'resource-exhausted':
+        return 'This group is full.';
+      case 'unauthenticated':
+        return 'Please sign in again.';
+      case 'invalid-argument':
+        return 'Please check your details and try again.';
+    }
+  }
+  return 'Could not connect. Please try again.';
+}
+
+class GroupDiningScreen extends StatefulWidget {
+  const GroupDiningScreen({super.key, this.service});
+  final GroupDiningService? service;
+  @override
+  State<GroupDiningScreen> createState() => _GroupDiningScreenState();
+}
+
+class _GroupDiningScreenState extends State<GroupDiningScreen> {
+  late final GroupDiningService service =
+      widget.service ?? GroupDiningService();
+  final name = TextEditingController();
+  final code = TextEditingController();
+  MalaysianArea? area;
+  bool busy = false;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    try {
+      final id = await service.savedGroup();
+      if (id == null) return;
+      final doc = await service.db
+          .collection('groups')
+          .doc(id)
+          .get(const GetOptions(source: Source.server));
+      final data = doc.data();
+      final expiry = data?['expiresAt'];
+      if (data?['status'] == 'open' &&
+          expiry is Timestamp &&
+          expiry.toDate().isAfter(DateTime.now())) {
+        if (mounted) await _openRoom(id);
+      } else {
+        await service.remember(null);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = 'Could not restore your group. Check your connection.',
+        );
+      }
+    }
+  }
+
+  Future<void> _openRoom(String id) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GroupRoomScreen(service: service, groupId: id),
+      ),
+    );
+  }
+
+  Future<void> _submit(bool host) async {
+    if (busy) return;
+    if (host && (name.text.trim().isEmpty || area == null)) {
+      setState(() => error = 'Enter a group name and choose a location.');
+      return;
+    }
+    if (!host && !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(code.text.trim())) {
+      setState(() => error = 'Enter the 32-character invitation code.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final id = await service.call(
+        host
+            ? {
+                'action': 'create',
+                'name': name.text.trim(),
+                'location': {
+                  'latitude': area!.latitude,
+                  'longitude': area!.longitude,
+                  'label': area!.name,
+                },
+              }
+            : {'action': 'join', 'code': code.text.trim()},
+      );
+      await service.remember(id);
+      if (mounted) await _openRoom(id);
+    } catch (e) {
+      if (mounted) setState(() => error = groupError(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    code.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.background,
+    appBar: AppBar(
+      title: const Text('Group Dining'),
+      backgroundColor: AppTheme.background,
+    ),
+    body: ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        Row(
+          children: [
+            const NomNomProfileMascot(size: 38),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Cozy Group Dining Room',
+                style: AppTheme.brandName.copyWith(fontSize: 22),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(error!, style: const TextStyle(color: Colors.red)),
+          ),
+        _card(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _heading('Host a Group', Icons.add, const Color(0xFFFFF1BD)),
+              const SizedBox(height: 16),
+              TextField(
+                controller: name,
+                maxLength: 60,
+                decoration: const InputDecoration(labelText: 'Group name'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final selected = await Navigator.of(context)
+                            .push<LocationPickerSelection>(
+                              MaterialPageRoute(
+                                builder: (_) => LocationPickerScreen(
+                                  selectedArea: area?.name ?? '',
+                                  useCurrentLocation: false,
+                                ),
+                              ),
+                            );
+                        if (selected?.area != null && mounted) {
+                          setState(() => area = selected!.area);
+                        }
+                        if (selected?.useCurrentLocation == true && mounted) {
+                          setState(
+                            () => error =
+                                'Please choose an area for the shared location.',
+                          );
+                        }
+                      },
+                icon: const Icon(Icons.location_on_outlined),
+                label: Text(area?.name ?? 'Choose shared location'),
+              ),
+              const SizedBox(height: 12),
+              _button(
+                busy ? 'Please wait...' : 'Create Group',
+                busy ? null : () => _submit(true),
+              ),
+            ],
+          ),
+          const Color(0xFFFFD66B),
+        ),
+        const SizedBox(height: 14),
+        _card(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _heading(
+                'Join a Table',
+                Icons.confirmation_number_outlined,
+                const Color(0xFFE6FAEF),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: code,
+                textCapitalization: TextCapitalization.characters,
+                maxLength: 32,
+                decoration: const InputDecoration(labelText: 'Invitation code'),
+              ),
+              const SizedBox(height: 12),
+              _button(
+                busy ? 'Please wait...' : 'Join Group',
+                busy ? null : () => _submit(false),
+                color: const Color(0xFF008059),
+              ),
+            ],
+          ),
+          const Color(0xFF9CEBC9),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _card(Widget child, [Color border = const Color(0xFFE3EAF1)]) =>
+    Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: border),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Material(color: Colors.transparent, child: child),
+    );
+Widget _heading(String title, IconData icon, Color color) => Row(
+  children: [
+    Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(icon, color: AppTheme.brown),
+    ),
+    const SizedBox(width: 12),
+    Expanded(
+      child: Text(title, style: AppTheme.brandName.copyWith(fontSize: 19)),
+    ),
+  ],
+);
+Widget _button(
+  String text,
+  VoidCallback? onPressed, {
+  Color color = const Color(0xFF773009),
+}) => FilledButton(
+  onPressed: onPressed,
+  style: FilledButton.styleFrom(
+    backgroundColor: color,
+    padding: const EdgeInsets.symmetric(vertical: 14),
+  ),
+  child: Text(text),
+);
+
+class GroupRoomScreen extends StatefulWidget {
+  const GroupRoomScreen({
+    super.key,
+    required this.service,
+    required this.groupId,
+  });
+  final GroupDiningService service;
+  final String groupId;
+  @override
+  State<GroupRoomScreen> createState() => _GroupRoomScreenState();
+}
+
+class _GroupRoomScreenState extends State<GroupRoomScreen> {
+  bool busy = false;
+  Timer? expiryTimer;
+  late final groupStream = widget.service.group(widget.groupId);
+  late final memberStream = widget.service.members(widget.groupId);
+  @override
+  void initState() {
+    super.initState();
+    expiryTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    expiryTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> action(String action) async {
+    setState(() => busy = true);
+    try {
+      await widget.service.call({'action': action, 'groupId': widget.groupId});
+      if (action == 'leave') {
+        await widget.service.remember(null);
+        if (mounted) Navigator.pop(context);
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(groupError(e))));
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.background,
+    appBar: AppBar(
+      title: const Text('Group Room'),
+      backgroundColor: AppTheme.background,
+    ),
+    body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: groupStream,
+      builder: (context, groupSnap) {
+        if (groupSnap.hasError) {
+          return const Center(
+            child: Text(
+              'Group unavailable. Check your connection or membership.',
+            ),
+          );
+        }
+        if (!groupSnap.hasData) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        final group = groupSnap.data!.data();
+        if (group == null) {
+          return const Center(child: Text('Group unavailable.'));
+        }
+        final expiry = group['expiresAt'];
+        final active =
+            group['status'] == 'open' &&
+            expiry is Timestamp &&
+            expiry.toDate().isAfter(DateTime.now());
+        return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: memberStream,
+          builder: (context, memberSnap) {
+            if (memberSnap.hasError) {
+              return const Center(child: Text('Unable to load members.'));
+            }
+            if (!memberSnap.hasData) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            final members = memberSnap.data!.docs;
+            final own = members
+                .where((m) => m.id == widget.service.uid)
+                .toList();
+            final consistent =
+                !groupSnap.data!.metadata.isFromCache &&
+                !memberSnap.data!.metadata.isFromCache &&
+                members.length == group['memberCount'] &&
+                members.where((m) => m.data()['ready'] == true).length ==
+                    group['readyCount'];
+            final ready =
+                active &&
+                consistent &&
+                members.isNotEmpty &&
+                members.every((m) => m.data()['ready'] == true) &&
+                group['allReady'] == true;
+            return ListView(
+              padding: const EdgeInsets.all(20),
+              children: [
+                _card(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        group['name'] as String? ?? 'Group',
+                        style: AppTheme.brandName.copyWith(fontSize: 22),
+                      ),
+                      Text(
+                        'Hosted by ${group['hostName'] ?? 'Member'}',
+                        style: const TextStyle(color: AppTheme.mutedText),
+                      ),
+                      const SizedBox(height: 16),
+                      SelectableText('Group code: ${group['code'] ?? ''}'),
+                      TextButton.icon(
+                        onPressed: () {
+                          Clipboard.setData(
+                            ClipboardData(text: group['code'] as String? ?? ''),
+                          );
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Code copied')),
+                          );
+                        },
+                        icon: const Icon(Icons.copy),
+                        label: const Text('Copy Code'),
+                      ),
+                      OutlinedButton(
+                        onPressed: busy || !active
+                            ? null
+                            : () => action('leave'),
+                        child: Text(
+                          group['hostUid'] == widget.service.uid
+                              ? 'Close & Leave Group'
+                              : 'Leave Group',
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                if (!active)
+                  const Text('This group is closed or expired.')
+                else ...[
+                  _card(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          own.isNotEmpty && own.first.data()['ready'] == true
+                              ? 'Your preferences are ready'
+                              : 'Set your dining preferences',
+                          style: AppTheme.brandName.copyWith(fontSize: 18),
+                        ),
+                        const SizedBox(height: 12),
+                        _button(
+                          own.isNotEmpty &&
+                                  own.first.data()['preferences'] != null
+                              ? 'Edit Preferences'
+                              : 'Set Preferences',
+                          busy || own.isEmpty
+                              ? null
+                              : () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => GroupPreferencesScreen(
+                                      service: widget.service,
+                                      groupId: widget.groupId,
+                                      initial:
+                                          own.first.data()['preferences']
+                                              as Map<String, dynamic>?,
+                                    ),
+                                  ),
+                                ),
+                        ),
+                        if (own.isNotEmpty && own.first.data()['ready'] == true)
+                          TextButton(
+                            onPressed: busy ? null : () => action('unready'),
+                            child: const Text('Change to Not Ready'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text(
+                    'Group Members',
+                    style: AppTheme.brandName.copyWith(fontSize: 18),
+                  ),
+                  const SizedBox(height: 8),
+                  ...members.map(
+                    (member) => ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const NomNomProfileMascot(size: 36),
+                      title: Text(member.data()['name'] as String? ?? 'Member'),
+                      trailing: Text(
+                        member.data()['ready'] == true ? 'Ready' : 'Not Ready',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    !consistent
+                        ? 'Syncing group status...'
+                        : ready
+                        ? 'All members are ready for matching'
+                        : 'Waiting for all members to be ready',
+                    style: const TextStyle(color: AppTheme.mutedText),
+                  ),
+                ],
+              ],
+            );
+          },
+        );
+      },
+    ),
+  );
+}
+
+class GroupPreferencesScreen extends StatefulWidget {
+  const GroupPreferencesScreen({
+    super.key,
+    required this.service,
+    required this.groupId,
+    this.initial,
+  });
+  final GroupDiningService service;
+  final String groupId;
+  final Map<String, dynamic>? initial;
+  @override
+  State<GroupPreferencesScreen> createState() => _GroupPreferencesScreenState();
+}
+
+class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
+  late final Set<String> cuisines =
+      (widget.initial?['cuisineIds'] as List<dynamic>? ?? [])
+          .whereType<String>()
+          .toSet();
+  late final budget = TextEditingController(
+    text: widget.initial?['budgetPerPerson']?.toString() ?? '',
+  );
+  late final distance = TextEditingController(
+    text: widget.initial?['preferredDistanceKm']?.toString() ?? '',
+  );
+  late bool halal = widget.initial?['halalRequired'] == true;
+  bool busy = false;
+  String? error;
+  Future<void> save() async {
+    final b = double.tryParse(budget.text);
+    final d = double.tryParse(distance.text);
+    if (cuisines.isEmpty ||
+        b == null ||
+        !b.isFinite ||
+        b <= 0 ||
+        d == null ||
+        !d.isFinite ||
+        d <= 0) {
+      setState(
+        () => error = 'Choose a cuisine and enter a valid budget and distance.',
+      );
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.service.call({
+        'action': 'preferences',
+        'groupId': widget.groupId,
+        'preferences': {
+          'cuisineIds': cuisines.toList(),
+          'budgetPerPerson': b,
+          'preferredDistanceKm': d,
+          'halalRequired': halal,
+        },
+      });
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (mounted) setState(() => error = groupError(e));
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    budget.dispose();
+    distance.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.background,
+    appBar: AppBar(
+      title: const Text('My Dining Preferences'),
+      backgroundColor: AppTheme.background,
+    ),
+    body: ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        _card(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Cuisine', style: AppTheme.brandName.copyWith(fontSize: 18)),
+              Wrap(
+                spacing: 8,
+                children: RestaurantCuisineClassifier.preferenceCuisines
+                    .map(
+                      (c) => FilterChip(
+                        label: Text(c.label),
+                        selected: cuisines.contains(c.id),
+                        onSelected: busy
+                            ? null
+                            : (selected) => setState(() {
+                                if (selected) {
+                                  cuisines.add(c.id);
+                                } else {
+                                  cuisines.remove(c.id);
+                                }
+                              }),
+                      ),
+                    )
+                    .toList(),
+              ),
+              TextField(
+                controller: budget,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Budget per person (RM)',
+                ),
+              ),
+              TextField(
+                controller: distance,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: const InputDecoration(
+                  labelText: 'Preferred distance (km)',
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Halal Required'),
+                value: halal,
+                onChanged: busy ? null : (v) => setState(() => halal = v),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (error != null)
+          Text(error!, style: const TextStyle(color: Colors.red)),
+        const SizedBox(height: 12),
+        _button(busy ? 'Saving...' : 'Save & Mark Ready', busy ? null : save),
+      ],
+    ),
+  );
+}

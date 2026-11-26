@@ -271,8 +271,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
             padding: EdgeInsets.only(top: 16),
             child: _Bubble(
               text:
-                  'Previous recommendation details are unavailable. '
-                  'You can ask why the first restaurant was recommended or request new suggestions.',
+                  'Earlier recommendation cards are unavailable. '
+                  'You can ask about your latest recommendations if their references are available.',
               isUser: false,
             ),
           ),

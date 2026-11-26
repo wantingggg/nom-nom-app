@@ -46,12 +46,14 @@ class AssistantSessionMessage {
     required this.text,
     required this.createdAt,
     this.responseKind,
+    this.explanation,
   });
 
   final String role;
   final String text;
   final DateTime createdAt;
   final String? responseKind;
+  final AssistantExplanation? explanation;
 
   factory AssistantSessionMessage.fromJson(Object? value) {
     final map = _object(value, 'message');
@@ -68,6 +70,9 @@ class AssistantSessionMessage {
       text: text,
       createdAt: createdAt,
       responseKind: map['responseKind'] as String?,
+      explanation: map['explanation'] == null
+          ? null
+          : AssistantExplanation.fromJson(map['explanation']),
     );
   }
 }

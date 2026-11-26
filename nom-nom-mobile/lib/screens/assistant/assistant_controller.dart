@@ -75,6 +75,7 @@ class AssistantController {
           (indexed) => AssistantChatEntry(
             role: indexed.$2.role,
             text: indexed.$2.text,
+            explanation: indexed.$2.explanation,
             recommendation:
                 !recommendationRefreshRequired &&
                     indexed.$1 == lastRecommendationIndex

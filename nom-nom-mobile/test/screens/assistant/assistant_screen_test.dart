@@ -66,6 +66,13 @@ void main() {
               'role': 'assistant',
               'text': assistantText,
               'createdAt': '2026-11-18T10:00:01.000Z',
+              'responseKind': 'explanation',
+              'explanation': {
+                'kind': 'restaurant_reason',
+                'title': 'Current restaurant',
+                'placeId': 'place-one',
+                'points': ['It serves Japanese food.'],
+              },
             },
           ],
         },
@@ -85,6 +92,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text(userText), findsOneWidget);
     expect(find.text(assistantText), findsOneWidget);
+    expect(find.textContaining('It serves Japanese food.'), findsOneWidget);
     expect(find.byType(NomNomProfileMascot), findsOneWidget);
     final userRow = find
         .ancestor(of: find.text(userText), matching: find.byType(Row))
@@ -149,8 +157,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(
       find.text(
-        'Previous recommendation details are unavailable. '
-        'You can ask why the first restaurant was recommended or request new suggestions.',
+        'Earlier recommendation cards are unavailable. '
+        'You can ask about your latest recommendations if their references are available.',
       ),
       findsOneWidget,
     );

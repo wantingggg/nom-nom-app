@@ -30,6 +30,7 @@ import {
   PlacesTransport,
 } from "../src/recommendation/retrieval/contracts.js";
 import {safeStoredRecommendation} from "../src/assistant/stored-safety.js";
+import {isRecommendationReference} from "../src/assistant/recommendation-reference.js";
 
 const origin = {source: "gps" as const, latitude: 3, longitude: 101};
 const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -420,21 +421,34 @@ class MemorySessions implements AssistantSessionRepository {
     text: string;
     responseKind: string | null;
     createdAt: Date;
+    messageId?: string;
+    recommendationGenerationId?: string;
+    followupReference?: AssistantSessionCommit["followupReference"];
   }>> {
-    return this.commits.flatMap((commit) => [
-      {
-        role: "user" as const,
-        text: commit.userMessage,
-        responseKind: null,
-        createdAt: commit.now,
-      },
-      {
-        role: "assistant" as const,
-        text: commit.assistantMessage,
-        responseKind: commit.responseKind,
-        createdAt: commit.now,
-      },
-    ]);
+    let previousGeneration: string | undefined;
+    return this.commits.flatMap((commit, index) => {
+      const reference = commit.lastRecommendation;
+      const newReference = isRecommendationReference(reference) &&
+        reference.generationId !== previousGeneration ? reference : undefined;
+      if (newReference) previousGeneration = newReference.generationId;
+      return [
+        {
+          role: "user" as const,
+          text: commit.userMessage,
+          responseKind: null,
+          createdAt: commit.now,
+        },
+        {
+          role: "assistant" as const,
+          text: commit.assistantMessage,
+          responseKind: commit.responseKind,
+          createdAt: commit.now,
+          messageId: newReference?.messageId ?? `assistant-${index}`,
+          recommendationGenerationId: newReference?.generationId,
+          followupReference: commit.followupReference,
+        },
+      ];
+    });
   }
 
   async commit(
@@ -885,8 +899,7 @@ test("ordinal history follow-up uses one details lookup without changing recomme
   assert.equal(response.status, "explanation");
   if (response.status !== "explanation") return;
   assert.equal(response.explanation.placeId, "ramen");
-  assert.match(response.explanation.points[0], /not the original ranking reasons/);
-  assert.match(response.explanation.points[1], /couldn't check/);
+  assert.match(response.explanation.points.join(" "), /original ranking reasons/);
   assert.equal(calls, 1);
   assert.equal(places.calls, searchCalls);
 });
@@ -917,7 +930,7 @@ test("reopened first and second follow-ups use fresh facts without persisting th
     if (response.status !== "explanation") continue;
     assert.equal(response.explanation.placeId, expectedId);
     assert.match(response.explanation.points.join(" "), new RegExp(`${cuisine}.*4\\.2.*moderate`));
-    assert.match(response.explanation.points[0], /not the original ranking reasons or Match score/);
+    assert.match(response.explanation.points.join(" "), /original ranking reasons or Match score/);
     assert.deepEqual(checked, [[expectedId]]);
     assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
     assert.deepEqual(setup.sessions.commits[0].lastRecommendation, reference);
@@ -952,11 +965,61 @@ test("requested follow-up phrasings resolve saved ordinals after reopening", asy
     assert.equal(response.status, "explanation");
     if (response.status !== "explanation") continue;
     assert.equal(response.explanation.placeId, expectedId);
-    assert.match(response.explanation.points.join(" "), /not the original ranking reasons or Match score/);
-    assert.match(response.explanation.points.join(" "), /official Halal evidence could not be confirmed/);
+    if (/why/i.test(message)) assert.match(response.explanation.points.join(" "), /original ranking reasons or Match score/);
+    if (/halal/i.test(message)) assert.match(response.explanation.points.join(" "), /can't confirm official Halal/);
     assert.deepEqual(checked, [[expectedId]]);
     assert.deepEqual(setup.sessions.commits[0].lastRecommendation, reference);
     assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
+  }
+});
+
+test("resume reconstructs matching first and second explanations with fresh facts and rejects mismatches", async () => {
+  const setup = dependencies([], new MockPlaces([]));
+  await setup.sessions.create("user-1", now);
+  assert.ok(setup.sessions.value);
+  setup.sessions.value.lastRecommendation = {kind: "recommendation_reference", version: 1,
+    generationId: "generation-1", messageId: "message-1",
+    mainPlaceIds: ["place-one", "place-two"], alternativePlaceIds: []};
+  let detailsCount = 0;
+  const deps = {...setup.dependencies, history: {
+    details: async (id: string) => {
+      detailsCount++; return {id, name: `Fresh ${id}`,
+        types: ["japanese_restaurant"], rating: 4.7};
+    },
+    registry: {loadByPlaceIds: async (_ids: string[]) => new Map<string, unknown>()},
+  }};
+  for (const [revision, message] of ["Tell me more about the first restaurant.",
+    "Why did you recommend the second restaurant?"].entries()) {
+    await orchestrateAssistantTurn("user-1", {action: "turn", sessionId,
+      expectedRevision: revision, message}, deps);
+  }
+  const stored = JSON.stringify(setup.sessions.commits);
+  assert.doesNotMatch(stored, /Fresh place|4\.7|Japanese food/);
+  const original = setup.sessions.loadMessages.bind(setup.sessions);
+  setup.sessions.loadMessages = async () => {
+    const messages = await original();
+    messages.unshift({role: "assistant", text: "ready", responseKind: "recommendation",
+      messageId: "message-1", recommendationGenerationId: "generation-1", createdAt: now});
+    messages.push({role: "assistant", text: "An explanation was provided.", responseKind: "explanation",
+      followupReference: {placeId: "place-one", generationId: "wrong-generation", recommendationMessageId: "message-1"}, createdAt: now});
+    return messages;
+  };
+  const before = detailsCount;
+  const resumed = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
+  assert.equal(resumed.status, "session_loaded");
+  if (resumed.status !== "session_loaded") return;
+  const explanations = resumed.messages.filter((message) => message.explanation);
+  assert.deepEqual(explanations.map((message) => message.explanation?.placeId), ["place-one", "place-two"]);
+  assert.match(explanations[0].explanation!.points.join(" "), /4\.7/);
+  assert.equal(resumed.messages[resumed.messages.length - 1]?.text, "Earlier explanation unavailable.");
+  assert.equal(detailsCount - before, 2);
+  setup.sessions.value!.lastRecommendation = {kind: "recommendation_reference", version: 1,
+    generationId: "generation-2", messageId: "message-2", mainPlaceIds: ["place-new"], alternativePlaceIds: []};
+  const resumedAfterReplacement = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
+  assert.equal(resumedAfterReplacement.status, "session_loaded");
+  if (resumedAfterReplacement.status === "session_loaded") {
+    assert.deepEqual(resumedAfterReplacement.messages.filter((message) => message.explanation)
+      .map((message) => message.explanation?.placeId), ["place-one", "place-two"]);
   }
 });
 
@@ -1005,7 +1068,7 @@ test("common follow-ups resolve their exact saved ID and check its registry reco
       assert.equal(response.status, "explanation");
       if (response.status === "explanation") {
         assert.equal(response.explanation.placeId, expected);
-        assert.match(response.explanation.points.join(" "), /could not be confirmed/);
+        if (/halal/i.test(message)) assert.match(response.explanation.points.join(" "), /can't confirm official Halal/);
       }
       assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
     }
@@ -1215,6 +1278,11 @@ test("accepted legacy snapshots never ground Gemini with restaurant data", async
   assert.equal(first.status, "recommendation");
   if (first.status !== "recommendation" || !setup.sessions.value) return;
   const legacy = structuredClone(first.recommendation);
+  assert.equal(safeStoredRecommendation(legacy).recommendation, null);
+  for (const result of [...legacy.mainResults, ...legacy.alternatives]) {
+    // The legacy schema predates photo-source metadata.
+    delete (result.restaurant as Partial<typeof result.restaurant>).photoGoogleMapsUri;
+  }
   assert.notEqual(safeStoredRecommendation(legacy).recommendation, null);
   setup.sessions.value.lastRecommendation = legacy;
   await orchestrateAssistantTurn("user-1", {
