@@ -13,13 +13,46 @@ import '../home/home_screen.dart';
 import '../directory/directory_screen.dart';
 import '../favourites/favourites_screen.dart';
 import '../assistant/assistant_screen.dart';
-import '../group_dining/group_dining_screen.dart';
 
 BoxDecoration _surfaceDecoration({double radius = 18}) {
   return BoxDecoration(
     color: Colors.white,
     borderRadius: BorderRadius.circular(radius),
     border: Border.all(color: Color(0xFFE8E5E0)),
+  );
+}
+
+class ProfileRecommendationsMenu extends StatelessWidget {
+  const ProfileRecommendationsMenu({super.key});
+
+  @override
+  Widget build(BuildContext context) => _MenuGroup(
+    children: [
+      _ProfileMenuItem(
+        icon: Icons.restaurant_outlined,
+        title: 'Food Preferences',
+        subtitle: 'Cuisine and Halal preferences',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const FoodPreferencesScreen()),
+        ),
+      ),
+      _ProfileMenuItem(
+        icon: Icons.tune_rounded,
+        title: 'Budget & Distance',
+        subtitle: 'Your discovery filters',
+        onTap: () => Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const BudgetDistanceScreen())),
+      ),
+      _ProfileMenuItem(
+        icon: Icons.location_on_outlined,
+        title: 'Location Settings',
+        subtitle: 'Use your current location',
+        onTap: () => Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const LocationSettingsScreen()),
+        ),
+      ),
+    ],
   );
 }
 
@@ -313,56 +346,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                 },
               ),
               const _SectionLabel(title: 'Your recommendations'),
-              _MenuGroup(
-                children: [
-                  _ProfileMenuItem(
-                    icon: Icons.group_outlined,
-                    title: 'Group Dining',
-                    subtitle: 'Host or join a group',
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) => const GroupDiningScreen(),
-                      ),
-                    ),
-                  ),
-                  _ProfileMenuItem(
-                    icon: Icons.restaurant_outlined,
-                    title: 'Food Preferences',
-                    subtitle: 'Cuisine and Halal preferences',
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const FoodPreferencesScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                  _ProfileMenuItem(
-                    icon: Icons.tune_rounded,
-                    title: 'Budget & Distance',
-                    subtitle: 'Your discovery filters',
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const BudgetDistanceScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                  _ProfileMenuItem(
-                    icon: Icons.location_on_outlined,
-                    title: 'Location Settings',
-                    subtitle: 'Use your current location',
-                    onTap: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const LocationSettingsScreen(),
-                        ),
-                      );
-                    },
-                  ),
-                ],
-              ),
+              const ProfileRecommendationsMenu(),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,

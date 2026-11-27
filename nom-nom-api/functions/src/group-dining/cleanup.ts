@@ -28,12 +28,21 @@ export async function cleanupClosedGroups(
       const current = await tx.get(snapshot.ref);
       const data = current.data();
       if (data?.status !== "deleting" || !(data.closedAt instanceof Timestamp) || data.closedAt.toMillis() > cutoff.toMillis()) return;
-      if (typeof data.code === "string" && /^[A-F0-9]{32}$/.test(data.code)) {
+      if (typeof data.code === "string" && /^(?:[0-9]{6}|[A-F0-9]{32})$/.test(data.code)) {
         const invite = db.collection("groupInvitations").doc(data.code);
         const invitation = await tx.get(invite);
         if (invitation.data()?.groupId === snapshot.id) tx.delete(invite);
       }
       tx.delete(snapshot.ref);
+    });
+  }
+  const expiredLimits = await db.collection("groupJoinLimits")
+    .where("expiresAt", "<=", Timestamp.fromMillis(now)).limit(200).get();
+  for (const snapshot of expiredLimits.docs) {
+    await db.runTransaction(async (tx) => {
+      const current = await tx.get(snapshot.ref);
+      const expiry = current.get("expiresAt");
+      if (expiry instanceof Timestamp && expiry.toMillis() <= now) tx.delete(snapshot.ref);
     });
   }
 }

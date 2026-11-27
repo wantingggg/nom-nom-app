@@ -60,7 +60,9 @@ export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
   const rawName = request.auth.token.name;
   const name = typeof rawName === "string" && rawName.trim() ?
     rawName.trim().slice(0, 60) : "Member";
-  return groupOperation(firestore, request.auth.uid, name, request.data);
+  const sixDigits = process.env.GROUP_INVITATION_SIX_DIGIT_ENABLED === "true";
+  return groupOperation(firestore, request.auth.uid, name, request.data,
+    undefined, undefined, sixDigits);
 });
 
 /**

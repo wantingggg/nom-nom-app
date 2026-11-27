@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_dining_screen.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
+import 'package:nom_nom_mobile/screens/home/home_screen.dart';
+import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 
 const id = '12345678901234567890';
 
@@ -57,7 +59,8 @@ class FakeService implements GroupDiningService {
       StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
   final people =
       StreamController<QuerySnapshot<Map<String, dynamic>>>.broadcast();
-  final personal = StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
+  final personal =
+      StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
   final requests = <Map<String, dynamic>>[];
   Object? failure;
   String? remembered;
@@ -77,7 +80,8 @@ class FakeService implements GroupDiningService {
   Stream<QuerySnapshot<Map<String, dynamic>>> members(String groupId) =>
       people.stream;
   @override
-  Stream<DocumentSnapshot<Map<String, dynamic>>> preferences(String groupId) => personal.stream;
+  Stream<DocumentSnapshot<Map<String, dynamic>>> preferences(String groupId) =>
+      personal.stream;
   @override
   Future<String> call(Map<String, dynamic> data) async {
     requests.add(data);
@@ -106,23 +110,79 @@ Map<String, dynamic> group({
 };
 
 void main() {
-  testWidgets('edit opens only the current member private preferences stream', (tester) async {
+  testWidgets(
+    'Profile recommendations keep their existing options without Group Dining',
+    (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: ProfileRecommendationsMenu())),
+      );
+      expect(find.text('Food Preferences'), findsOneWidget);
+      expect(find.text('Budget & Distance'), findsOneWidget);
+      expect(find.text('Location Settings'), findsOneWidget);
+      expect(find.text('Group Dining'), findsNothing);
+    },
+  );
+  testWidgets('Home group icon opens the Group Dining screen', (tester) async {
+    final service = FakeService();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GroupDiningMapAction(
+            destinationBuilder: (_) => GroupDiningScreen(service: service),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.people_alt_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('Cozy Group Dining Room'), findsOneWidget);
+    expect(find.text('Host a Group'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+    await service.personal.close();
+  });
+  testWidgets('edit opens only the current member private preferences stream', (
+    tester,
+  ) async {
     tester.view.physicalSize = const Size(1200, 4000);
     addTearDown(tester.view.resetPhysicalSize);
     final service = FakeService();
-    await tester.pumpWidget(MaterialApp(home: GroupRoomScreen(service: service, groupId: id)));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRoomScreen(service: service, groupId: id),
+      ),
+    );
     await tester.pump();
-    service.groups.add(GroupDoc(group(ready: 1, all: true))); await tester.pump();
-    service.people.add(Members([Doc('host', {'name': 'Aina', 'ready': true})])); await tester.pump();
-    await tester.tap(find.text('Edit Preferences')); await tester.pump(); await tester.pump(const Duration(seconds: 1));
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Edit Preferences'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(service.personal.hasListener, isTrue);
-    service.personal.add(GroupDoc({'cuisineIds': ['japanese'], 'budgetPerPerson': 40, 'preferredDistanceKm': 5, 'halalRequired': true}));
-    await tester.pump(); await tester.pump();
+    service.personal.add(
+      GroupDoc({
+        'cuisineIds': ['japanese'],
+        'budgetPerPerson': 40,
+        'preferredDistanceKm': 5,
+        'halalRequired': true,
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
     expect(find.text('My Dining Preferences'), findsOneWidget);
     expect(find.text('40'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(service.personal.hasListener, isFalse);
-    await service.groups.close(); await service.people.close(); await service.personal.close();
+    await service.groups.close();
+    await service.people.close();
+    await service.personal.close();
   });
   test('callable error codes are safely mapped', () {
     expect(
@@ -316,14 +376,11 @@ void main() {
       await tester.ensureVisible(find.text('Join Group'));
       await tester.tap(find.text('Join Group'));
       await tester.pump();
-      expect(
-        find.text('Enter the 32-character invitation code.'),
-        findsOneWidget,
-      );
+      expect(find.text('Enter the 6-digit invitation code.'), findsOneWidget);
       expect(service.requests, isEmpty);
       await tester.enterText(
         find.widgetWithText(TextField, 'Invitation code'),
-        'A' * 32,
+        '038215',
       );
       service.failure = FirebaseFunctionsException(
         code: 'not-found',
@@ -348,14 +405,37 @@ void main() {
     await tester.ensureVisible(find.text('Join Group'));
     await tester.enterText(
       find.widgetWithText(TextField, 'Invitation code'),
-      'a' * 32,
+      '038215',
     );
     await tester.tap(find.text('Join Group'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(service.requests.single, {'action': 'join', 'code': 'a' * 32});
+    expect(service.requests.single, {'action': 'join', 'code': '038215'});
     expect(service.remembered, id);
     expect(find.text('Group Room'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('older invitation codes remain joinable', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService();
+    await tester.pumpWidget(
+      MaterialApp(home: GroupDiningScreen(service: service)),
+    );
+    await tester.ensureVisible(find.text('Use an older code'));
+    await tester.tap(find.text('Use an older code'));
+    await tester.pump();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Invitation code'),
+      'A' * 32,
+    );
+    await tester.tap(find.text('Join Group'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.requests.single, {'action': 'join', 'code': 'A' * 32});
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();

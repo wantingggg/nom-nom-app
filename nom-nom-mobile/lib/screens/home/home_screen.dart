@@ -14,6 +14,7 @@ import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
+import '../group_dining/group_dining_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
 import '../../services/recommendation_service.dart';
@@ -39,6 +40,27 @@ class HomeScreen extends StatefulWidget {
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class GroupDiningMapAction extends StatelessWidget {
+  const GroupDiningMapAction({super.key, this.destinationBuilder});
+  final WidgetBuilder? destinationBuilder;
+
+  @override
+  Widget build(BuildContext context) => _RoundActionButton(
+    icon: Icons.people_alt_outlined,
+    size: 44,
+    iconSize: 18,
+    cornerRadius: 16,
+    backgroundColor: const Color(0xFFFFE5EC),
+    iconColor: const Color(0xFFBE185D),
+    borderColor: const Color(0xFFFBCFE8),
+    onTap: () => Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: destinationBuilder ?? (_) => const GroupDiningScreen(),
+      ),
+    ),
+  );
 }
 
 class _HomeScreenState extends State<HomeScreen> {
@@ -1104,16 +1126,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   onTap: _toggleRefineFilter,
                 ),
                 const SizedBox(width: 8),
-                _RoundActionButton(
-                  icon: Icons.people_alt_outlined,
-                  size: 44,
-                  iconSize: 18,
-                  cornerRadius: 16,
-                  backgroundColor: const Color(0xFFFFE5EC),
-                  iconColor: const Color(0xFFBE185D),
-                  borderColor: const Color(0xFFFBCFE8),
-                  onTap: () {},
-                ),
+                const GroupDiningMapAction(),
               ],
             ),
           ),

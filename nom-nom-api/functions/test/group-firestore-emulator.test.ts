@@ -1,7 +1,7 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {strict as assert} from "node:assert";
 import {test} from "node:test";
-import {Firestore} from "firebase-admin/firestore";
+import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
 import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
 
@@ -70,6 +70,60 @@ test("transactions enforce membership, readiness, concurrency, closure and expir
   assert.equal((await expiredRef.get()).exists, true);
 });
 
+test("six digit generation retries collisions and preserves zeroes", {skip: !emulatorEnabled}, async () => {
+  const create = {action: "create", name: "Codes", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const first = await groupOperation(db, "zero-host", "Host", create, now, () => "038215", true);
+  assert.equal((await db.collection("groups").doc(first.groupId as string).get()).get("code"), "038215");
+  const values = ["038215", "000123"];
+  const second = await groupOperation(db, "collision-host", "Host", create, now, () => values.shift() ?? "", true);
+  assert.equal((await db.collection("groups").doc(second.groupId as string).get()).get("code"), "000123");
+  await groupOperation(db, "zero-guest", "Guest", {action: "join", code: "038215"}, now);
+});
+
+test("join attempts are limited before lookup and old codes remain usable", {skip: !emulatorEnabled}, async () => {
+  const group = await groupOperation(db, "legacy-host", "Host", {action: "create", name: "Legacy", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(group.groupId as string);
+  const old = "ABCDEF0123456789ABCDEF0123456789";
+  const oldCode = (await ref.get()).get("code");
+  await db.collection("groupInvitations").doc(oldCode).delete();
+  await ref.update({code: old});
+  await db.collection("groupInvitations").doc(old).set({groupId: ref.id});
+  await groupOperation(db, "legacy-guest", "Guest", {action: "join", code: old}, now);
+  for (let i = 0; i < 5; i++) await assert.rejects(groupOperation(db, "guesser", "Guest", {action: "join", code: `00000${i}`}, now), (e: unknown) => (e as {code: string}).code === "not-found");
+  await assert.rejects(groupOperation(db, "guesser", "Guest", {action: "join", code: old}, now), (e: unknown) => (e as {code: string}).code === "resource-exhausted");
+  await groupOperation(db, "guesser", "Guest", {action: "join", code: old}, now + 15 * 60 * 1000);
+});
+
+test("malformed invitation attempts receive a generic response", {skip: !emulatorEnabled}, async () => {
+  for (const code of ["", "NOM-123", "../other", "A".repeat(33)]) {
+    await assert.rejects(groupOperation(db, "malformed-user", "Member", {action: "join", code}, now), (e: unknown) => (e as {code: string}).code === "not-found");
+  }
+});
+
+test("global limit blocks attempts across accounts", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groupJoinLimits").doc("global");
+  await ref.set({bucket: Math.floor(now / (15 * 60 * 1000)), count: 100});
+  await assert.rejects(groupOperation(db, "new-account", "Member", {action: "join", code: "000000"}, now), (e: unknown) => (e as {code: string}).code === "resource-exhausted");
+  await ref.delete();
+});
+
+test("concurrent join attempts cannot exceed a user budget", {skip: !emulatorEnabled}, async () => {
+  const results = await Promise.allSettled(Array.from({length: 8}, (_, i) =>
+    groupOperation(db, "concurrent-guesser", "Guest", {action: "join", code: `70000${i}`}, now)));
+  const lookupAttempts = results.filter((result) => result.status === "rejected" && result.reason.code === "not-found").length;
+  assert.ok(lookupAttempts <= 5);
+  assert.ok(results.every((result) => result.status === "rejected"));
+});
+
+test("cleanup removes expired rate records without deleting refreshed ones", {skip: !emulatorEnabled}, async () => {
+  const collection = db.collection("groupJoinLimits");
+  await collection.doc("old-test").set({expiresAt: Timestamp.fromMillis(now - 1), count: 1});
+  await collection.doc("fresh-test").set({expiresAt: Timestamp.fromMillis(now + 100000), count: 1});
+  await cleanupClosedGroups(db, now);
+  assert.equal((await collection.doc("old-test").get()).exists, false);
+  assert.equal((await collection.doc("fresh-test").get()).exists, true);
+});
+
 function token(uid: string): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   return `${encode({alg: "none", typ: "JWT"})}.${encode({iss: `https://securetoken.google.com/${projectId}`, aud: projectId, sub: uid, user_id: uid, iat: 1, exp: 4102444800, firebase: {sign_in_provider: "custom"}})}.`;
@@ -102,6 +156,8 @@ test("rules permit only members to read group data and reject direct writes", {s
   assert.equal((await ref.collection("members").doc("rules-guest").get()).get("preferences"), undefined);
   assert.equal((await request(`groupInvitations/${code}`, "rules-host")).status, 403);
   assert.equal((await request(`groupInvitations/${code}`, "rules-host", "PATCH")).status, 403);
+  assert.equal((await request("groupJoinLimits/global", "rules-host")).status, 403);
+  assert.equal((await request("groupJoinLimits/global", "rules-host", "PATCH")).status, 403);
   assert.equal((await request("users/rules-host", "outsider")).status, 403);
 });
 

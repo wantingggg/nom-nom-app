@@ -17,7 +17,7 @@ String groupError(Object error) {
       case 'permission-denied':
         return 'This group is closed or unavailable.';
       case 'resource-exhausted':
-        return 'This group is full.';
+        return 'Please wait before trying again.';
       case 'unauthenticated':
         return 'Please sign in again.';
       case 'invalid-argument':
@@ -41,6 +41,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   final code = TextEditingController();
   MalaysianArea? area;
   bool busy = false;
+  bool legacyCode = false;
   String? error;
   @override
   void initState() {
@@ -98,8 +99,14 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
       setState(() => error = 'Enter a group name and choose a location.');
       return;
     }
-    if (!host && !RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(code.text.trim())) {
-      setState(() => error = 'Enter the 32-character invitation code.');
+    if (!host &&
+        !(legacyCode ? RegExp(r'^[0-9a-fA-F]{32}$') : RegExp(r'^[0-9]{6}$'))
+            .hasMatch(code.text.trim())) {
+      setState(
+        () => error = legacyCode
+            ? 'Enter the 32-character invitation code.'
+            : 'Enter the 6-digit invitation code.',
+      );
       return;
     }
     setState(() {
@@ -224,9 +231,24 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
               const SizedBox(height: 16),
               TextField(
                 controller: code,
+                keyboardType: legacyCode
+                    ? TextInputType.text
+                    : TextInputType.number,
                 textCapitalization: TextCapitalization.characters,
-                maxLength: 32,
+                maxLength: legacyCode ? 32 : 6,
                 decoration: const InputDecoration(labelText: 'Invitation code'),
+              ),
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () => setState(() {
+                        legacyCode = !legacyCode;
+                        code.clear();
+                        error = null;
+                      }),
+                child: Text(
+                  legacyCode ? 'Use 6-digit code' : 'Use an older code',
+                ),
               ),
               const SizedBox(height: 12),
               _button(

@@ -1,10 +1,29 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
-import {randomBytes} from "node:crypto";
+import {createHash, randomBytes, randomInt} from "node:crypto";
 import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
+import * as logger from "firebase-functions/logger";
 import {validateGroupPreferences} from "./contract.js";
 
 const maxMembers = 20;
+const joinWindowMs = 15 * 60 * 1000;
+
+async function reserveJoinAttempt(db: Firestore, uid: string, now: number): Promise<void> {
+  const bucket = Math.floor(now / joinWindowMs);
+  const user = createHash("sha256").update(uid).digest("hex");
+  const refs = [db.collection("groupJoinLimits").doc(`user_${user}`), db.collection("groupJoinLimits").doc("global")];
+  const allowed = await db.runTransaction(async (tx) => {
+    const docs = await tx.getAll(...refs);
+    const counts = docs.map((doc) => doc.data()?.bucket === bucket ? doc.data()?.count ?? 0 : 0);
+    if (counts[0] >= 5 || counts[1] >= 100) return false;
+    refs.forEach((ref, i) => tx.set(ref, {bucket, count: counts[i] + 1, expiresAt: Timestamp.fromMillis((bucket + 1) * joinWindowMs + 24 * 60 * 60 * 1000)}));
+    return true;
+  });
+  if (!allowed) {
+    logger.warn("Group join rate limit reached", {event: "group_join_throttled"});
+    throw new HttpsError("resource-exhausted", "Please wait before trying again.");
+  }
+}
 
 function text(value: unknown, max: number): string {
   if (typeof value !== "string" || !value.trim() || value.trim().length > max) {
@@ -30,7 +49,7 @@ function active(group: FirebaseFirestore.DocumentData | undefined): group is Fir
   return !!group && group.status === "open";
 }
 
-export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number): Promise<Record<string, unknown>> {
+export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number, generateCode?: () => string, sixDigitEnabled = false): Promise<Record<string, unknown>> {
   const data = object(input);
   const action = data.action;
   const clock = () => now ?? Date.now();
@@ -43,36 +62,42 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       throw new HttpsError("invalid-argument", "Choose a valid shared location.");
     }
     const label = text(location.label, 100);
-    const code = randomBytes(16).toString("hex").toUpperCase();
     const ref = db.collection("groups").doc();
-    const invite = db.collection("groupInvitations").doc(code);
     const createdAt = Timestamp.fromMillis(clock());
-    await db.runTransaction(async (tx) => {
-      if ((await tx.get(invite)).exists) throw new HttpsError("aborted", "Please try creating the group again.");
-      tx.create(ref, {name: title, hostUid: uid, hostName: name, location: {latitude: lat, longitude: lng, label}, code,
-        status: "open", memberCount: 1, readyCount: 0, allReady: false, version: 1, createdAt});
-      tx.create(ref.collection("members").doc(uid), {name, ready: false, version: 0, joinedAt: createdAt});
-      tx.create(invite, {groupId: ref.id});
-    });
-    return {groupId: ref.id};
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const code = generateCode ? generateCode() : sixDigitEnabled ? randomInt(1000000).toString().padStart(6, "0") : randomBytes(16).toString("hex").toUpperCase();
+      if (!(sixDigitEnabled ? /^[0-9]{6}$/ : /^[A-F0-9]{32}$/).test(code)) throw new Error("Invalid invitation generator.");
+      const invite = db.collection("groupInvitations").doc(code);
+      const created = await db.runTransaction(async (tx) => {
+        if ((await tx.get(invite)).exists) return false;
+        tx.create(ref, {name: title, hostUid: uid, hostName: name, location: {latitude: lat, longitude: lng, label}, code,
+          status: "open", memberCount: 1, readyCount: 0, allReady: false, version: 1, createdAt});
+        tx.create(ref.collection("members").doc(uid), {name, ready: false, version: 0, joinedAt: createdAt});
+        tx.create(invite, {groupId: ref.id});
+        return true;
+      });
+      if (created) return {groupId: ref.id};
+    }
+    throw new HttpsError("resource-exhausted", "Unable to create a group right now.");
   }
   if (action === "join") {
-    const code = text(data.code, 32).toUpperCase();
-    if (!/^[0-9A-F]{32}$/.test(code)) throw new HttpsError("not-found", "Invitation is invalid or expired.");
+    await reserveJoinAttempt(db, uid, clock());
+    const code = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
+    if (!/^(?:[0-9]{6}|[0-9A-F]{32})$/.test(code)) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
     const invite = db.collection("groupInvitations").doc(code);
     return db.runTransaction(async (tx) => {
       const invitation = await tx.get(invite);
       const id = invitation.data()?.groupId;
       if (!invitation.exists || typeof id !== "string" ||
           !/^[A-Za-z0-9_-]{20}$/.test(id)) {
-        throw new HttpsError("not-found", "Invitation is invalid or expired.");
+        throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       }
       const ref = db.collection("groups").doc(id);
       const [snapshot, member] = await tx.getAll(ref, ref.collection("members").doc(uid));
       const group = snapshot.data();
-      if (!active(group) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or expired.");
+      if (!active(group) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       if (member.exists) return {groupId: id};
-      if (group.memberCount >= maxMembers) throw new HttpsError("resource-exhausted", "The group is full.");
+      if (group.memberCount >= maxMembers) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
       tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1});
       return {groupId: id};

@@ -28,5 +28,8 @@ service cloud.firestore {
     match /groupInvitations/{code} {
       allow read, write: if false;
     }
+    match /groupJoinLimits/{limitId} {
+      allow read, write: if false;
+    }
   }
 }
