@@ -8,6 +8,7 @@ import '../../services/group_dining_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../home/location_picker_screen.dart';
+import 'group_matching_screen.dart';
 
 String groupError(Object error) {
   if (error is FirebaseFunctionsException) {
@@ -41,7 +42,6 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   final code = TextEditingController();
   MalaysianArea? area;
   bool busy = false;
-  bool legacyCode = false;
   String? error;
   @override
   void initState() {
@@ -99,14 +99,8 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
       setState(() => error = 'Enter a group name and choose a location.');
       return;
     }
-    if (!host &&
-        !(legacyCode ? RegExp(r'^[0-9a-fA-F]{32}$') : RegExp(r'^[0-9]{6}$'))
-            .hasMatch(code.text.trim())) {
-      setState(
-        () => error = legacyCode
-            ? 'Enter the 32-character invitation code.'
-            : 'Enter the 6-digit invitation code.',
-      );
+    if (!host && !RegExp(r'^[0-9]{6}$').hasMatch(code.text)) {
+      setState(() => error = 'Enter the 6-digit invitation code.');
       return;
     }
     setState(() {
@@ -231,24 +225,10 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
               const SizedBox(height: 16),
               TextField(
                 controller: code,
-                keyboardType: legacyCode
-                    ? TextInputType.text
-                    : TextInputType.number,
-                textCapitalization: TextCapitalization.characters,
-                maxLength: legacyCode ? 32 : 6,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                maxLength: 6,
                 decoration: const InputDecoration(labelText: 'Invitation code'),
-              ),
-              TextButton(
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                        legacyCode = !legacyCode;
-                        code.clear();
-                        error = null;
-                      }),
-                child: Text(
-                  legacyCode ? 'Use 6-digit code' : 'Use an older code',
-                ),
               ),
               const SizedBox(height: 12),
               _button(
@@ -533,6 +513,23 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         ? 'All members are ready for matching'
                         : 'Waiting for all members to be ready',
                     style: const TextStyle(color: AppTheme.mutedText),
+                  ),
+                  const SizedBox(height: 12),
+                  _button(
+                    'Group Matching',
+                    own.isEmpty
+                        ? null
+                        : () {
+                            Navigator.push(
+                              context,
+                              MaterialPageRoute(
+                                builder: (_) => GroupMatchingScreen(
+                                  service: widget.service,
+                                  groupId: widget.groupId,
+                                ),
+                              ),
+                            );
+                          },
                   ),
                 ],
               ],

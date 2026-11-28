@@ -4,6 +4,8 @@ import {test} from "node:test";
 import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
 import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
+import {readMatchingSnapshot} from "../src/group-dining/matching-snapshot.js";
+import {generateGroupRecommendations, readGroupRecommendationReferences, readGroupRecommendationCards} from "../src/group-dining/recommendations.js";
 
 const projectId = "demo-nomnom-group-phase1";
 const host = "127.0.0.1:18285";
@@ -14,6 +16,133 @@ if (emulatorEnabled && (process.env.FIRESTORE_EMULATOR_HOST !== host || process.
 const db = new Firestore({projectId});
 const now = Date.now();
 const prefs = {cuisineIds: ["japanese"], budgetPerPerson: 40, preferredDistanceKm: 5, halalRequired: true};
+
+test("multiple members receive identical committed order and exact place associations", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "order-host", "Host", {action: "create", name: "Order", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "order-guest", "Guest", {action: "join", code}, now);
+  for (const uid of ["order-host", "order-guest"]) await groupOperation(db, uid, "Member", {action: "preferences", groupId: id, preferences: prefs}, now);
+  const place = (id: string, rating: number) => ({id, displayName: {text: id}, location: {latitude: 3, longitude: 101}, primaryType: "restaurant", types: ["restaurant", "halal_restaurant"], businessStatus: "OPERATIONAL", rating, userRatingCount: 100});
+  const placesTransport = {searchNearby: async () => ({places: [place("placeA", 3), place("placeB", 4), place("placeC", 5)]}), searchText: async () => ({places: []})};
+  const generated = await generateGroupRecommendations(db, id, "order-host", {placesTransport});
+  const expected = [...generated.mainResults, ...generated.alternatives].map((item) => item.restaurant.placeId);
+  assert.equal(expected.length, 3);
+  const details = async (placeId: string) => ({placeId: placeId === expected[1] ? "mismatch" : placeId, name: `Current ${placeId}`, address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  const first = await readGroupRecommendationCards(db, id, "order-host", details);
+  const second = await readGroupRecommendationCards(db, id, "order-guest", details);
+  const cards = [...first.mainResults, ...first.alternatives];
+  assert.deepEqual(first, second);
+  assert.deepEqual(cards.map((card) => card.placeId), expected);
+  assert.equal(cards[1].detailsStatus, "unavailable");
+  assert.equal(cards[1].details, null);
+  assert.equal(cards[0].details?.placeId, expected[0]);
+  assert.ok(cards.every((card) => card.matchPercent === null && card.historicalRank === null));
+});
+
+test("matching rejects in-flight group changes and never weakens halal", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "stale-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  await groupOperation(db, "stale-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
+  let started!: () => void;
+  let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const proceed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const placesTransport = {
+    searchNearby: async () => {
+      started(); await proceed; return {places: []};
+    },
+    searchText: async () => ({places: []}),
+  };
+  const pending = generateGroupRecommendations(db, id, "stale-host", {placesTransport});
+  await entered;
+  await assert.rejects(generateGroupRecommendations(db, id, "stale-host", {placesTransport}),
+    (e: {code?: string}) => e.code === "resource-exhausted");
+  await groupOperation(db, "stale-host", "Host", {action: "unready", groupId: id}, now);
+  release();
+  await assert.rejects(pending, (e: {code?: string}) => e.code === "aborted");
+  await assert.rejects(readGroupRecommendationReferences(db, id, "stale-host"));
+  await groupOperation(db, "stale-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
+  const empty = await generateGroupRecommendations(db, id, "stale-host", {placesTransport: {
+    searchNearby: async () => ({places: [{id: "unknown", displayName: {text: "Unknown"}, location: {latitude: 3, longitude: 101}, types: ["restaurant"], primaryType: "restaurant", businessStatus: "OPERATIONAL"}]}),
+    searchText: async () => ({places: []}),
+  }});
+  assert.equal(empty.status, "no_eligible_candidates");
+  assert.equal(empty.mainResults.length + empty.alternatives.length, 0);
+});
+
+test("group recommendations enforce halal, authorization and stale results", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "rank-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "rank-guest", "Guest", {action: "join", code}, now);
+  await groupOperation(db, "rank-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
+  await groupOperation(db, "rank-guest", "Guest", {action: "preferences", groupId: id, preferences: {...prefs, halalRequired: false}}, now);
+  const place = (id: string, types: string[]) => ({id, displayName: {text: id}, location: {latitude: 3, longitude: 101}, primaryType: "restaurant", types, businessStatus: "OPERATIONAL", rating: 4.5, userRatingCount: 10});
+  const placesTransport = {searchNearby: async () => ({places: [place("halal", ["restaurant", "halal_restaurant"]), place("unknown", ["restaurant"])]}), searchText: async () => ({places: []})};
+  await assert.rejects(generateGroupRecommendations(db, id, "rank-guest", {placesTransport}), (e: {code?: string}) => e.code === "permission-denied");
+  const response = await generateGroupRecommendations(db, id, "rank-host", {placesTransport});
+  const items = [...response.mainResults, ...response.alternatives];
+  assert.deepEqual(items.map((item) => item.restaurant.placeId), ["halal"]);
+  assert.equal(items[0].halalStatus, "google_listed_halal");
+  assert.ok(items[0].explanations.some((item) => item.code === "google_listed_halal"));
+  const stored = (await ref.collection("recommendations").doc("current").get()).data();
+  assert.deepEqual(stored?.mainPlaceIds.concat(stored.alternativePlaceIds), ["halal"]);
+  assert.equal(JSON.stringify(stored).includes("displayName"), false);
+  await assert.rejects(readGroupRecommendationReferences(db, id, "outsider"), (e: {code?: string}) => e.code === "permission-denied");
+  assert.equal((await readGroupRecommendationReferences(db, id, "rank-guest")).status, response.status);
+  const details = async (placeId: string) => ({placeId, name: "Fresh name", address: null, latitude: 3, longitude: 101, types: ["halal_restaurant"], rating: 4, googleMapsUri: null, photos: [], halalStatus: "google_listed_halal" as const});
+  const hostCards = await readGroupRecommendationCards(db, id, "rank-host", details);
+  const guestCards = await readGroupRecommendationCards(db, id, "rank-guest", details);
+  assert.deepEqual(hostCards, guestCards);
+  assert.equal(hostCards.mainResults.concat(hostCards.alternatives)[0].placeId, "halal");
+  assert.equal(hostCards.mainResults.concat(hostCards.alternatives)[0].matchPercent, null);
+  assert.equal(hostCards.mainResults.concat(hostCards.alternatives)[0].details?.halalStatus, "google_listed_halal");
+  const missing = await readGroupRecommendationCards(db, id, "rank-guest", async () => null);
+  assert.equal(missing.mainResults.concat(missing.alternatives)[0].detailsStatus, "unavailable");
+  await assert.rejects(readGroupRecommendationCards(db, id, "outsider", details), (e: {code?: string}) => e.code === "permission-denied");
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const proceed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const inFlight = readGroupRecommendationCards(db, id, "rank-guest", async (placeId) => {
+    entered();
+    await proceed;
+    return details(placeId);
+  });
+  await started;
+  await groupOperation(db, "rank-guest", "Guest", {action: "unready", groupId: id}, now);
+  release();
+  await assert.rejects(inFlight, (e: {code?: string}) => e.code === "failed-precondition");
+  await assert.rejects(readGroupRecommendationReferences(db, id, "rank-host"), (e: {code?: string}) => e.code === "failed-precondition");
+  await groupOperation(db, "rank-guest", "Guest", {action: "leave", groupId: id}, now);
+  await assert.rejects(readGroupRecommendationReferences(db, id, "rank-guest"), (e: {code?: string}) => e.code === "permission-denied");
+});
+
+test("matching snapshot requires the host and every current member ready", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "snapshot-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const code = (await db.collection("groups").doc(id).get()).get("code");
+  await groupOperation(db, "snapshot-guest", "Guest", {action: "join", code}, now);
+  await groupOperation(db, "snapshot-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
+  await assert.rejects(readMatchingSnapshot(db, id, "snapshot-host"), (error: {code?: string}) => error.code === "failed-precondition");
+  await assert.rejects(readMatchingSnapshot(db, id, "snapshot-guest"), (error: {code?: string}) => error.code === "permission-denied");
+  await groupOperation(db, "snapshot-guest", "Guest", {action: "preferences", groupId: id, preferences: {...prefs, budgetPerPerson: 60, halalRequired: false}}, now);
+  const result = await readMatchingSnapshot(db, id, "snapshot-host");
+  assert.equal(result.preferences.budgetMedianMyr, 50);
+  assert.equal(result.preferences.halalRequired, true);
+  assert.equal(result.version, (await db.collection("groups").doc(id).get()).get("version"));
+});
 
 test("transactions enforce membership, readiness, concurrency, closure and expiry", {skip: !emulatorEnabled}, async () => {
   const created = await groupOperation(db, "host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Sunway"}}, now);
@@ -146,6 +275,9 @@ test("rules permit only members to read group data and reject direct writes", {s
   assert.equal((await request(`groups/${id}`)).status, 403);
   assert.equal((await request(`groups/${id}`, "rules-host", "PATCH")).status, 403);
   assert.equal((await request(`groups/${id}/members/rules-host`, "rules-host", "PATCH")).status, 403);
+  assert.equal((await request(`groups/${id}/recommendations/current`, "rules-host", "PATCH")).status, 403);
+  assert.equal((await request(`groups/${id}/recommendations/current`, "rules-guest", "PATCH")).status, 403);
+  assert.equal((await request(`groups/${id}/recommendations/current`, "outsider", "PATCH")).status, 403);
   assert.equal((await request(`groups/${id}/members`, "rules-host")).status, 200);
   assert.equal((await request(`groups/${id}/members`, "outsider")).status, 403);
   assert.equal((await request("groups", "rules-host")).status, 403);
@@ -167,6 +299,8 @@ test("cleanup keeps active groups and removes closed group descendants after sev
   const code = (await ref.get()).get("code") as string;
   await groupOperation(db, "cleanup-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
   await ref.collection("members").doc("cleanup-host").collection("nested").doc("child").set({value: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", mainPlaceIds: ["place1"]});
+  await ref.collection("recommendations").doc("current").collection("nested").doc("child").set({value: true});
   await cleanupClosedGroups(db, now + 10 * 86400000);
   assert.equal((await ref.get()).exists, true);
   await groupOperation(db, "cleanup-host", "Host", {action: "leave", groupId: ref.id}, now);
@@ -182,6 +316,8 @@ test("cleanup keeps active groups and removes closed group descendants after sev
   assert.equal((await db.collection("groupInvitations").doc(code).get()).exists, false);
   assert.equal((await ref.collection("privatePreferences").get()).empty, true);
   assert.equal((await ref.collection("members").doc("cleanup-host").collection("nested").get()).empty, true);
+  assert.equal((await ref.collection("recommendations").doc("current").get()).exists, false);
+  assert.equal((await ref.collection("recommendations").doc("current").collection("nested").get()).empty, true);
   await cleanupClosedGroups(db, now + 8 * 86400000);
 });
 

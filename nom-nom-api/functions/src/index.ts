@@ -24,6 +24,10 @@ import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
 import {groupOperation} from "./group-dining/operations.js";
 import {cleanupClosedGroups} from "./group-dining/cleanup.js";
+import {generateGroupRecommendations, readGroupRecommendationCards,
+  readGroupRecommendationStatus}
+  from "./group-dining/recommendations.js";
+import {currentGroupPlaces} from "./group-dining/current-places.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -64,6 +68,52 @@ export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
   return groupOperation(firestore, request.auth.uid, name, request.data,
     undefined, undefined, sixDigits);
 });
+
+export const groupRecommendationsV1 = onCall(
+  {region: "asia-southeast1", secrets: [placesApiKey],
+    timeoutSeconds: 30, maxInstances: 3},
+  async (request) => {
+    if (!request.auth) {
+      throw new HttpsError("unauthenticated", "Please sign in.");
+    }
+    const data = request.data;
+    if (!data || typeof data !== "object" || Array.isArray(data) ||
+        typeof data.groupId !== "string") {
+      throw new HttpsError("invalid-argument", "Invalid group request.");
+    }
+    if (data.action === "read") {
+      return readGroupRecommendationCards(
+        firestore, data.groupId, request.auth.uid,
+        currentGroupPlaces(placesApiKey.value(), halalVerifications),
+      );
+    }
+    if (data.action === "status") {
+      return readGroupRecommendationStatus(
+        firestore, data.groupId, request.auth.uid,
+      );
+    }
+    if (data.action !== "generate") {
+      throw new HttpsError("invalid-argument", "Invalid group action.");
+    }
+    try {
+      return await generateGroupRecommendations(
+        firestore, data.groupId, request.auth.uid, {
+          placesTransport: new StandardGooglePlacesClient(
+            placesApiKey.value(), globalThis.fetch,
+          ),
+          halalVerificationRepository: halalVerifications,
+        });
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      logger.error("Group recommendation generation failed", {
+        code: "group_recommendation_error",
+      });
+      throw new HttpsError(
+        "unavailable", "Group recommendations could not be prepared.",
+      );
+    }
+  },
+);
 
 /**
  * Writes only the approved non-sensitive assistant diagnostic fields.
