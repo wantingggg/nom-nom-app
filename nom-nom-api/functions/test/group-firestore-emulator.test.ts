@@ -17,6 +17,64 @@ const db = new Firestore({projectId});
 const now = Date.now();
 const prefs = {cuisineIds: ["japanese"], budgetPerPerson: 40, preferredDistanceKm: 5, halalRequired: true};
 
+test("active membership serializes concurrent creates and detects legacy conflicts", {skip: !emulatorEnabled}, async () => {
+  const request = {action: "create", name: "Concurrency", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const attempts = await Promise.allSettled([
+    groupOperation(db, "single-user", "Member", request, now),
+    groupOperation(db, "single-user", "Member", request, now),
+  ]);
+  assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 1);
+  const active = await groupOperation(db, "single-user", "Member", {action: "active"}, now);
+  assert.equal(typeof active.groupId, "string");
+  const other = db.collection("groups").doc();
+  await other.set({status: "open"});
+  await other.collection("members").doc("single-user").set({name: "Legacy"});
+  await assert.rejects(groupOperation(db, "single-user", "Member", {action: "active"}, now),
+    (error: unknown) => (error as {code: string}).code === "failed-precondition");
+  assert.equal((await other.collection("members").doc("single-user").get()).exists, true);
+  await other.update({status: "closed"});
+  await groupOperation(db, "single-user", "Member", {action: "leave", groupId: active.groupId}, now);
+  assert.equal((await groupOperation(db, "single-user", "Member", {action: "active"}, now)).groupId, null);
+});
+
+test("concurrent join and create for one account cannot both succeed", {skip: !emulatorEnabled}, async () => {
+  const request = {action: "create", name: "Race", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const host = await groupOperation(db, "race-host", "Host", request, now);
+  const room = await db.collection("groups").doc(host.groupId as string).get();
+  const attempts = await Promise.allSettled([
+    groupOperation(db, "race-user", "Member", request, now),
+    groupOperation(db, "race-user", "Member", {action: "join", code: room.data()?.code}, now),
+  ]);
+  assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 1);
+  assert.equal(typeof (await groupOperation(db, "race-user", "Member", {action: "active"}, now)).groupId, "string");
+});
+
+test("concurrent joins to different rooms permit only one membership", {skip: !emulatorEnabled}, async () => {
+  const request = {action: "create", name: "Join race", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const first = await groupOperation(db, "join-race-host-a", "Host", request, now);
+  const second = await groupOperation(db, "join-race-host-b", "Host", request, now);
+  const refs = [first, second].map((room) => db.collection("groups").doc(room.groupId as string));
+  const codes = await Promise.all(refs.map(async (ref) => (await ref.get()).get("code")));
+  const attempts = await Promise.allSettled(codes.map((code) => groupOperation(db, "join-race-user", "Guest", {action: "join", code}, now)));
+  assert.equal(attempts.filter((result) => result.status === "fulfilled").length, 1);
+  const members = await Promise.all(refs.map((ref) => ref.collection("members").doc("join-race-user").get()));
+  assert.equal(members.filter((member) => member.exists).length, 1);
+});
+
+test("paused cutover blocks create and join without blocking leave or later retry", {skip: !emulatorEnabled}, async () => {
+  const request = {action: "create", name: "Cutover", location: {latitude: 3, longitude: 101, label: "Area"}};
+  const group = await groupOperation(db, "cutover-host", "Host", request, now);
+  const ref = db.collection("groups").doc(group.groupId as string);
+  const code = (await ref.get()).get("code");
+  await assert.rejects(groupOperation(db, "cutover-guest", "Guest", {action: "join", code}, now, undefined, false, false));
+  await assert.rejects(groupOperation(db, "cutover-other", "Host", request, now, undefined, false, false));
+  assert.equal((await ref.collection("members").doc("cutover-guest").get()).exists, false);
+  await groupOperation(db, "cutover-host", "Host", {action: "leave", groupId: ref.id}, now, undefined, false, false);
+  assert.equal((await ref.get()).get("status"), "closed");
+  const retry = await groupOperation(db, "cutover-other", "Host", request, now, undefined, false, true);
+  assert.equal(typeof retry.groupId, "string");
+});
+
 test("multiple members receive identical committed order and exact place associations", {skip: !emulatorEnabled}, async () => {
   const created = await groupOperation(db, "order-host", "Host", {action: "create", name: "Order", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
   const id = created.groupId as string;
@@ -93,6 +151,8 @@ test("group recommendations enforce halal, authorization and stale results", {sk
   assert.equal(items[0].halalStatus, "google_listed_halal");
   assert.ok(items[0].explanations.some((item) => item.code === "google_listed_halal"));
   const stored = (await ref.collection("recommendations").doc("current").get()).data();
+  assert.equal(response.generationId, stored?.generationId);
+  assert.equal(response.groupVersion, stored?.groupVersion);
   assert.deepEqual(stored?.mainPlaceIds.concat(stored.alternativePlaceIds), ["halal"]);
   assert.equal(JSON.stringify(stored).includes("displayName"), false);
   await assert.rejects(readGroupRecommendationReferences(db, id, "outsider"), (e: {code?: string}) => e.code === "permission-denied");
@@ -290,6 +350,8 @@ test("rules permit only members to read group data and reject direct writes", {s
   assert.equal((await request(`groupInvitations/${code}`, "rules-host", "PATCH")).status, 403);
   assert.equal((await request("groupJoinLimits/global", "rules-host")).status, 403);
   assert.equal((await request("groupJoinLimits/global", "rules-host", "PATCH")).status, 403);
+  assert.equal((await request("groupActiveMemberships/rules-host", "rules-host")).status, 403);
+  assert.equal((await request("groupActiveMemberships/rules-host", "rules-host", "PATCH")).status, 403);
   assert.equal((await request("users/rules-host", "outsider")).status, 403);
 });
 

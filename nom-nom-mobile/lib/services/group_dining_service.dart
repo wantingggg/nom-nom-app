@@ -62,6 +62,20 @@ class GroupDiningService {
     return id;
   }
 
+  Future<String?> activeGroup() async {
+    final account = uid;
+    final response = await functions.httpsCallable('groupDiningV1').call({
+      'action': 'active',
+    });
+    if (uid != account) throw StateError('Account changed.');
+    final data = response.data;
+    if (data is! Map ||
+        (data['groupId'] != null && data['groupId'] is! String)) {
+      throw StateError('Invalid group response.');
+    }
+    return data['groupId'] as String?;
+  }
+
   Future<Map<String, dynamic>> recommendations(String action, String id) async {
     uid;
     final data = {'action': action, 'groupId': id};

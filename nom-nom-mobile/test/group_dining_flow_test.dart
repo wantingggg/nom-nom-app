@@ -76,14 +76,20 @@ class FakeService implements GroupDiningService {
   final recommendationRequests = <String>[];
   Map<String, dynamic> recommendationStatus = {'state': 'idle'};
   Map<String, dynamic> recommendationResults = {};
+  Map<String, dynamic>? generationResult;
   Completer<void>? generation;
   bool failGeneration = false;
   Object? failure;
   String? remembered;
+  String? activeId;
+  Completer<String?>? activeLookup;
   @override
   String get uid => currentUid;
   @override
   Future<String?> savedGroup() async => null;
+  @override
+  Future<String?> activeGroup() async =>
+      activeLookup == null ? activeId : activeLookup!.future;
   @override
   Future<void> remember(String? group) async {
     remembered = group;
@@ -112,7 +118,11 @@ class FakeService implements GroupDiningService {
     if (action == 'generate' && failGeneration) throw StateError('test');
     if (action == 'generate' && generation != null) await generation!.future;
     if (action == 'generate') recommendationStatus = {'state': 'ready'};
-    return action == 'read' ? recommendationResults : recommendationStatus;
+    return action == 'read'
+        ? recommendationResults
+        : action == 'generate' && generationResult != null
+        ? generationResult!
+        : recommendationStatus;
   }
 
   @override
@@ -137,6 +147,254 @@ Map<String, dynamic> group({
 };
 
 void main() {
+  testWidgets('host sees immediate score only for matching read generation', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService();
+    String? favouriteId;
+    bool? previouslyFavourite;
+    service.recommendationResults = {
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'mainResults': [
+        {
+          'placeId': 'place1',
+          'details': {
+            'placeId': 'place1',
+            'name': 'Cafe',
+            'address': 'Road',
+            'latitude': 3.0,
+            'longitude': 101.0,
+            'types': <String>[],
+            'photos': <dynamic>[],
+          },
+        },
+      ],
+      'alternatives': <dynamic>[],
+    };
+    final generated = <String, dynamic>{
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'mainResults': [
+        {
+          'restaurant': {'placeId': 'place1'},
+          'relativeCloseness': 0.83,
+        },
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          generated: generated,
+          favouriteLoader: () async => [],
+          favouriteUpdater: (restaurant, wasFavourite) async {
+            favouriteId = restaurant.id;
+            previouslyFavourite = wasFavourite;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Group Match: 83%'), findsOneWidget);
+    await tester.tap(find.byTooltip('Add favourite'));
+    await tester.pumpAndSettle();
+    expect(favouriteId, 'place1');
+    expect(previouslyFavourite, false);
+    expect(find.byTooltip('Remove favourite'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+  test('scores require the exact committed generation, version and place', () {
+    final generated = <String, dynamic>{
+      'generationId': 'g1',
+      'groupVersion': 7,
+      'mainResults': [
+        {
+          'restaurant': {'placeId': 'place1'},
+          'relativeCloseness': 0.834,
+        },
+        {
+          'restaurant': {'placeId': 'place2'},
+          'relativeCloseness': null,
+        },
+        {
+          'restaurant': {'placeId': 'place3'},
+          'relativeCloseness': 2.0,
+        },
+      ],
+    };
+    expect(
+      matchingGenerationScores(generated, {
+        'generationId': 'g1',
+        'groupVersion': 7,
+      }),
+      {'place1': 83},
+    );
+    expect(
+      matchingGenerationScores(generated, {
+        'generationId': 'g2',
+        'groupVersion': 7,
+      }),
+      isEmpty,
+    );
+    expect(
+      matchingGenerationScores(generated, {
+        'generationId': 'g1',
+        'groupVersion': 8,
+      }),
+      isEmpty,
+    );
+    expect(
+      matchingGenerationScores(null, {'generationId': 'g1', 'groupVersion': 7}),
+      isEmpty,
+    );
+  });
+  testWidgets('room generates directly once and opens recommendations', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..generation = Completer<void>()
+      ..generationResult = {'status': 'ranked'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRoomScreen(service: service, groupId: id),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.ensureVisible(find.text('Generate Recommendations'));
+    await tester.tap(find.text('Generate Recommendations'));
+    await tester.pump();
+    expect(
+      service.recommendationRequests.where((a) => a == 'generate').length,
+      1,
+    );
+    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    service.generation!.complete();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Group Recommendations'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('ready room gives members view without generate', (tester) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..currentUid = 'guest'
+      ..recommendationStatus = {'state': 'ready'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRoomScreen(service: service, groupId: id),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('guest', {'name': 'Mei', 'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    expect(find.text('View Recommendations'), findsOneWidget);
+    expect(find.text('Generate Recommendations'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+  testWidgets('back from restored room returns home without leaving', (
+    tester,
+  ) async {
+    final service = FakeService()..activeId = id;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => GroupDiningScreen(service: service),
+                ),
+              ),
+              child: const Text('Home'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Home'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Group Room'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
+    expect(service.requests, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('account switch during lookup never opens the old room', (
+    tester,
+  ) async {
+    final service = FakeService()..activeLookup = Completer<String?>();
+    await tester.pumpWidget(
+      MaterialApp(home: GroupDiningScreen(service: service)),
+    );
+    service.currentUid = 'other';
+    service.activeLookup!.complete(id);
+    await tester.pumpAndSettle();
+    expect(find.text('Group Room'), findsNothing);
+    expect(find.text('Try again'), findsOneWidget);
+  });
+  testWidgets(
+    'server lookup shows loading then restores room without entry flash',
+    (tester) async {
+      final service = FakeService()..activeLookup = Completer<String?>();
+      await tester.pumpWidget(
+        MaterialApp(home: GroupDiningScreen(service: service)),
+      );
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.text('Host a Group'), findsNothing);
+      service.activeLookup!.complete(id);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text('Group Room'), findsOneWidget);
+      expect(find.text('Host a Group'), findsNothing);
+      expect(service.requests, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
   testWidgets('group card opens details for the exact place ID', (
     tester,
   ) async {
@@ -422,6 +680,12 @@ void main() {
             'placeId': 'place1',
             'name': 'Current Cafe',
             'address': 'Street',
+            'rating': 4.5,
+            'userRatingCount': 123,
+            'priceRange': {
+              'startPrice': {'currencyCode': 'MYR', 'units': '20'},
+              'endPrice': {'currencyCode': 'MYR', 'units': '40'},
+            },
             'latitude': 3.0,
             'longitude': 101.0,
             'types': <String>[],
@@ -462,6 +726,16 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Current Cafe'), findsOneWidget);
+    expect(find.text('Rating: 4.5'), findsOneWidget);
+    expect(find.text('(123 reviews)'), findsOneWidget);
+    expect(find.text('RM 20–40'), findsOneWidget);
+    expect(find.text('Price not provided'), findsNothing);
+    final restaurantCard = tester.widget<Card>(
+      find
+          .ancestor(of: find.text('Current Cafe'), matching: find.byType(Card))
+          .first,
+    );
+    expect(restaurantCard.color, Colors.white);
     expect(find.text('Restaurant details unavailable'), findsOneWidget);
     expect(find.text('Group Match: 83%'), findsOneWidget);
     expect(find.textContaining('Group Match:'), findsOneWidget);
@@ -626,6 +900,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: GroupDiningScreen(service: service)),
     );
+    await tester.pumpAndSettle();
     await tester.enterText(
       find.widgetWithText(TextField, 'Group name'),
       'Dinner',
@@ -741,6 +1016,7 @@ void main() {
       await tester.pumpWidget(
         MaterialApp(home: GroupDiningScreen(service: service)),
       );
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Join Group'));
       await tester.tap(find.text('Join Group'));
       await tester.pump();
@@ -770,6 +1046,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: GroupDiningScreen(service: service)),
     );
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Join Group'));
     await tester.enterText(
       find.widgetWithText(TextField, 'Invitation code'),
@@ -795,6 +1072,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: GroupDiningScreen(service: service)),
     );
+    await tester.pumpAndSettle();
     expect(find.text('Use an older code'), findsNothing);
     final field = find.widgetWithText(TextField, 'Invitation code');
     expect(tester.widget<TextField>(field).keyboardType, TextInputType.number);

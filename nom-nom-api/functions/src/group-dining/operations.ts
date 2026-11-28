@@ -1,6 +1,6 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {createHash, randomBytes, randomInt} from "node:crypto";
-import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {validateGroupPreferences} from "./contract.js";
@@ -49,10 +49,50 @@ function active(group: FirebaseFirestore.DocumentData | undefined): group is Fir
   return !!group && group.status === "open";
 }
 
-export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number, generateCode?: () => string, sixDigitEnabled = false): Promise<Record<string, unknown>> {
+// Legacy membership documents are keyed by UID and have no queryable UID field.
+// Bound reconciliation and fail closed rather than overlook a membership.
+async function candidateGroups(db: Firestore): Promise<FirebaseFirestore.DocumentReference[]> {
+  const groups = await db.collection("groups").where("status", "==", "open").limit(201).get();
+  if (groups.size > 200) throw new HttpsError("failed-precondition", "Group membership requires reconciliation.");
+  return groups.docs.map((group) => group.ref);
+}
+
+async function activeMembership(db: Firestore, tx: Transaction, uid: string, groups: FirebaseFirestore.DocumentReference[]): Promise<string | null> {
+  const lock = db.collection("groupActiveMemberships").doc(uid);
+  const marker = await tx.get(lock);
+  const refs = groups.map((group) => group.collection("members").doc(uid));
+  const members = refs.length ? await tx.getAll(...refs) : [];
+  const memberGroups = members.filter((member) => member.exists).map((member) => member.ref.parent.parent).filter((ref): ref is FirebaseFirestore.DocumentReference => !!ref);
+  // Include the lock target even when a group was created after the initial scan.
+  const markedId = marker.data()?.groupId;
+  if (typeof markedId === "string" && !memberGroups.some((ref) => ref.id === markedId)) {
+    const markedRef = db.collection("groups").doc(markedId);
+    if ((await tx.get(markedRef.collection("members").doc(uid))).exists) memberGroups.push(markedRef);
+  }
+  const current = memberGroups.length ? await tx.getAll(...memberGroups) : [];
+  const ids = current.filter((group) => active(group.data())).map((group) => group.id);
+  if (ids.length > 1) throw new HttpsError("failed-precondition", "Multiple active groups require reconciliation.");
+  // Reading the lock serializes new create/join operations even for new accounts.
+  return ids[0] ?? null;
+}
+
+export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number, generateCode?: () => string, sixDigitEnabled = false, membershipWritesEnabled = true): Promise<Record<string, unknown>> {
   const data = object(input);
   const action = data.action;
+  if (!membershipWritesEnabled && (action === "create" || action === "join")) {
+    throw new HttpsError("unavailable", "Creating and joining groups is temporarily unavailable.");
+  }
   const clock = () => now ?? Date.now();
+  const membership = db.collection("groupActiveMemberships").doc(uid);
+  if (action === "active") {
+    const groups = await candidateGroups(db);
+    return db.runTransaction(async (tx) => {
+      const id = await activeMembership(db, tx, uid, groups);
+      if (id) tx.set(membership, {groupId: id});
+      else tx.delete(membership);
+      return {groupId: id};
+    });
+  }
   if (action === "create") {
     const title = text(data.name, 60);
     const location = object(data.location);
@@ -62,6 +102,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       throw new HttpsError("invalid-argument", "Choose a valid shared location.");
     }
     const label = text(location.label, 100);
+    const groups = await candidateGroups(db);
     const ref = db.collection("groups").doc();
     const createdAt = Timestamp.fromMillis(clock());
     for (let attempt = 0; attempt < 10; attempt++) {
@@ -69,11 +110,14 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       if (!(sixDigitEnabled ? /^[0-9]{6}$/ : /^[A-F0-9]{32}$/).test(code)) throw new Error("Invalid invitation generator.");
       const invite = db.collection("groupInvitations").doc(code);
       const created = await db.runTransaction(async (tx) => {
+        const existing = await activeMembership(db, tx, uid, groups);
         if ((await tx.get(invite)).exists) return false;
+        if (existing) throw new HttpsError("failed-precondition", "Leave your active group first.");
         tx.create(ref, {name: title, hostUid: uid, hostName: name, location: {latitude: lat, longitude: lng, label}, code,
           status: "open", memberCount: 1, readyCount: 0, allReady: false, version: 1, createdAt});
         tx.create(ref.collection("members").doc(uid), {name, ready: false, version: 0, joinedAt: createdAt});
         tx.create(invite, {groupId: ref.id});
+        tx.set(membership, {groupId: ref.id});
         return true;
       });
       if (created) return {groupId: ref.id};
@@ -85,7 +129,9 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
     const code = typeof data.code === "string" ? data.code.trim().toUpperCase() : "";
     if (!/^(?:[0-9]{6}|[0-9A-F]{32})$/.test(code)) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
     const invite = db.collection("groupInvitations").doc(code);
+    const groups = await candidateGroups(db);
     return db.runTransaction(async (tx) => {
+      const existing = await activeMembership(db, tx, uid, groups);
       const invitation = await tx.get(invite);
       const id = invitation.data()?.groupId;
       if (!invitation.exists || typeof id !== "string" ||
@@ -96,9 +142,14 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       const [snapshot, member] = await tx.getAll(ref, ref.collection("members").doc(uid));
       const group = snapshot.data();
       if (!active(group) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
-      if (member.exists) return {groupId: id};
+      if (existing && existing !== id) throw new HttpsError("failed-precondition", "Leave your active group first.");
+      if (member.exists) {
+        tx.set(membership, {groupId: id});
+        return {groupId: id};
+      }
       if (group.memberCount >= maxMembers) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
+      tx.set(membership, {groupId: id});
       tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1});
       return {groupId: id};
     });
@@ -134,6 +185,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       return {groupId: id, allReady: group.memberCount > 0 && group.readyCount === group.memberCount, version: group.version};
     }
     if (action === "leave") {
+      tx.delete(membership);
       if (group.hostUid === uid) {
         tx.update(ref, {status: "closed", allReady: false, version: group.version + 1, closedAt: Timestamp.fromMillis(clock())});
         tx.delete(db.collection("groupInvitations").doc(group.code));

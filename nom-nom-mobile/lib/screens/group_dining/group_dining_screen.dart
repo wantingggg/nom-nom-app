@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
@@ -23,6 +25,8 @@ String groupError(Object error) {
         return 'Please sign in again.';
       case 'invalid-argument':
         return 'Please check your details and try again.';
+      case 'failed-precondition':
+        return 'Your active group needs attention. Please contact support.';
     }
   }
   return 'Could not connect. Please try again.';
@@ -42,6 +46,8 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   final code = TextEditingController();
   MalaysianArea? area;
   bool busy = false;
+  bool restoring = true;
+  bool restoreFailed = false;
   String? error;
   @override
   void initState() {
@@ -50,43 +56,34 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   }
 
   Future<void> _restore() async {
+    setState(() {
+      restoring = true;
+      restoreFailed = false;
+      error = null;
+    });
     try {
-      final id = await service.savedGroup();
-      if (id == null) return;
-      final doc = await service.db
-          .collection('groups')
-          .doc(id)
-          .get(const GetOptions(source: Source.server));
-      final data = doc.data();
-      if (data?['status'] == 'open') {
-        if (mounted) await _openRoom(id);
-      } else {
-        await service.remember(null);
-      }
-    } on FirebaseException catch (e) {
-      if (e.code == 'permission-denied' || e.code == 'not-found') {
-        await service.remember(null);
-        if (mounted) {
-          setState(() => error = 'Your previous group is no longer available.');
-        }
+      final account = service.uid;
+      final id = await service.activeGroup();
+      if (!mounted) return;
+      if (service.uid != account) throw StateError('Account changed.');
+      if (id != null) {
+        await _openRoom(id);
         return;
       }
+      setState(() => restoring = false);
+    } catch (e) {
       if (mounted) {
-        setState(
-          () => error = 'Could not restore your group. Check your connection.',
-        );
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(
-          () => error = 'Could not restore your group. Check your connection.',
-        );
+        setState(() {
+          restoring = false;
+          restoreFailed = true;
+          error = groupError(e);
+        });
       }
     }
   }
 
   Future<void> _openRoom(String id) async {
-    await Navigator.of(context).push(
+    await Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (_) => GroupRoomScreen(service: service, groupId: id),
       ),
@@ -144,104 +141,128 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
       title: const Text('Group Dining'),
       backgroundColor: AppTheme.background,
     ),
-    body: ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Row(
-          children: [
-            const NomNomProfileMascot(size: 38),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'Cozy Group Dining Room',
-                style: AppTheme.brandName.copyWith(fontSize: 22),
-              ),
+    body: restoring
+        ? const Center(child: CircularProgressIndicator())
+        : restoreFailed
+        ? Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(error ?? 'Could not restore your group.'),
+                TextButton(onPressed: _restore, child: const Text('Try again')),
+              ],
             ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        if (error != null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12),
-            child: Text(error!, style: const TextStyle(color: Colors.red)),
-          ),
-        _card(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          )
+        : ListView(
+            padding: const EdgeInsets.all(20),
             children: [
-              _heading('Host a Group', Icons.add, const Color(0xFFFFF1BD)),
+              Row(
+                children: [
+                  const NomNomProfileMascot(size: 38),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Cozy Group Dining Room',
+                      style: AppTheme.brandName.copyWith(fontSize: 22),
+                    ),
+                  ),
+                ],
+              ),
               const SizedBox(height: 16),
-              TextField(
-                controller: name,
-                maxLength: 60,
-                decoration: const InputDecoration(labelText: 'Group name'),
+              if (error != null)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    error!,
+                    style: const TextStyle(color: Colors.red),
+                  ),
+                ),
+              _card(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _heading(
+                      'Host a Group',
+                      Icons.add,
+                      const Color(0xFFFFF1BD),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: name,
+                      maxLength: 60,
+                      decoration: const InputDecoration(
+                        labelText: 'Group name',
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final selected = await Navigator.of(context)
+                                  .push<LocationPickerSelection>(
+                                    MaterialPageRoute(
+                                      builder: (_) => LocationPickerScreen(
+                                        selectedArea: area?.name ?? '',
+                                        useCurrentLocation: false,
+                                      ),
+                                    ),
+                                  );
+                              if (selected?.area != null && mounted) {
+                                setState(() => area = selected!.area);
+                              }
+                              if (selected?.useCurrentLocation == true &&
+                                  mounted) {
+                                setState(
+                                  () => error =
+                                      'Please choose an area for the shared location.',
+                                );
+                              }
+                            },
+                      icon: const Icon(Icons.location_on_outlined),
+                      label: Text(area?.name ?? 'Choose shared location'),
+                    ),
+                    const SizedBox(height: 12),
+                    _button(
+                      busy ? 'Please wait...' : 'Create Group',
+                      busy ? null : () => _submit(true),
+                    ),
+                  ],
+                ),
+                const Color(0xFFFFD66B),
               ),
-              const SizedBox(height: 8),
-              OutlinedButton.icon(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        final selected = await Navigator.of(context)
-                            .push<LocationPickerSelection>(
-                              MaterialPageRoute(
-                                builder: (_) => LocationPickerScreen(
-                                  selectedArea: area?.name ?? '',
-                                  useCurrentLocation: false,
-                                ),
-                              ),
-                            );
-                        if (selected?.area != null && mounted) {
-                          setState(() => area = selected!.area);
-                        }
-                        if (selected?.useCurrentLocation == true && mounted) {
-                          setState(
-                            () => error =
-                                'Please choose an area for the shared location.',
-                          );
-                        }
-                      },
-                icon: const Icon(Icons.location_on_outlined),
-                label: Text(area?.name ?? 'Choose shared location'),
-              ),
-              const SizedBox(height: 12),
-              _button(
-                busy ? 'Please wait...' : 'Create Group',
-                busy ? null : () => _submit(true),
+              const SizedBox(height: 14),
+              _card(
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _heading(
+                      'Join a Table',
+                      Icons.confirmation_number_outlined,
+                      const Color(0xFFE6FAEF),
+                    ),
+                    const SizedBox(height: 16),
+                    TextField(
+                      controller: code,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      maxLength: 6,
+                      decoration: const InputDecoration(
+                        labelText: 'Invitation code',
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _button(
+                      busy ? 'Please wait...' : 'Join Group',
+                      busy ? null : () => _submit(false),
+                      color: const Color(0xFF008059),
+                    ),
+                  ],
+                ),
+                const Color(0xFF9CEBC9),
               ),
             ],
           ),
-          const Color(0xFFFFD66B),
-        ),
-        const SizedBox(height: 14),
-        _card(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _heading(
-                'Join a Table',
-                Icons.confirmation_number_outlined,
-                const Color(0xFFE6FAEF),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: code,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                maxLength: 6,
-                decoration: const InputDecoration(labelText: 'Invitation code'),
-              ),
-              const SizedBox(height: 12),
-              _button(
-                busy ? 'Please wait...' : 'Join Group',
-                busy ? null : () => _submit(false),
-                color: const Color(0xFF008059),
-              ),
-            ],
-          ),
-          const Color(0xFF9CEBC9),
-        ),
-      ],
-    ),
   );
 }
 
@@ -298,8 +319,108 @@ class GroupRoomScreen extends StatefulWidget {
 
 class _GroupRoomScreenState extends State<GroupRoomScreen> {
   bool busy = false;
+  bool matching = false;
+  bool checkingMatch = false;
+  String matchState = 'loading';
+  String? matchError;
+  Timer? matchTimer;
   late final groupStream = widget.service.group(widget.groupId);
   late final memberStream = widget.service.members(widget.groupId);
+
+  @override
+  void initState() {
+    super.initState();
+    refreshMatch();
+    matchTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => refreshMatch(),
+    );
+  }
+
+  Future<void> refreshMatch() async {
+    if (checkingMatch || matching) return;
+    checkingMatch = true;
+    try {
+      final result = await widget.service.recommendations(
+        'status',
+        widget.groupId,
+      );
+      if (mounted) {
+        setState(() {
+          if (matchState == 'error') matchError = null;
+          matchState = result['state'] as String? ?? 'idle';
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          matchState = 'error';
+          matchError = 'Unable to check recommendations. Please try again.';
+        });
+      }
+    } finally {
+      checkingMatch = false;
+    }
+  }
+
+  Future<void> openRecommendations(
+    Map<String, dynamic> group, {
+    Map<String, dynamic>? generated,
+  }) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GroupRecommendationsScreen(
+          service: widget.service,
+          groupId: widget.groupId,
+          location: group['location'] as Map?,
+          generated: generated,
+        ),
+      ),
+    );
+    if (mounted) await refreshMatch();
+  }
+
+  Future<void> generateRecommendations(Map<String, dynamic> group) async {
+    if (matching) return;
+    setState(() {
+      matching = true;
+      matchError = null;
+    });
+    try {
+      final result = await widget.service.recommendations(
+        'generate',
+        widget.groupId,
+      );
+      if (result['error'] != null ||
+          ![
+            'ranked',
+            'unranked',
+            'no_eligible_candidates',
+          ].contains(result['status'])) {
+        throw StateError('Matching failed.');
+      }
+      if (mounted) await openRecommendations(group, generated: result);
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () =>
+              matchError = 'Matching could not be completed. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => matching = false);
+        await refreshMatch();
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    matchTimer?.cancel();
+    super.dispose();
+  }
 
   Future<void> action(String action) async {
     setState(() => busy = true);
@@ -515,22 +636,34 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                     style: const TextStyle(color: AppTheme.mutedText),
                   ),
                   const SizedBox(height: 12),
-                  _button(
-                    'Group Matching',
-                    own.isEmpty
-                        ? null
-                        : () {
-                            Navigator.push(
-                              context,
-                              MaterialPageRoute(
-                                builder: (_) => GroupMatchingScreen(
-                                  service: widget.service,
-                                  groupId: widget.groupId,
-                                ),
-                              ),
-                            );
-                          },
-                  ),
+                  if (matchError != null)
+                    Text(
+                      matchError!,
+                      style: const TextStyle(color: Colors.red),
+                    ),
+                  if (matching ||
+                      matchState == 'generating' ||
+                      matchState == 'loading')
+                    const Center(child: CircularProgressIndicator())
+                  else if (matchState == 'error')
+                    TextButton(
+                      onPressed: refreshMatch,
+                      child: const Text('Try again'),
+                    )
+                  else if (matchState == 'ready' && ready && own.isNotEmpty)
+                    _button(
+                      'View Recommendations',
+                      () => openRecommendations(group),
+                    )
+                  else if (group['hostUid'] == widget.service.uid)
+                    _button(
+                      matchState == 'stale'
+                          ? 'Regenerate Recommendations'
+                          : 'Generate Recommendations',
+                      ready && own.isNotEmpty
+                          ? () => generateRecommendations(group)
+                          : null,
+                    ),
                 ],
               ],
             );

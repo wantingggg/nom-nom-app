@@ -2,7 +2,7 @@
 
 `groupRecommendationsV1` requires Firebase Authentication and a `groupId`.
 The host invokes `generate`; this returns the standard recommendation response
-for that request. All members may invoke `status`, returning `idle`,
+for that request, plus the committed `generationId` and `groupVersion`. All members may invoke `status`, returning `idle`,
 `generating`, `ready`, or `stale`. An authorized member invokes `read` to
 retrieve the latest generation's ordered `mainResults` and `alternatives`.
 

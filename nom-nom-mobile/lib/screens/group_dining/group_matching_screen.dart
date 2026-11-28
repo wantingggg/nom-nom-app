@@ -5,11 +5,58 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../../models/restaurant.dart';
+import '../../models/restaurant_cuisine.dart';
 import '../../services/group_dining_service.dart';
 import '../../services/restaurant_service.dart';
+import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../home/restaurant_details_screen.dart';
+import '../directory/directory_recommendation_adapter.dart';
+
+Map<String, int> matchingGenerationScores(
+  Map<String, dynamic>? generated,
+  Map<String, dynamic> read,
+) {
+  if (generated == null ||
+      generated['generationId'] is! String ||
+      generated['generationId'] != read['generationId'] ||
+      generated['groupVersion'] is! int ||
+      generated['groupVersion'] != read['groupVersion']) {
+    return {};
+  }
+  final scores = <String, int>{};
+  final duplicates = <String>{};
+  for (final item in [
+    ...(generated['mainResults'] is List
+        ? generated['mainResults'] as List
+        : []),
+    ...(generated['alternatives'] is List
+        ? generated['alternatives'] as List
+        : []),
+  ]) {
+    if (item is! Map || item['restaurant'] is! Map) continue;
+    final id = (item['restaurant'] as Map)['placeId'];
+    final value = item['relativeCloseness'];
+    if (id is! String ||
+        value is! num ||
+        !value.isFinite ||
+        value < 0 ||
+        value > 1) {
+      continue;
+    }
+    final score = DirectoryRecommendationAdapter.matchPercentage(
+      value.toDouble(),
+    );
+    if (score == null) continue;
+    if (scores.containsKey(id)) duplicates.add(id);
+    scores[id] = score;
+  }
+  for (final id in duplicates) {
+    scores.remove(id);
+  }
+  return scores;
+}
 
 class GroupMatchingScreen extends StatefulWidget {
   const GroupMatchingScreen({
@@ -219,10 +266,16 @@ class GroupRecommendationsScreen extends StatefulWidget {
     required this.service,
     required this.groupId,
     this.location,
+    this.generated,
+    this.favouriteLoader,
+    this.favouriteUpdater,
   });
   final GroupDiningService service;
   final String groupId;
   final Map? location;
+  final Map<String, dynamic>? generated;
+  final Future<List<String>> Function()? favouriteLoader;
+  final Future<void> Function(Restaurant, bool)? favouriteUpdater;
   @override
   State<GroupRecommendationsScreen> createState() =>
       _GroupRecommendationsScreenState();
@@ -230,12 +283,81 @@ class GroupRecommendationsScreen extends StatefulWidget {
 
 class _GroupRecommendationsScreenState
     extends State<GroupRecommendationsScreen> {
+  final favourites = <String>{};
+  final updatingFavourites = <String>{};
+  bool favouritesLoaded = false;
+  late final String initialUid = widget.service.uid;
   late Future<Map<String, dynamic>> result = widget.service.recommendations(
     'read',
     widget.groupId,
   );
   late final group = widget.service.group(widget.groupId);
   late final members = widget.service.members(widget.groupId);
+
+  @override
+  void initState() {
+    super.initState();
+    loadFavourites();
+  }
+
+  Future<void> loadFavourites() async {
+    try {
+      final ids =
+          await (widget.favouriteLoader?.call() ??
+              UserProfileService().getFavouriteIds());
+      if (mounted && widget.service.uid == initialUid) {
+        setState(() {
+          favourites.addAll(ids);
+          favouritesLoaded = true;
+        });
+      }
+    } catch (_) {
+      // Do not show an incorrect favourite state when the profile is unavailable.
+    }
+  }
+
+  Future<void> toggleFavourite(Restaurant restaurant) async {
+    if (updatingFavourites.contains(restaurant.id) ||
+        widget.service.uid != initialUid) {
+      return;
+    }
+    final wasFavourite = favourites.contains(restaurant.id);
+    setState(() {
+      updatingFavourites.add(restaurant.id);
+    });
+    try {
+      if (widget.favouriteUpdater != null) {
+        await widget.favouriteUpdater!(restaurant, wasFavourite);
+      } else {
+        final profile = UserProfileService();
+        if (wasFavourite) {
+          await profile.removeFavouriteRestaurant(restaurant.id);
+        } else {
+          await profile.saveFavouriteRestaurant(restaurant);
+        }
+      }
+      if (mounted && widget.service.uid == initialUid) {
+        setState(() {
+          if (wasFavourite) {
+            favourites.remove(restaurant.id);
+          } else {
+            favourites.add(restaurant.id);
+          }
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Unable to update favourite. Please try again.'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => updatingFavourites.remove(restaurant.id));
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
@@ -311,6 +433,7 @@ class _GroupRecommendationsScreenState
                   ...(data['mainResults'] as List? ?? []),
                   ...(data['alternatives'] as List? ?? []),
                 ];
+                final scores = matchingGenerationScores(widget.generated, data);
                 if (cards.isEmpty) {
                   if (data['status'] != 'no_eligible_candidates') {
                     return const Center(
@@ -332,6 +455,12 @@ class _GroupRecommendationsScreenState
                       (card) => _GroupResultCard(
                         card: card,
                         location: widget.location,
+                        matchPercent: scores[card['placeId']],
+                        isFavourite: favourites.contains(card['placeId']),
+                        favouriteEnabled:
+                            favouritesLoaded &&
+                            !updatingFavourites.contains(card['placeId']),
+                        onFavourite: toggleFavourite,
                       ),
                     ),
                     const GoogleMapsAttribution(),
@@ -347,9 +476,20 @@ class _GroupRecommendationsScreenState
 }
 
 class _GroupResultCard extends StatelessWidget {
-  const _GroupResultCard({required this.card, this.location});
+  const _GroupResultCard({
+    required this.card,
+    this.location,
+    this.matchPercent,
+    required this.isFavourite,
+    required this.favouriteEnabled,
+    required this.onFavourite,
+  });
   final Map card;
   final Map? location;
+  final int? matchPercent;
+  final bool isFavourite;
+  final bool favouriteEnabled;
+  final Future<void> Function(Restaurant) onFavourite;
   @override
   Widget build(BuildContext context) {
     final details = card['details'];
@@ -371,6 +511,9 @@ class _GroupResultCard extends StatelessWidget {
       'latitude': details['latitude'],
       'longitude': details['longitude'],
       'rating': details['rating'],
+      'userRatingCount': details['userRatingCount'],
+      'priceLevel': details['priceLevel'],
+      'priceRange': details['priceRange'],
       'types': details['types'],
       'photoName': photo['name'],
       'photoGoogleMapsUri': photo['googleMapsUri'],
@@ -389,6 +532,13 @@ class _GroupResultCard extends StatelessWidget {
         : null;
     final halal = details['halalStatus'];
     return Card(
+      color: Colors.white,
+      margin: const EdgeInsets.only(top: 16),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFE2E8F0)),
+      ),
       child: Padding(
         padding: const EdgeInsets.all(14),
         child: Column(
@@ -399,14 +549,32 @@ class _GroupResultCard extends StatelessWidget {
                 restaurant.photoAttributions.isNotEmpty)
               FutureBuilder<String?>(
                 future: RestaurantService().getPhotoUrl(restaurant.photoName!),
-                builder: (context, snap) => snap.data == null
-                    ? const SizedBox.shrink()
-                    : Image.network(
-                        snap.data!,
-                        height: 140,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                      ),
+                builder: (context, snap) => ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 176,
+                    child: snap.data == null
+                        ? const ColoredBox(color: Color(0xFFF1F5F9))
+                        : Image.network(
+                            snap.data!,
+                            fit: BoxFit.cover,
+                            errorBuilder: (_, _, _) =>
+                                const ColoredBox(color: Color(0xFFF1F5F9)),
+                          ),
+                  ),
+                ),
+              ),
+            if (restaurant.photoName == null ||
+                safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null ||
+                restaurant.photoAttributions.isEmpty)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(12),
+                child: const SizedBox(
+                  width: double.infinity,
+                  height: 176,
+                  child: ColoredBox(color: Color(0xFFF1F5F9)),
+                ),
               ),
             if (restaurant.photoAttributions.isNotEmpty)
               GooglePhotoAttributionLabel(
@@ -417,15 +585,63 @@ class _GroupResultCard extends StatelessWidget {
               restaurant.name,
               style: AppTheme.brandName.copyWith(fontSize: 18),
             ),
+            if (restaurant.priceRange?.label != null ||
+                restaurant.priceLevel != null)
+              Text(
+                restaurant.priceLabel,
+                style: const TextStyle(
+                  color: AppTheme.mutedText,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            if (favouriteEnabled)
+              IconButton(
+                tooltip: isFavourite ? 'Remove favourite' : 'Add favourite',
+                onPressed: () => onFavourite(restaurant),
+                icon: Icon(
+                  isFavourite
+                      ? Icons.favorite_rounded
+                      : Icons.favorite_border_rounded,
+                ),
+              ),
+            const SizedBox(height: 8),
             Text(
               restaurant.address,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: AppTheme.mutedText),
             ),
+            if (details['rating'] is num) Text('Rating: ${details['rating']}'),
+            if (details['userRatingCount'] is int &&
+                details['userRatingCount'] >= 0)
+              Text(
+                '(${details['userRatingCount']} reviews)',
+                style: const TextStyle(color: AppTheme.mutedText),
+              ),
+            if (restaurant.types.isNotEmpty)
+              Text(RestaurantCuisineClassifier.classify(restaurant).label),
+            if (distance != null)
+              Text('${distance.toStringAsFixed(1)} km away'),
             if (halal == 'google_listed_halal')
               const Text('Google-listed Halal; not official certification.'),
             if (halal == 'officially_verified')
               const Text('Official Halal evidence verified.'),
-            if (card['matchPercent'] is num &&
+            if (matchPercent != null)
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF1BD),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  'Group Match: $matchPercent%',
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              )
+            else if (card['matchPercent'] is num &&
                 (card['matchPercent'] as num).isFinite &&
                 (card['matchPercent'] as num) >= 0 &&
                 (card['matchPercent'] as num) <= 100)

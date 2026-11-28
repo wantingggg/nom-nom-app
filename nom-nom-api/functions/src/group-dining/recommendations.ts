@@ -48,7 +48,7 @@ export async function generateGroupRecommendations(
         alternativePlaceIds: response.alternatives.map((item) => item.restaurant.placeId),
         createdAt: Timestamp.now()});
     });
-    return response;
+    return {...response, generationId: token, groupVersion: snapshot.version};
   } catch (error) {
     await db.runTransaction(async (tx) => {
       const current = await tx.get(resultRef);
