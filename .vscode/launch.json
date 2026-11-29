@@ -8,7 +8,11 @@
             "name": "nom-nom-mobile",
             "cwd": "nom-nom-mobile",
             "request": "launch",
-            "type": "dart"
+            "type": "dart",
+            "args": [
+                "--dart-define=NOM_NOM_RECOMMENDATION_V1=true",
+                "--dart-define=NOM_NOM_AI_ASSISTANT_V1=true"
+            ]
         },
         {
             "name": "nom-nom-mobile (profile mode)",

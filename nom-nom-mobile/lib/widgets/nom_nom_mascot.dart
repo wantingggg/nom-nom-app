@@ -1,6 +1,21 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+class NomNomGroupDiningMascot extends StatelessWidget {
+  const NomNomGroupDiningMascot({super.key, this.size = 120});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_group_dining.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
 class NomNomMascot extends StatelessWidget {
   const NomNomMascot({super.key, this.size = 120});
 

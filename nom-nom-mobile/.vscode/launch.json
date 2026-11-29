@@ -1,0 +1,15 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Nom Nom (debug)",
+      "request": "launch",
+      "type": "dart",
+      "program": "lib/main.dart",
+      "args": [
+        "--dart-define=NOM_NOM_RECOMMENDATION_V1=true",
+        "--dart-define=NOM_NOM_AI_ASSISTANT_V1=true"
+      ]
+    }
+  ]
+}

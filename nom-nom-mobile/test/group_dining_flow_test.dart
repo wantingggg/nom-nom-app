@@ -779,6 +779,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Cozy Group Dining Room'), findsOneWidget);
     expect(find.text('Host a Group'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Enter group name'), findsOneWidget);
+    expect(find.widgetWithText(TextField, 'Enter 6-digit code'), findsOneWidget);
+    expect(find.text('Initial Preference Card'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
@@ -902,7 +905,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextField, 'Group name'),
+      find.widgetWithText(TextField, 'Enter group name'),
       'Dinner',
     );
     await tester.tap(find.text('Choose shared location'));
@@ -1023,7 +1026,7 @@ void main() {
       expect(find.text('Enter the 6-digit invitation code.'), findsOneWidget);
       expect(service.requests, isEmpty);
       await tester.enterText(
-        find.widgetWithText(TextField, 'Invitation code'),
+        find.widgetWithText(TextField, 'Enter 6-digit code'),
         '038215',
       );
       service.failure = FirebaseFunctionsException(
@@ -1049,7 +1052,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Join Group'));
     await tester.enterText(
-      find.widgetWithText(TextField, 'Invitation code'),
+      find.widgetWithText(TextField, 'Enter 6-digit code'),
       '038215',
     );
     await tester.tap(find.text('Join Group'));
@@ -1074,7 +1077,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Use an older code'), findsNothing);
-    final field = find.widgetWithText(TextField, 'Invitation code');
+    final field = find.widgetWithText(TextField, 'Enter 6-digit code');
     expect(tester.widget<TextField>(field).keyboardType, TextInputType.number);
     await tester.enterText(field, '0A38B2159');
     expect(tester.widget<TextField>(field).controller!.text, '038215');

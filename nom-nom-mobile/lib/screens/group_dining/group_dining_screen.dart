@@ -138,7 +138,39 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
     appBar: AppBar(
-      title: const Text('Group Dining'),
+      toolbarHeight: 76,
+      centerTitle: false,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  'Cozy Group Dining Room',
+                  style: AppTheme.brandName.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              const NomNomGroupDiningMascot(size: 28),
+            ],
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'Create a dining room or join friends.',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w400,
+              color: AppTheme.mutedText,
+            ),
+          ),
+        ],
+      ),
       backgroundColor: AppTheme.background,
     ),
     body: restoring
@@ -156,19 +188,6 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
         : ListView(
             padding: const EdgeInsets.all(20),
             children: [
-              Row(
-                children: [
-                  const NomNomProfileMascot(size: 38),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      'Cozy Group Dining Room',
-                      style: AppTheme.brandName.copyWith(fontSize: 22),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
               if (error != null)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
@@ -183,15 +202,26 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                   children: [
                     _heading(
                       'Host a Group',
+                      'Create a dining room and share the code with friends.',
                       Icons.add,
                       const Color(0xFFFFF1BD),
                     ),
                     const SizedBox(height: 16),
-                    TextField(
-                      controller: name,
-                      maxLength: 60,
-                      decoration: const InputDecoration(
-                        labelText: 'Group name',
+                    SizedBox(
+                      height: 44,
+                      child: TextField(
+                        controller: name,
+                        maxLength: 60,
+                        textAlignVertical: TextAlignVertical.center,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          color: AppTheme.darkText,
+                        ),
+                        decoration: _entryInputDecoration(
+                          'Enter group name',
+                          const Color(0xFFFFD66B),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -223,7 +253,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                       label: Text(area?.name ?? 'Choose shared location'),
                     ),
                     const SizedBox(height: 12),
-                    _button(
+                    _entryButton(
                       busy ? 'Please wait...' : 'Create Group',
                       busy ? null : () => _submit(true),
                     ),
@@ -238,21 +268,34 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                   children: [
                     _heading(
                       'Join a Table',
+                      'Enter a room code to join an existing group.',
                       Icons.confirmation_number_outlined,
                       const Color(0xFFE6FAEF),
                     ),
                     const SizedBox(height: 16),
-                    TextField(
-                      controller: code,
-                      keyboardType: TextInputType.number,
-                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                      maxLength: 6,
-                      decoration: const InputDecoration(
-                        labelText: 'Invitation code',
+                    SizedBox(
+                      height: 44,
+                      child: TextField(
+                        controller: code,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        maxLength: 6,
+                        textAlignVertical: TextAlignVertical.center,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          color: AppTheme.darkText,
+                        ),
+                        decoration: _entryInputDecoration(
+                          'Enter 6-digit code',
+                          const Color(0xFF9CEBC9),
+                        ),
                       ),
                     ),
                     const SizedBox(height: 12),
-                    _button(
+                    _entryButton(
                       busy ? 'Please wait...' : 'Join Group',
                       busy ? null : () => _submit(false),
                       color: const Color(0xFF008059),
@@ -276,22 +319,94 @@ Widget _card(Widget child, [Color border = const Color(0xFFE3EAF1)]) =>
       ),
       child: Material(color: Colors.transparent, child: child),
     );
-Widget _heading(String title, IconData icon, Color color) => Row(
-  children: [
-    Container(
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(12),
+InputDecoration _entryInputDecoration(String hint, Color border) =>
+    InputDecoration(
+      hintText: hint,
+      hintStyle: const TextStyle(
+        fontFamily: AppTheme.poppinsFont,
+        fontSize: 14,
+        color: Color(0xFF8FA4C5),
       ),
-      child: Icon(icon, color: AppTheme.brown),
+      counterText: '',
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      filled: true,
+      fillColor: Colors.white,
+      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+      ),
+    );
+
+Widget _entryButton(
+  String text,
+  VoidCallback? onPressed, {
+  Color color = const Color(0xFF773009),
+}) => SizedBox(
+  width: double.infinity,
+  height: 40,
+  child: FilledButton(
+    onPressed: onPressed,
+    style: FilledButton.styleFrom(
+      backgroundColor: color,
+      foregroundColor: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      textStyle: const TextStyle(
+        fontFamily: AppTheme.poppinsFont,
+        fontSize: 13,
+        fontWeight: FontWeight.w700,
+      ),
     ),
-    const SizedBox(width: 12),
-    Expanded(
-      child: Text(title, style: AppTheme.brandName.copyWith(fontSize: 19)),
+    child: Text(
+      text,
+      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
     ),
-  ],
+  ),
 );
+
+Widget _heading(String title, String description, IconData icon, Color color) =>
+    Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Icon(icon, color: AppTheme.brown),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: AppTheme.brandName.copyWith(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w400,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                description,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
 Widget _button(
   String text,
   VoidCallback? onPressed, {
