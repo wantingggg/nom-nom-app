@@ -352,7 +352,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Group Room'), findsOneWidget);
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(find.text('Home'), findsOneWidget);
@@ -372,7 +372,7 @@ void main() {
     service.currentUid = 'other';
     service.activeLookup!.complete(id);
     await tester.pumpAndSettle();
-    expect(find.text('Group Room'), findsNothing);
+    expect(find.byType(GroupRoomScreen), findsNothing);
     expect(find.text('Try again'), findsOneWidget);
   });
   testWidgets(
@@ -387,7 +387,7 @@ void main() {
       service.activeLookup!.complete(id);
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
-      expect(find.text('Group Room'), findsOneWidget);
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
       expect(find.text('Host a Group'), findsNothing);
       expect(service.requests, isEmpty);
       await tester.pumpWidget(const SizedBox());
@@ -780,7 +780,10 @@ void main() {
     expect(find.text('Cozy Group Dining Room'), findsOneWidget);
     expect(find.text('Host a Group'), findsOneWidget);
     expect(find.widgetWithText(TextField, 'Enter group name'), findsOneWidget);
-    expect(find.widgetWithText(TextField, 'Enter 6-digit code'), findsOneWidget);
+    expect(
+      find.widgetWithText(TextField, 'Enter 6-digit code'),
+      findsOneWidget,
+    );
     expect(find.text('Initial Preference Card'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
@@ -908,7 +911,7 @@ void main() {
       find.widgetWithText(TextField, 'Enter group name'),
       'Dinner',
     );
-    await tester.tap(find.text('Choose shared location'));
+    await tester.tap(find.textContaining('Choose shared location'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Bandar Sunway').last);
     await tester.pumpAndSettle();
@@ -1060,7 +1063,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(service.requests.single, {'action': 'join', 'code': '038215'});
     expect(service.remembered, id);
-    expect(find.text('Group Room'), findsOneWidget);
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
@@ -1126,7 +1129,7 @@ void main() {
       ]),
     );
     await tester.pump();
-    expect(find.text('Group code: 038215'), findsOneWidget);
+    expect(find.text('038215'), findsOneWidget);
     await tester.tap(find.text('Copy Code'));
     await tester.pump();
     expect(copied, '038215');

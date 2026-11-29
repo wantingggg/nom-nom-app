@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
@@ -225,32 +224,64 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    OutlinedButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () async {
-                              final selected = await Navigator.of(context)
-                                  .push<LocationPickerSelection>(
-                                    MaterialPageRoute(
-                                      builder: (_) => LocationPickerScreen(
-                                        selectedArea: area?.name ?? '',
-                                        useCurrentLocation: false,
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        onPressed: busy
+                            ? null
+                            : () async {
+                                final selected = await Navigator.of(context)
+                                    .push<LocationPickerSelection>(
+                                      MaterialPageRoute(
+                                        builder: (_) => LocationPickerScreen(
+                                          selectedArea: area?.name ?? '',
+                                          useCurrentLocation: false,
+                                        ),
                                       ),
-                                    ),
+                                    );
+
+                                if (selected?.area != null && mounted) {
+                                  setState(() => area = selected!.area);
+                                }
+
+                                if (selected?.useCurrentLocation == true &&
+                                    mounted) {
+                                  setState(
+                                    () => error =
+                                        'Please choose an area for the shared location.',
                                   );
-                              if (selected?.area != null && mounted) {
-                                setState(() => area = selected!.area);
-                              }
-                              if (selected?.useCurrentLocation == true &&
-                                  mounted) {
-                                setState(
-                                  () => error =
-                                      'Please choose an area for the shared location.',
-                                );
-                              }
-                            },
-                      icon: const Icon(Icons.location_on_outlined),
-                      label: Text(area?.name ?? 'Choose shared location'),
+                                }
+                              },
+                        style: ButtonStyle(
+                          padding: const WidgetStatePropertyAll(
+                            EdgeInsets.zero,
+                          ),
+                          overlayColor: const WidgetStatePropertyAll(
+                            Colors.transparent,
+                          ),
+                          foregroundColor: WidgetStateProperty.resolveWith((
+                            states,
+                          ) {
+                            if (states.contains(WidgetState.disabled)) {
+                              return AppTheme.mutedText;
+                            }
+                            if (states.contains(WidgetState.hovered)) {
+                              return const Color(0xFF6B2C0B);
+                            }
+                            return AppTheme.brown;
+                          }),
+                          textStyle: const WidgetStatePropertyAll(
+                            TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                        child: Text(
+                          '📍 ${area?.name ?? ' Choose shared location'}',
+                        ),
+                      ),
                     ),
                     const SizedBox(height: 12),
                     _entryButton(
@@ -560,7 +591,39 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
     appBar: AppBar(
-      title: const Text('Group Room'),
+      toolbarHeight: 76,
+      centerTitle: false,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Flexible(
+                child: Text(
+                  'Cozy Group Dining Room',
+                  style: AppTheme.brandName.copyWith(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 7),
+              const NomNomGroupDiningMascot(size: 28),
+            ],
+          ),
+          const SizedBox(height: 3),
+          const Text(
+            'Create a dining room or join friends.',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w400,
+              color: AppTheme.mutedText,
+            ),
+          ),
+        ],
+      ),
       backgroundColor: AppTheme.background,
     ),
     body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
@@ -606,181 +669,405 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                 members.isNotEmpty &&
                 members.every((m) => m.data()['ready'] == true) &&
                 group['allReady'] == true;
-            return ListView(
+            final isHost = group['hostUid'] == widget.service.uid;
+            final ownReady =
+                own.isNotEmpty && own.first.data()['ready'] == true;
+            return SingleChildScrollView(
               padding: const EdgeInsets.all(20),
-              children: [
-                _card(
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        group['name'] as String? ?? 'Group',
-                        style: AppTheme.brandName.copyWith(fontSize: 22),
-                      ),
-                      Text(
-                        'Hosted by ${group['hostName'] ?? 'Member'}',
-                        style: const TextStyle(color: AppTheme.mutedText),
-                      ),
-                      if (group['location'] is Map &&
-                          (group['location'] as Map)['label'] is String)
-                        Text(
-                          (group['location'] as Map)['label'] as String,
-                          style: const TextStyle(color: AppTheme.mutedText),
-                        ),
-                      const SizedBox(height: 16),
-                      SelectableText('Group code: ${group['code'] ?? ''}'),
-                      TextButton.icon(
-                        onPressed: () {
-                          Clipboard.setData(
-                            ClipboardData(text: group['code'] as String? ?? ''),
-                          );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Code copied')),
-                          );
-                        },
-                        icon: const Icon(Icons.copy),
-                        label: const Text('Copy Code'),
-                      ),
-                      OutlinedButton(
-                        onPressed: busy || !active
-                            ? null
-                            : () => action('leave'),
-                        child: Text(
-                          group['hostUid'] == widget.service.uid
-                              ? 'Close & Leave Group'
-                              : 'Leave Group',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                if (!active)
-                  const Text('This group is closed.')
-                else ...[
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   _card(
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Text(
-                          own.isNotEmpty && own.first.data()['ready'] == true
-                              ? 'Your preferences are ready'
-                              : 'Set your dining preferences',
-                          style: AppTheme.brandName.copyWith(fontSize: 18),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                group['name'] as String? ?? 'Group',
+                                style: AppTheme.brandName.copyWith(
+                                  fontSize: 20,
+                                  fontWeight: FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                            const NomNomGroupDiningMascot(size: 40),
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        _button(
-                          own.isNotEmpty && own.first.data()['ready'] == true
-                              ? 'Edit Preferences'
-                              : 'Set Preferences',
-                          busy || own.isEmpty
-                              ? null
-                              : () => Navigator.push(
-                                  context,
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        StreamBuilder<
-                                          DocumentSnapshot<Map<String, dynamic>>
-                                        >(
-                                          stream: widget.service.preferences(
-                                            widget.groupId,
-                                          ),
-                                          builder: (context, snapshot) {
-                                            if (snapshot.hasError) {
-                                              return const Scaffold(
-                                                body: Center(
-                                                  child: Text(
-                                                    'Unable to load preferences.',
-                                                  ),
-                                                ),
-                                              );
-                                            }
-                                            if (!snapshot.hasData ||
-                                                snapshot
-                                                    .data!
-                                                    .metadata
-                                                    .isFromCache) {
-                                              return const Scaffold(
-                                                body: Center(
-                                                  child:
-                                                      CircularProgressIndicator(),
-                                                ),
-                                              );
-                                            }
-                                            return GroupPreferencesScreen(
-                                              service: widget.service,
-                                              groupId: widget.groupId,
-                                              initial: snapshot.data!.data(),
-                                            );
-                                          },
+                        Text(
+                          'Hosted by ${group['hostName'] ?? 'Member'} · ${members.length} ${members.length == 1 ? 'member' : 'members'}',
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 12,
+                            color: AppTheme.mutedText,
+                          ),
+                        ),
+                        SizedBox(height: 4),
+                        if (group['location'] is Map &&
+                            (group['location'] as Map)['label'] is String)
+                          Text(
+                            '📍 ${(group['location'] as Map)['label']}',
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
+                              color: AppTheme.mutedText,
+                            ),
+                          ),
+                        const SizedBox(height: 16),
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFFFFAE8),
+                            border: Border.all(color: const Color(0xFFFFD66B)),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    const Text(
+                                      'DINING GROUP CODE',
+                                      style: TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.brown,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    SelectableText(
+                                      '${group['code'] ?? ''}',
+                                      style: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.darkText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              SizedBox(
+                                width: 130,
+                                height: 40,
+                                child: FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppTheme.brown,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    textStyle: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    Clipboard.setData(
+                                      ClipboardData(
+                                        text: group['code'] as String? ?? '',
+                                      ),
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Code copied'),
+                                      ),
+                                    );
+                                  },
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(Icons.copy, size: 17),
+                                      const SizedBox(width: 6),
+                                      Flexible(
+                                        child: Text(
+                                          'Copy Code',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: AppTheme.primaryButtonLabel
+                                              .copyWith(fontSize: 13),
                                         ),
+                                      ),
+                                    ],
                                   ),
                                 ),
-                        ),
-                        if (own.isNotEmpty && own.first.data()['ready'] == true)
-                          TextButton(
-                            onPressed: busy ? null : () => action('unready'),
-                            child: const Text('Change to Not Ready'),
+                              ),
+                            ],
                           ),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: const Color(0xFFB42345),
+                            backgroundColor: const Color(0xFFFFF1F3),
+                            side: const BorderSide(color: Color(0xFFFFC7D0)),
+                            textStyle: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 0.5,
+                            ),
+                          ),
+                          onPressed: busy || !active
+                              ? null
+                              : () => action('leave'),
+                          child: Text(
+                            isHost ? 'Close & Leave Group' : 'Leave Group',
+                          ),
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 18),
-                  Text(
-                    'Group Members',
-                    style: AppTheme.brandName.copyWith(fontSize: 18),
-                  ),
-                  const SizedBox(height: 8),
-                  ...members.map(
-                    (member) => ListTile(
-                      contentPadding: EdgeInsets.zero,
-                      leading: const NomNomProfileMascot(size: 36),
-                      title: Text(member.data()['name'] as String? ?? 'Member'),
-                      trailing: Text(
-                        member.data()['ready'] == true ? 'Ready' : 'Not Ready',
+                  const SizedBox(height: 14),
+                  if (!active)
+                    const Text('This group is closed.')
+                  else ...[
+                    _card(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const NomNomProfileMascot(size: 42),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Your Preference Status',
+                                      style: AppTheme.brandName.copyWith(
+                                        fontSize: 18,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      ownReady
+                                          ? 'Your dining preferences are ready for group matching.'
+                                          : 'Set your dining preferences to get ready.',
+                                      style: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 12,
+                                        color: AppTheme.mutedText,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              _roomStatus(ownReady),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 40,
+                            child: FilledButton(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: AppTheme.brown,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(18),
+                                ),
+                                textStyle: const TextStyle(
+                                  fontFamily: AppTheme.poppinsFont,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              onPressed: busy || own.isEmpty
+                                  ? null
+                                  : () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) =>
+                                            StreamBuilder<
+                                              DocumentSnapshot<
+                                                Map<String, dynamic>
+                                              >
+                                            >(
+                                              stream: widget.service
+                                                  .preferences(widget.groupId),
+                                              builder: (context, snapshot) {
+                                                if (snapshot.hasError) {
+                                                  return const Scaffold(
+                                                    body: Center(
+                                                      child: Text(
+                                                        'Unable to load preferences.',
+                                                      ),
+                                                    ),
+                                                  );
+                                                }
+                                                if (!snapshot.hasData ||
+                                                    snapshot
+                                                        .data!
+                                                        .metadata
+                                                        .isFromCache) {
+                                                  return const Scaffold(
+                                                    body: Center(
+                                                      child:
+                                                          CircularProgressIndicator(),
+                                                    ),
+                                                  );
+                                                }
+                                                return GroupPreferencesScreen(
+                                                  service: widget.service,
+                                                  groupId: widget.groupId,
+                                                  initial: snapshot.data!
+                                                      .data(),
+                                                );
+                                              },
+                                            ),
+                                      ),
+                                    ),
+                              child: Text(
+                                ownReady
+                                    ? 'Edit Preferences'
+                                    : 'Set Preferences',
+                                style: AppTheme.primaryButtonLabel.copyWith(
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (ownReady)
+                            TextButton(
+                              onPressed: busy ? null : () => action('unready'),
+                              child: const Text('Change to Not Ready'),
+                            ),
+                        ],
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    !consistent
-                        ? 'Syncing group status...'
-                        : ready
-                        ? 'All members are ready for matching'
-                        : 'Waiting for all members to be ready',
-                    style: const TextStyle(color: AppTheme.mutedText),
-                  ),
-                  const SizedBox(height: 12),
-                  if (matchError != null)
-                    Text(
-                      matchError!,
-                      style: const TextStyle(color: Colors.red),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Group Members',
+                            style: AppTheme.brandName.copyWith(fontSize: 18),
+                          ),
+                        ),
+                        Text(
+                          consistent
+                              ? '${members.where((m) => m.data()['ready'] == true).length}/${members.length} Ready'
+                              : 'Syncing',
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: AppTheme.brown,
+                          ),
+                        ),
+                      ],
                     ),
-                  if (matching ||
-                      matchState == 'generating' ||
-                      matchState == 'loading')
-                    const Center(child: CircularProgressIndicator())
-                  else if (matchState == 'error')
-                    TextButton(
-                      onPressed: refreshMatch,
-                      child: const Text('Try again'),
-                    )
-                  else if (matchState == 'ready' && ready && own.isNotEmpty)
-                    _button(
-                      'View Recommendations',
-                      () => openRecommendations(group),
-                    )
-                  else if (group['hostUid'] == widget.service.uid)
-                    _button(
-                      matchState == 'stale'
-                          ? 'Regenerate Recommendations'
-                          : 'Generate Recommendations',
-                      ready && own.isNotEmpty
-                          ? () => generateRecommendations(group)
-                          : null,
+                    const SizedBox(height: 8),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        final columns = constraints.maxWidth >= 320 ? 2 : 1;
+                        final width =
+                            (constraints.maxWidth - (columns - 1) * 8) /
+                            columns;
+                        return Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final member in members)
+                              SizedBox(
+                                width: width,
+                                child: _roomMember(
+                                  member.data()['name'] as String? ?? 'Member',
+                                  member.id == widget.service.uid,
+                                  member.data()['ready'] == true,
+                                ),
+                              ),
+                          ],
+                        );
+                      },
                     ),
+                    const SizedBox(height: 12),
+                    _card(
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          const Center(child: NomNomThinkingMascot(size: 50)),
+                          const SizedBox(height: 10),
+                          Text(
+                            !consistent
+                                ? 'Syncing group status...'
+                                : ready
+                                ? 'All members are ready for matching'
+                                : 'Waiting for all members to be ready',
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
+                              color: AppTheme.mutedText,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          if (matchError != null)
+                            Text(
+                              matchError!,
+                              style: const TextStyle(color: Colors.red),
+                            ),
+                          if (matching ||
+                              matchState == 'generating' ||
+                              matchState == 'loading')
+                            const Center(child: CircularProgressIndicator())
+                          else if (matchState == 'error')
+                            TextButton(
+                              onPressed: refreshMatch,
+                              child: const Text('Try again'),
+                            )
+                          else if (matchState == 'ready' &&
+                              ready &&
+                              own.isNotEmpty)
+                            _button(
+                              'View Recommendations',
+                              () => openRecommendations(group),
+                            )
+                          else if (group['hostUid'] == widget.service.uid)
+                            SizedBox(
+                              width: double.infinity,
+                              height: 40,
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.brown,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                  textStyle: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                onPressed: ready && own.isNotEmpty
+                                    ? () => generateRecommendations(group)
+                                    : null,
+                                child: Text(
+                                  matchState == 'stale'
+                                      ? 'Regenerate Recommendations'
+                                      : 'Generate Recommendations',
+                                  style: AppTheme.primaryButtonLabel.copyWith(
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             );
           },
         );
@@ -788,6 +1075,64 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
     ),
   );
 }
+
+Widget _roomStatus(bool ready) => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+  decoration: BoxDecoration(
+    color: ready ? const Color(0xFFD6F6E6) : const Color(0xFFF1F4F8),
+    borderRadius: BorderRadius.circular(8),
+  ),
+  child: Text(
+    ready ? 'READY' : 'NOT READY',
+    style: TextStyle(
+      fontFamily: AppTheme.poppinsFont,
+      fontSize: 10,
+      fontWeight: FontWeight.w700,
+      color: ready ? const Color(0xFF087554) : AppTheme.mutedText,
+    ),
+  ),
+);
+
+Widget _roomMember(String name, bool isSelf, bool ready) => Container(
+  padding: const EdgeInsets.all(10),
+  decoration: BoxDecoration(
+    color: Colors.white,
+    border: Border.all(color: const Color(0xFFE3EAF1)),
+    borderRadius: BorderRadius.circular(12),
+  ),
+  child: Row(
+    children: [
+      const NomNomProfileMascot(size: 32),
+      const SizedBox(width: 8),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              isSelf ? '$name (You)' : name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.darkText,
+              ),
+            ),
+            Text(
+              ready ? 'Ready' : 'Not Ready',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 11,
+                color: ready ? const Color(0xFF087554) : AppTheme.mutedText,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  ),
+);
 
 class GroupPreferencesScreen extends StatefulWidget {
   const GroupPreferencesScreen({
