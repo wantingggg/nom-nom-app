@@ -999,7 +999,7 @@ void main() {
       ),
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Budget per person (RM)'),
+      find.widgetWithText(TextField, 'Enter budget per person'),
       '50',
     );
     await tester.ensureVisible(find.text('Save & Mark Ready'));

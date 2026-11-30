@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
-
 import '../models/restaurant.dart';
 import '../theme/app_theme.dart';
 
@@ -29,7 +28,7 @@ class GooglePhotoSourceLink extends StatelessWidget {
       onTap: () => launchUrl(uri, mode: LaunchMode.externalApplication),
       child: const Text(
         'View photo on Google Maps',
-        style: TextStyle(fontSize: 11, decoration: TextDecoration.underline),
+        style: TextStyle(fontSize: 8, decoration: TextDecoration.underline),
       ),
     );
   }
@@ -43,7 +42,7 @@ class GoogleMapsAttribution extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(10, 10, 10, 5),
     child: Image.asset(
       'assets/images/GoogleMaps_Logo_DarkGray_2x.png',
-      height: 16,
+      height: 12,
       semanticLabel: 'Google Maps',
     ),
   );

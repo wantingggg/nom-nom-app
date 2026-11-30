@@ -33,6 +33,7 @@ import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
 import 'restaurant_details_screen.dart';
 import 'home_search_coordinator.dart';
+import 'home_preference_policy.dart';
 import 'restaurant_search_matcher.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -81,6 +82,7 @@ class _HomeScreenState extends State<HomeScreen> {
   LatLng? _currentLocation;
   BitmapDescriptor? _currentLocationIcon;
   LatLng? _pendingSearchTarget;
+  CameraPosition? _lastVisibleCamera;
   Restaurant? _selectedRestaurant;
   bool _isLoadingRestaurants = false;
   bool _lastRestaurantSearchWasEmpty = false;
@@ -111,6 +113,37 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _budgetConstraintActive = false;
   bool _ratingConstraintActive = false;
   bool _distanceConstraintActive = false;
+  String _appliedBudgetOption = 'any';
+  String _appliedRatingOption = 'any';
+  String _appliedDistanceOption = 'any';
+  bool _appliedHalal = false;
+  bool _profileHalalRequired = false;
+  bool _profilePreferencesKnown = false;
+  List<String> _savedCuisineIds = const [];
+  String _savedBudgetOption = 'any';
+  String _savedDistanceOption = 'any';
+  String get _savedCuisineOption => _savedCuisineIds.isEmpty
+      ? 'all'
+      : _savedCuisineIds.length == 1
+      ? _savedCuisineIds.first
+      : 'saved_cuisines';
+
+  void _restoreFilterDisplay() {
+    _cuisineId = _cuisineConstraintActive && _activeCuisineIds.isNotEmpty
+        ? (_activeCuisineIds.length == 1
+              ? _activeCuisineIds.first
+              : 'active_cuisines')
+        : _savedCuisineOption;
+    _budgetOption = _budgetConstraintActive
+        ? _appliedBudgetOption
+        : _savedBudgetOption;
+    _ratingOption = _ratingConstraintActive ? _appliedRatingOption : 'any';
+    _distanceOption = _distanceConstraintActive
+        ? _appliedDistanceOption
+        : _savedDistanceOption;
+    _strictHalal = _profileHalalRequired || _appliedHalal;
+  }
+
   RecommendationOriginSource _originSource =
       RecommendationOriginSource.selectedArea;
   RecommendationResponse? _latestRecommendationResponse;
@@ -159,9 +192,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _initializeMapLocation() async {
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
-      if (!_hasLoadedRefinePreferences) {
-        _applyProfilePreferences(profile);
-      }
+      _applyProfilePreferences(profile);
       final useCurrentLocation = profile['useCurrentLocation'] == true;
 
       if (useCurrentLocation) {
@@ -206,31 +237,51 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _applyProfilePreferences(Map<String, dynamic> profile) {
-    final savedCuisines = profile['cuisinePreferences'];
-    final savedBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
-    final savedDistance = (profile['preferredDistanceKm'] as num?)?.toDouble();
-    final savedCuisineIds = savedCuisines is List
-        ? List<String>.from(savedCuisines)
-              .where(
-                (id) => _cuisineOptions.any((option) => option.value == id),
-              )
-              .toList(growable: false)
-        : const <String>[];
-
     if (!mounted) return;
     setState(() {
-      _activeCuisineIds = savedCuisineIds;
-      _cuisineId = savedCuisineIds.isEmpty ? 'all' : savedCuisineIds.first;
-      _budgetOption = savedBudget == null
-          ? 'any'
-          : 'budget:${savedBudget.round()}';
-      _distanceOption = savedDistance == null
-          ? 'any'
-          : 'distance:${savedDistance.round()}';
-      _strictHalal = false;
-      _selectedFilter = 'All Bites';
+      final saved = HomeSavedPreferenceValues.fromProfile(
+        profile,
+        supportedCuisines: _cuisineOptions
+            .map((option) => option.value)
+            .where((id) => id != 'all')
+            .toSet(),
+      );
+      _profileHalalRequired = saved.halalRequired;
+      _savedCuisineIds = saved.cuisines;
+      _savedBudgetOption = saved.budget;
+      _savedDistanceOption = saved.distance;
+      _restoreFilterDisplay();
+      _profilePreferencesKnown = true;
       _hasLoadedRefinePreferences = true;
     });
+  }
+
+  Future<void> _refreshHomeAfterProfile() async {
+    try {
+      final profile = await UserProfileService().getCurrentUserProfile();
+      if (!mounted) return;
+      _applyProfilePreferences(profile);
+      final visibleCenter = _pendingSearchTarget;
+      final center = visibleCenter ?? _cameraTarget;
+      if (visibleCenter != null) {
+        setState(() {
+          _cameraTarget = center;
+          _originSource = RecommendationOriginSource.mapPosition;
+          _pendingSearchTarget = null;
+        });
+      }
+      await _loadNearbyRestaurants(center: center, focusExactMatch: false);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _profilePreferencesKnown = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Could not refresh your preferences. Please try again.',
+          ),
+        ),
+      );
+    }
   }
 
   Future<void> _loadCurrentLocationMarkerIfAuthorized() async {
@@ -357,6 +408,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleCameraMove(CameraPosition position) {
+    _lastVisibleCamera = position;
     _pendingSearchTarget = position.target;
   }
 
@@ -454,7 +506,10 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
 
-    setState(() => _isRefineOpen = true);
+    setState(() {
+      _restoreFilterDisplay();
+      _isRefineOpen = true;
+    });
 
     if (_hasLoadedRefinePreferences) return;
 
@@ -484,15 +539,21 @@ class _HomeScreenState extends State<HomeScreen> {
       _budgetConstraintActive = false;
       _ratingConstraintActive = false;
       _distanceConstraintActive = false;
+      _appliedBudgetOption = 'any';
+      _appliedRatingOption = 'any';
+      _appliedDistanceOption = 'any';
+      _appliedHalal = false;
+      _selectedFilter = 'All Bites';
+      _restoreFilterDisplay();
     });
+    _refreshHomeAfterProfile();
   }
 
   Future<void> _applyRefineFilters() async {
-    final cuisine = _cuisineOptions.firstWhere(
-      (option) => option.value == _cuisineId,
-    );
     final matchingHomeFilter = _filters.where(
-      (filter) => filter.label == cuisine.label,
+      (filter) => _cuisineOptions.any(
+        (option) => option.value == _cuisineId && option.label == filter.label,
+      ),
     );
 
     final visibleCenter = _pendingSearchTarget;
@@ -501,14 +562,28 @@ class _HomeScreenState extends State<HomeScreen> {
       visibleCenter: visibleCenter,
     );
     setState(() {
-      _activeCuisineIds = _cuisineId == 'all' ? const [] : [_cuisineId];
-      _cuisineConstraintActive = _cuisineId != 'all';
-      _budgetConstraintActive = _budgetOption != 'any';
-      _ratingConstraintActive = _ratingOption != 'any';
-      _distanceConstraintActive = _distanceOption != 'any';
-      _selectedFilter = matchingHomeFilter.isEmpty
-          ? 'All Bites'
-          : matchingHomeFilter.first.label;
+      final selected = HomeExplicitFilters.fromDisplayed(
+        cuisineOption: _cuisineId,
+        savedCuisines: _savedCuisineIds,
+        activeCuisines: _activeCuisineIds,
+        budgetMyr: _optionAmount(_budgetOption),
+        maximumDistanceKm: _optionAmount(_distanceOption),
+        minimumRating: double.tryParse(_ratingOption),
+        halalRequired: _strictHalal,
+      );
+      _activeCuisineIds = selected.cuisineIds;
+      _cuisineConstraintActive = _activeCuisineIds.isNotEmpty;
+      _selectedFilter =
+          _cuisineConstraintActive && matchingHomeFilter.isNotEmpty
+          ? matchingHomeFilter.first.label
+          : (_cuisineConstraintActive ? '' : 'All Bites');
+      _appliedBudgetOption = _budgetOption;
+      _budgetConstraintActive = selected.budgetMyr != null;
+      _appliedRatingOption = _ratingOption;
+      _ratingConstraintActive = selected.minimumRating != null;
+      _appliedDistanceOption = _distanceOption;
+      _distanceConstraintActive = selected.maximumDistanceKm != null;
+      _appliedHalal = selected.halalRequired;
       _cameraTarget = searchCenter;
       if (visibleCenter != null) {
         _originSource = RecommendationOriginSource.mapPosition;
@@ -518,7 +593,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _isRefineOpen = false;
     });
 
-    await _loadNearbyRestaurants(center: searchCenter);
+    await _loadNearbyRestaurants(center: searchCenter, focusExactMatch: false);
   }
 
   Future<void> _submitSearch(String value) async {
@@ -659,24 +734,32 @@ class _HomeScreenState extends State<HomeScreen> {
         _budgetConstraintActive = false;
         _ratingConstraintActive = false;
         _distanceConstraintActive = false;
+        _appliedBudgetOption = 'any';
+        _appliedRatingOption = 'any';
+        _appliedDistanceOption = 'any';
+        _appliedHalal = false;
       } else {
-        _strictHalal = filter.label == 'Halal Restaurants';
-        _activeCuisineIds = cuisineId == null ? const [] : [cuisineId];
-        _cuisineId = cuisineId ?? 'all';
-        _cuisineConstraintActive = cuisineId != null;
-        if (_strictHalal) {
-          _budgetOption = 'any';
-          _ratingOption = 'any';
+        if (filter.label == 'Halal Restaurants') {
+          _strictHalal = true;
+          _appliedHalal = true;
+        }
+        if (cuisineId != null) {
+          _activeCuisineIds = [cuisineId];
+          _cuisineId = cuisineId;
+          _cuisineConstraintActive = true;
         }
       }
     });
     _loadNearbyRestaurants();
   }
 
-  Future<void> _loadNearbyRestaurants({LatLng? center}) async {
+  Future<void> _loadNearbyRestaurants({
+    LatLng? center,
+    bool focusExactMatch = true,
+  }) async {
     final requestId = _searchCoordinator.begin();
     final searchCenter = center ?? _cameraTarget;
-    final distanceKm = _optionAmount(_distanceOption)?.toDouble() ?? 5;
+    final distanceKm = _optionAmount(_appliedDistanceOption)?.toDouble() ?? 5;
 
     if (mounted) {
       setState(() {
@@ -701,6 +784,11 @@ class _HomeScreenState extends State<HomeScreen> {
                 .map(DirectoryRecommendationAdapter.restaurant)
                 .toList(growable: false);
       } else {
+        if (!_profilePreferencesKnown) {
+          throw RestaurantServiceException(
+            'Unable to load saved preferences. Please try again.',
+          );
+        }
         final legacyRadiusKm =
             _searchQuery.isNotEmpty && !_distanceConstraintActive
             ? _textSearchMetroRadiusKm
@@ -711,9 +799,11 @@ class _HomeScreenState extends State<HomeScreen> {
           radiusMeters: legacyRadiusKm * 1000,
           query: _searchQuery,
           cuisineIds: _activeCuisineIds,
-          minimumRating: double.tryParse(_ratingOption),
-          maxBudget: _optionAmount(_budgetOption)?.toDouble(),
-          strictHalal: _strictHalal,
+          minimumRating: double.tryParse(_appliedRatingOption),
+          maxBudget: _optionAmount(_appliedBudgetOption)?.toDouble(),
+          strictHalal: _currentExplicitFilters.effectiveLegacyHalal(
+            _profileHalalRequired,
+          ),
         );
       }
       final markerIcons = await _createMarkerIcons(restaurants);
@@ -740,7 +830,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _lastRestaurantSearchWasEmpty = restaurants.isEmpty;
         _restaurantLoadError = null;
       });
-      if (exactMatch != null) _focusRestaurant(exactMatch);
+      if (exactMatch != null && focusExactMatch) _focusRestaurant(exactMatch);
       if (recommendationResponse?.retrievalWarnings.contains(
             'halal_verification_unavailable',
           ) ==
@@ -792,34 +882,32 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  RecommendationRequest _recommendationRequest(LatLng searchCenter) {
-    final cuisineId = _cuisineConstraintActive && _activeCuisineIds.isNotEmpty
-        ? _activeCuisineIds.first
-        : 'all';
-    return DirectoryRecommendationAdapter.request(
-      origin: RecommendationOrigin(
-        source: _originSource,
-        latitude: searchCenter.latitude,
-        longitude: searchCenter.longitude,
-        label: _originSource == RecommendationOriginSource.mapPosition
-            ? 'Selected map position'
-            : _areaName,
-      ),
-      selectedCuisineId: cuisineId,
-      halalFilterId: 'halal',
-      budgetMyr: _budgetConstraintActive
-          ? _optionAmount(_budgetOption)?.toDouble()
-          : null,
-      maximumDistanceKm: _distanceConstraintActive
-          ? _optionAmount(_distanceOption)?.toDouble()
-          : null,
-      minimumRating: _ratingConstraintActive
-          ? double.tryParse(_ratingOption)
-          : null,
-      halalRequired: _strictHalal,
-      searchQuery: _searchQuery,
-    );
-  }
+  HomeExplicitFilters get _currentExplicitFilters => HomeExplicitFilters(
+    cuisineIds: _cuisineConstraintActive ? _activeCuisineIds : const [],
+    budgetMyr: _budgetConstraintActive
+        ? _optionAmount(_appliedBudgetOption)?.toDouble()
+        : null,
+    maximumDistanceKm: _distanceConstraintActive
+        ? _optionAmount(_appliedDistanceOption)?.toDouble()
+        : null,
+    minimumRating: _ratingConstraintActive
+        ? double.tryParse(_appliedRatingOption)
+        : null,
+    halalRequired: _appliedHalal,
+  );
+
+  RecommendationRequest _recommendationRequest(LatLng searchCenter) =>
+      _currentExplicitFilters.request(
+        origin: RecommendationOrigin(
+          source: _originSource,
+          latitude: searchCenter.latitude,
+          longitude: searchCenter.longitude,
+          label: _originSource == RecommendationOriginSource.mapPosition
+              ? 'Selected map position'
+              : _areaName,
+        ),
+        searchQuery: _searchQuery,
+      );
 
   DirectoryLaunchContext? _directoryLaunchContext() {
     final response = _latestRecommendationResponse;
@@ -914,36 +1002,48 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   List<_RefineOption> get _budgetOptions {
-    const commonAmounts = [10, 15, 25, 40, 60, 100];
+    const commonAmounts = <double>[10, 15, 25, 40, 60, 100];
     final selectedAmount = _optionAmount(_budgetOption);
-    final amounts = <int>{...commonAmounts, ?selectedAmount}.toList()..sort();
+    final amounts = <double>{...commonAmounts, ?selectedAmount}.toList()
+      ..sort();
 
     return [
       const _RefineOption('any', 'Any Price', '💵'),
       ...amounts.map(
-        (amount) => _RefineOption('budget:$amount', 'Up to RM $amount', '💵'),
+        (amount) => _RefineOption(
+          'budget:$amount',
+          'Up to RM ${_formatAmount(amount)}',
+          '💵',
+        ),
       ),
     ];
   }
 
   List<_RefineOption> get _distanceOptions {
-    const commonDistances = [1, 3, 5, 10, 15];
+    const commonDistances = <double>[1, 3, 5, 10, 15];
     final selectedDistance = _optionAmount(_distanceOption);
-    final distances = <int>{...commonDistances, ?selectedDistance}.toList()
+    final distances = <double>{...commonDistances, ?selectedDistance}.toList()
       ..sort();
 
     return [
       const _RefineOption('any', 'Any Distance', '📍'),
       ...distances.map(
-        (distance) =>
-            _RefineOption('distance:$distance', 'Within $distance km', '📍'),
+        (distance) => _RefineOption(
+          'distance:$distance',
+          'Within ${_formatAmount(distance)} km',
+          '📍',
+        ),
       ),
     ];
   }
 
-  int? _optionAmount(String option) {
+  String _formatAmount(double value) => value == value.roundToDouble()
+      ? value.toInt().toString()
+      : value.toString();
+
+  double? _optionAmount(String option) {
     final parts = option.split(':');
-    return parts.length == 2 ? int.tryParse(parts.last) : null;
+    return parts.length == 2 ? double.tryParse(parts.last) : null;
   }
 
   @override
@@ -957,13 +1057,23 @@ class _HomeScreenState extends State<HomeScreen> {
           Positioned.fill(
             child: GoogleMap(
               mapId: GoogleMapsConfig.activeMapId,
-              initialCameraPosition: CameraPosition(
-                target: _cameraTarget,
-                zoom: 14.5,
+              initialCameraPosition: selectHomeMapCamera(
+                lastVisibleCamera: _lastVisibleCamera,
+                initialCamera: CameraPosition(
+                  target: _cameraTarget,
+                  zoom: 14.5,
+                ),
               ),
               onMapCreated: (controller) {
                 _mapController = controller;
-                _animateTo(_cameraTarget);
+                final lastCamera = _lastVisibleCamera;
+                if (lastCamera != null) {
+                  controller.moveCamera(
+                    CameraUpdate.newCameraPosition(lastCamera),
+                  );
+                } else {
+                  _animateTo(_cameraTarget);
+                }
               },
               onTap: (_) => _handleMapTap(),
               onCameraMove: _handleCameraMove,
@@ -1251,23 +1361,80 @@ class _HomeScreenState extends State<HomeScreen> {
               right: 16,
               child: _RefineBitesPanel(
                 isLoading: _isLoadingRefinePreferences,
+                hasActiveFilters:
+                    _cuisineConstraintActive ||
+                    _budgetConstraintActive ||
+                    _ratingConstraintActive ||
+                    _distanceConstraintActive ||
+                    _appliedHalal,
+                savedCuisineSummary: _savedCuisineIds.length > 1
+                    ? _savedCuisineIds
+                          .map(
+                            (id) => _cuisineOptions
+                                .firstWhere((option) => option.value == id)
+                                .label,
+                          )
+                          .join(', ')
+                    : null,
                 cuisineId: _cuisineId,
                 budgetOption: _budgetOption,
                 ratingOption: _ratingOption,
                 distanceOption: _distanceOption,
                 strictHalal: _strictHalal,
-                cuisineOptions: _cuisineOptions,
+                cuisineOptions: [
+                  ..._cuisineOptions,
+                  if (_activeCuisineIds.length > 1)
+                    _RefineOption(
+                      'active_cuisines',
+                      _activeCuisineIds
+                          .map(
+                            (id) => _cuisineOptions
+                                .firstWhere((option) => option.value == id)
+                                .label,
+                          )
+                          .join(', '),
+                      '🍽️',
+                    ),
+                  if (_savedCuisineIds.length > 1)
+                    _RefineOption(
+                      'saved_cuisines',
+                      _savedCuisineIds
+                          .map(
+                            (id) => _cuisineOptions
+                                .firstWhere((option) => option.value == id)
+                                .label,
+                          )
+                          .join(', '),
+                      '🍽️',
+                    ),
+                ],
                 budgetOptions: _budgetOptions,
                 distanceOptions: _distanceOptions,
-                onCuisineChanged: (value) => setState(() => _cuisineId = value),
-                onBudgetChanged: (value) =>
-                    setState(() => _budgetOption = value),
-                onRatingChanged: (value) =>
-                    setState(() => _ratingOption = value),
-                onDistanceChanged: (value) =>
-                    setState(() => _distanceOption = value),
-                onStrictHalalChanged: (value) =>
-                    setState(() => _strictHalal = value),
+                onCuisineChanged: (value) => setState(() {
+                  _cuisineId = value;
+                }),
+                onBudgetChanged: (value) => setState(() {
+                  _budgetOption = value;
+                }),
+                onRatingChanged: (value) => setState(() {
+                  _ratingOption = value;
+                }),
+                onDistanceChanged: (value) => setState(() {
+                  _distanceOption = value;
+                }),
+                onStrictHalalChanged: (value) => setState(() {
+                  if (_profileHalalRequired && !value) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Halal is required by your saved profile preferences.',
+                        ),
+                      ),
+                    );
+                  } else {
+                    _strictHalal = value;
+                  }
+                }),
                 onReset: _resetRefineFilters,
                 onApply: _applyRefineFilters,
               ),
@@ -1351,12 +1518,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     DirectoryScreen(initialContext: _directoryLaunchContext()),
               ),
             );
-            if (mounted) {
-              await Future.wait([
-                _initializeMapLocation(),
-                _loadFavouriteIds(),
-              ]);
-            }
+            if (mounted) await _loadFavouriteIds();
           } else if (index == 2) {
             await Navigator.of(
               context,
@@ -1378,7 +1540,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 builder: (_) => const ProfilePreferencesScreen(),
               ),
             );
-            if (mounted) await _initializeMapLocation();
+            if (mounted) await _refreshHomeAfterProfile();
           }
         },
       ),
@@ -1388,7 +1550,7 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _openRestaurantDetails(Restaurant restaurant) async {
     final preferredCuisineId = _activeCuisineIds.length == 1
         ? _activeCuisineIds.single
-        : (_cuisineId == 'all' ? null : _cuisineId);
+        : (_savedCuisineIds.length == 1 ? _savedCuisineIds.single : null);
 
     await showModalBottomSheet<void>(
       context: context,
@@ -1408,8 +1570,12 @@ class _HomeScreenState extends State<HomeScreen> {
               restaurant: restaurant,
               distanceKm: _distanceFromSearchCenter(restaurant),
               preferredCuisineId: preferredCuisineId,
-              maxBudget: _optionAmount(_budgetOption)?.toDouble(),
-              halalPreferred: _strictHalal,
+              maxBudget: _optionAmount(
+                _budgetConstraintActive
+                    ? _appliedBudgetOption
+                    : _savedBudgetOption,
+              ),
+              halalPreferred: _profileHalalRequired || _appliedHalal,
               halalStatus: _halalStatusFor(restaurant),
             ),
           ),
@@ -1538,6 +1704,8 @@ const double _refineFieldHeight = 44;
 class _RefineBitesPanel extends StatelessWidget {
   const _RefineBitesPanel({
     required this.isLoading,
+    required this.hasActiveFilters,
+    required this.savedCuisineSummary,
     required this.cuisineId,
     required this.budgetOption,
     required this.ratingOption,
@@ -1556,6 +1724,8 @@ class _RefineBitesPanel extends StatelessWidget {
   });
 
   final bool isLoading;
+  final bool hasActiveFilters;
+  final String? savedCuisineSummary;
   final String cuisineId;
   final String budgetOption;
   final String ratingOption;
@@ -1648,6 +1818,29 @@ class _RefineBitesPanel extends StatelessWidget {
                       ),
                     ],
                   ),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      hasActiveFilters
+                          ? 'Filters active. Saved preferences still apply.'
+                          : 'Showing saved preferences. Apply to use the selected values as filters.',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppTheme.mutedText,
+                      ),
+                    ),
+                  ),
+                  if (savedCuisineSummary != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Saved cuisines: $savedCuisineSummary',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    ),
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 10),
                     child: Divider(height: 1, color: Color(0xFFF3E4B6)),

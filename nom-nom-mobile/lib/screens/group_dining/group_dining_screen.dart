@@ -835,8 +835,21 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const NomNomProfileMascot(size: 42),
-                              const SizedBox(width: 10),
+                              Container(
+                                width: 48,
+                                height: 48,
+                                alignment: Alignment.center,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: const Color(0xFFFACC15),
+                                    width: 1,
+                                  ),
+                                  color: const Color(0xFFFEF3C7),
+                                ),
+                                child: NomNomProfileMascot(size: 44),
+                              ),
+                              const SizedBox(width: 8),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -844,7 +857,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                                     Text(
                                       'Your Preference Status',
                                       style: AppTheme.brandName.copyWith(
-                                        fontSize: 18,
+                                        fontSize: 16,
                                       ),
                                     ),
                                     const SizedBox(height: 4),
@@ -938,9 +951,24 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                             ),
                           ),
                           if (ownReady)
-                            TextButton(
-                              onPressed: busy ? null : () => action('unready'),
-                              child: const Text('Change to Not Ready'),
+                            Align(
+                              alignment: Alignment.center,
+                              child: TextButton(
+                                onPressed: busy
+                                    ? null
+                                    : () => action('unready'),
+                                style: TextButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                  foregroundColor: AppTheme.brown,
+                                  overlayColor: Colors.transparent,
+                                  textStyle: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                child: const Text('Change to Not Ready'),
+                              ),
                             ),
                         ],
                       ),
@@ -1028,9 +1056,30 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                           else if (matchState == 'ready' &&
                               ready &&
                               own.isNotEmpty)
-                            _button(
-                              'View Recommendations',
-                              () => openRecommendations(group),
+                            SizedBox(
+                              width: double.infinity,
+                              height: 40,
+                              child: FilledButton(
+                                onPressed: () => openRecommendations(group),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.brown,
+                                  foregroundColor: Colors.white,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                  textStyle: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                child: Text(
+                                  'View Recommendations',
+                                  style: AppTheme.primaryButtonLabel.copyWith(
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
                             )
                           else if (group['hostUid'] == widget.service.uid)
                             SizedBox(
@@ -1102,7 +1151,17 @@ Widget _roomMember(String name, bool isSelf, bool ready) => Container(
   ),
   child: Row(
     children: [
-      const NomNomProfileMascot(size: 32),
+      Container(
+        width: 40,
+        height: 40,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: const Color(0xFFFACC15), width: 1),
+          color: const Color(0xFFFEF3C7),
+        ),
+        child: NomNomProfileMascot(size: 32),
+      ),
       const SizedBox(width: 8),
       Expanded(
         child: Column(
@@ -1211,70 +1270,234 @@ class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
     appBar: AppBar(
-      title: const Text('My Dining Preferences'),
+      title: Text(
+        'My Dining Preferences',
+        style: AppTheme.brandName.copyWith(
+          fontSize: 20,
+          fontWeight: FontWeight.w400,
+        ),
+      ),
       backgroundColor: AppTheme.background,
     ),
-    body: ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        _card(
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    body: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Tell Nom Nom what you love to eat.',
+            style: AppTheme.splashDescription,
+          ),
+          const SizedBox(height: 12),
+          Row(
             children: [
-              Text('Cuisine', style: AppTheme.brandName.copyWith(fontSize: 18)),
-              Wrap(
-                spacing: 8,
-                children: RestaurantCuisineClassifier.preferenceCuisines
-                    .map(
-                      (c) => FilterChip(
-                        label: Text(c.label),
-                        selected: cuisines.contains(c.id),
-                        onSelected: busy
-                            ? null
-                            : (selected) => setState(() {
-                                if (selected) {
-                                  cuisines.add(c.id);
-                                } else {
-                                  cuisines.remove(c.id);
-                                }
-                              }),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Halal Required 🛡️',
+                      style: AppTheme.splashDescription.copyWith(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF475569),
                       ),
-                    )
-                    .toList(),
-              ),
-              TextField(
-                controller: budget,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Budget per person (RM)',
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'Only show places listed as Halal.',
+                      style: AppTheme.splashDescription,
+                    ),
+                  ],
                 ),
               ),
-              TextField(
-                controller: distance,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
-                ),
-                decoration: const InputDecoration(
-                  labelText: 'Preferred distance (km)',
-                ),
-              ),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Halal Required'),
+              Switch(
                 value: halal,
                 onChanged: busy ? null : (v) => setState(() => halal = v),
+                activeThumbColor: Colors.white,
+                activeTrackColor: AppTheme.brown,
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 12),
-        if (error != null)
-          Text(error!, style: const TextStyle(color: Colors.red)),
-        const SizedBox(height: 12),
-        _button(busy ? 'Saving...' : 'Save & Mark Ready', busy ? null : save),
-      ],
+          const SizedBox(height: 28),
+          const Text(
+            'Favourite Cuisine',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF475569),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text('Pick as many as you like', style: AppTheme.splashDescription),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 6,
+            runSpacing: 7,
+            children: [
+              for (final c in RestaurantCuisineClassifier.preferenceCuisines)
+                _groupCuisineChip(
+                  c.label,
+                  _groupCuisineEmoji[c.id] ?? '',
+                  cuisines.contains(c.id),
+                  busy
+                      ? null
+                      : () => setState(() {
+                          if (cuisines.contains(c.id)) {
+                            cuisines.remove(c.id);
+                          } else {
+                            cuisines.add(c.id);
+                          }
+                        }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 28),
+          const Text(
+            'Budget per person (RM)',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.darkText,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: budget,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+            ),
+            decoration: _groupPreferenceInput('Enter budget per person', '💰'),
+          ),
+          const SizedBox(height: 28),
+          const Text(
+            'Preferred distance (km)',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: AppTheme.darkText,
+            ),
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: distance,
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+            ),
+            decoration: _groupPreferenceInput('Enter preferred distance', '📍'),
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            Text(error!, style: const TextStyle(color: Colors.red)),
+          ],
+          const SizedBox(height: 30),
+          SizedBox(
+            width: double.infinity,
+            height: 48,
+            child: FilledButton(
+              onPressed: busy ? null : save,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.brown,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                textStyle: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+              ),
+              child: Text(busy ? 'Saving...' : 'Save & Mark Ready'),
+            ),
+          ),
+        ],
+      ),
     ),
   );
 }
+
+InputDecoration _groupPreferenceInput(String hint, String emoji) {
+  final border = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(20),
+    borderSide: const BorderSide(color: Color(0xFFF4D998)),
+  );
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: const TextStyle(
+      fontFamily: AppTheme.poppinsFont,
+      fontSize: 14,
+      color: AppTheme.mutedText,
+    ),
+    prefixIcon: Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: Text(emoji, style: const TextStyle(fontSize: 20)),
+    ),
+    filled: true,
+    fillColor: AppTheme.background,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    border: border,
+    enabledBorder: border,
+    focusedBorder: border.copyWith(
+      borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+    ),
+  );
+}
+
+const _groupCuisineEmoji = <String, String>{
+  'local_food': '🇲🇾',
+  'chinese': '🥡',
+  'indian': '🍛',
+  'japanese': '🍣',
+  'korean': '🍲',
+  'thai': '🍜',
+  'western': '🍔',
+  'indonesian': '🍢',
+  'vietnamese': '🍜',
+  'italian': '🍝',
+  'mexican': '🌮',
+  'middle_eastern': '🧆',
+  'cafe_dessert': '🍰',
+};
+
+Widget _groupCuisineChip(
+  String label,
+  String emoji,
+  bool selected,
+  VoidCallback? onTap,
+) => Material(
+  color: selected ? AppTheme.brown : Colors.white,
+  borderRadius: BorderRadius.circular(20),
+  child: InkWell(
+    onTap: onTap,
+    borderRadius: BorderRadius.circular(20),
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: selected ? AppTheme.brown : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: AppTheme.moodChip.copyWith(
+              fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+              color: selected
+                  ? const Color(0xFFFFF7E6)
+                  : const Color(0xFF475569),
+            ),
+          ),
+          if (emoji.isNotEmpty) Text(' $emoji', style: AppTheme.moodChip),
+        ],
+      ),
+    ),
+  ),
+);

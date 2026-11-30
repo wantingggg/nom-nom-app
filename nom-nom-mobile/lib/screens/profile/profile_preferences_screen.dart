@@ -356,13 +356,15 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                   icon: const Icon(Icons.logout, size: 18),
                   label: Text(_isSigningOut ? 'Logging out...' : 'Log Out'),
                   style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: const Color(0xFF98501C),
-                    side: const BorderSide(color: Color(0xFFE8E5E0)),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
+                    foregroundColor: const Color(0xFFB42345),
+                    backgroundColor: const Color(0xFFFFF1F3),
+                    side: const BorderSide(color: Color(0xFFFFC7D0)),
+                    textStyle: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.5,
                     ),
-                    textStyle: AppTheme.primaryButtonLabel,
                   ),
                 ),
               ),

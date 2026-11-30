@@ -29,3 +29,7 @@ class HomeSearchCoordinator<T> {
 
 T selectHomeSearchCenter<T>({required T committedCenter, T? visibleCenter}) =>
     visibleCenter ?? committedCenter;
+
+/// Restores the complete last camera value, including zoom, if the map remounts.
+T selectHomeMapCamera<T>({required T initialCamera, T? lastVisibleCamera}) =>
+    lastVisibleCamera ?? initialCamera;

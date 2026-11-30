@@ -50,13 +50,15 @@ void main() {
         ),
       ),
     );
+    expect(find.text('Favourite Cuisine'), findsOneWidget);
+    expect(find.text('Vegetarian'), findsNothing);
     await tester.tap(find.text('Japanese'));
     await tester.enterText(
-      find.widgetWithText(TextField, 'Budget per person (RM)'),
+      find.widgetWithText(TextField, 'Enter budget per person'),
       '40',
     );
     await tester.enterText(
-      find.widgetWithText(TextField, 'Preferred distance (km)'),
+      find.widgetWithText(TextField, 'Enter preferred distance'),
       '5',
     );
     await tester.ensureVisible(find.text('Save & Mark Ready'));

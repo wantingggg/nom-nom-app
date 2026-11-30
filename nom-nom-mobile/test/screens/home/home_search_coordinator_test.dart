@@ -2,6 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/home/home_search_coordinator.dart';
 
 void main() {
+  test('restoring a map keeps its last camera position and zoom', () {
+    final visible = (target: 'searched area', zoom: 16.25);
+    final fallback = (target: 'profile area', zoom: 14.5);
+    expect(
+      selectHomeMapCamera(initialCamera: fallback, lastVisibleCamera: visible),
+      visible,
+    );
+    expect(selectHomeMapCamera(initialCamera: fallback), fallback);
+  });
+
   test('Apply uses the visible map centre when one is pending', () {
     expect(
       selectHomeSearchCenter(

@@ -918,8 +918,9 @@ class _SortMenuState extends State<_SortMenu> {
         },
         style: const TextStyle(
           fontFamily: AppTheme.poppinsFont,
-          fontSize: 10,
-          fontWeight: FontWeight.w600,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.3,
           color: Color(0xFF475569),
         ),
         buttonStyleData: ButtonStyleData(
@@ -1446,14 +1447,30 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (restaurant.photoAttributions.isNotEmpty) ...[
-                const SizedBox(height: 3),
-                GooglePhotoAttributionLabel(
-                  attributions: restaurant.photoAttributions,
-                ),
-              ],
-              GooglePhotoSourceLink(source: restaurant.photoGoogleMapsUri),
-              const GoogleMapsAttribution(),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (restaurant.photoAttributions.isNotEmpty)
+                          GooglePhotoAttributionLabel(
+                            attributions: restaurant.photoAttributions,
+                          ),
+                          const SizedBox(height: 2),
+                        GooglePhotoSourceLink(
+                          source: restaurant.photoGoogleMapsUri,
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const GoogleMapsAttribution(),
+                ],
+              ),
               SizedBox(height: restaurant.photoAttributions.isEmpty ? 13 : 8),
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
