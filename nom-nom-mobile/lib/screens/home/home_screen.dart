@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -29,6 +30,7 @@ import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../directory/directory_screen.dart';
 import '../directory/directory_launch_context.dart';
+import '../directory/directory_shared_controller.dart';
 import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
 import 'restaurant_details_screen.dart';
@@ -95,6 +97,10 @@ class _HomeScreenState extends State<HomeScreen> {
   List<RestaurantPlaceSuggestion> _placeSuggestions = const [];
   bool _isLoadingSuggestions = false;
   DateTime? _preservePreviewUntil;
+  late final HomeAuthSessionGuard _authSession;
+  late final DirectorySharedController _directoryController;
+  StreamSubscription<User?>? _authSubscription;
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _homeErrorSnack;
   final HomeSearchCoordinator<List<Restaurant>> _searchCoordinator =
       HomeSearchCoordinator<List<Restaurant>>();
   bool _hasManualArea = false;
@@ -147,6 +153,7 @@ class _HomeScreenState extends State<HomeScreen> {
   RecommendationOriginSource _originSource =
       RecommendationOriginSource.selectedArea;
   RecommendationResponse? _latestRecommendationResponse;
+  RecommendationRequest? _latestRecommendationRequest;
 
   static const _sunway = LatLng(3.0738, 101.6067);
 
@@ -178,20 +185,86 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    _authSession = HomeAuthSessionGuard(FirebaseAuth.instance.currentUser?.uid);
+    _directoryController =
+        DirectorySharedController(FirebaseAuth.instance.currentUser?.uid)
+          ..search = _searchFromDirectory
+          ..showHome = _returnToHome;
+    _directoryController.refreshPreferences = () =>
+        _refreshHomeAfterProfile(allowCovered: true);
+    _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (!_authSession.update(user?.uid)) return;
+      _directoryController.updateSession(user?.uid);
+      _searchCoordinator.invalidate();
+      _homeErrorSnack?.close();
+      _homeErrorSnack = null;
+      if (!mounted) return;
+      setState(() {
+        _profilePreferencesKnown = false;
+        _hasLoadedRefinePreferences = false;
+        _savedCuisineIds = const [];
+        _savedBudgetOption = 'any';
+        _savedDistanceOption = 'any';
+        _profileHalalRequired = false;
+        _activeCuisineIds = const [];
+        _cuisineConstraintActive = false;
+        _budgetConstraintActive = false;
+        _ratingConstraintActive = false;
+        _distanceConstraintActive = false;
+        _appliedBudgetOption = 'any';
+        _appliedRatingOption = 'any';
+        _appliedDistanceOption = 'any';
+        _appliedHalal = false;
+        _selectedFilter = 'All Bites';
+        _searchQuery = '';
+        _searchController.clear();
+        _cameraTarget = _sunway;
+        _pendingSearchTarget = null;
+        _lastVisibleCamera = null;
+        _lastRestaurantSearchCenter = null;
+        _showSearchThisArea = false;
+        _areaName = 'Bandar Sunway';
+        _hasManualArea = false;
+        _originSource = RecommendationOriginSource.selectedArea;
+        _favouriteIds.clear();
+        _updatingFavouriteIds.clear();
+        _restoreFilterDisplay();
+        _restaurants = const [];
+        _markerIcons = const {};
+        _latestRecommendationResponse = null;
+        _latestRecommendationRequest = null;
+        _selectedRestaurant = null;
+        _restaurantLoadError = null;
+        _isLoadingRestaurants = false;
+        _isLoadingRefinePreferences = false;
+        _lastRestaurantSearchWasEmpty = false;
+      });
+      if (user != null) {
+        unawaited(_initializeMapLocation());
+        unawaited(_loadFavouriteIds());
+      }
+    });
     _initializeMapLocation();
     _loadFavouriteIds();
   }
 
   @override
   void dispose() {
+    _authSubscription?.cancel();
+    _directoryController.dispose();
     _autocompleteDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   Future<void> _initializeMapLocation() async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
+      if (!_isCurrentSession(session)) return;
       _applyProfilePreferences(profile);
       final useCurrentLocation = profile['useCurrentLocation'] == true;
 
@@ -215,7 +288,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ? null
           : findMalaysianArea(normalizedArea);
 
-      if (!mounted) return;
+      if (!_isCurrentSession(session)) return;
 
       if (area == null) {
         await _moveToCurrentLocation(force: true);
@@ -232,8 +305,31 @@ class _HomeScreenState extends State<HomeScreen> {
       await _loadNearbyRestaurants(center: area.location);
       await _loadCurrentLocationMarkerIfAuthorized();
     } catch (_) {
-      await _moveToCurrentLocation(force: true);
+      if (_isCurrentSession(session)) await _moveToCurrentLocation(force: true);
     }
+  }
+
+  bool _isCurrentSession(HomeAuthSessionToken session) =>
+      mounted &&
+      _authSession.isCurrent(session, FirebaseAuth.instance.currentUser?.uid);
+
+  void _returnToHome() {
+    if (!mounted) return;
+    final homeRoute = ModalRoute.of(context);
+    if (homeRoute != null) {
+      Navigator.of(context).popUntil((route) => identical(route, homeRoute));
+    }
+  }
+
+  void _showHomeError(String message) {
+    _homeErrorSnack?.close();
+    final controller = ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+    _homeErrorSnack = controller;
+    controller.closed.then((_) {
+      if (identical(_homeErrorSnack, controller)) _homeErrorSnack = null;
+    });
   }
 
   void _applyProfilePreferences(Map<String, dynamic> profile) {
@@ -253,36 +349,33 @@ class _HomeScreenState extends State<HomeScreen> {
       _restoreFilterDisplay();
       _profilePreferencesKnown = true;
       _hasLoadedRefinePreferences = true;
+      _directoryController.setPreferences(
+        FirebaseAuth.instance.currentUser?.uid,
+        saved,
+      );
     });
   }
 
-  Future<void> _refreshHomeAfterProfile() async {
-    try {
-      final profile = await UserProfileService().getCurrentUserProfile();
-      if (!mounted) return;
+  Future<void> _refreshHomeAfterProfile({
+    bool allowCovered = false,
+  }) => runGuardedHomePreferenceRefresh(
+    guard: _authSession,
+    currentUid: () => FirebaseAuth.instance.currentUser?.uid,
+    canApply: () =>
+        mounted && (allowCovered || ModalRoute.of(context)?.isCurrent == true),
+    load: () => UserProfileService().getCurrentUserProfile(),
+    apply: (profile) async {
       _applyProfilePreferences(profile);
-      final visibleCenter = _pendingSearchTarget;
-      final center = visibleCenter ?? _cameraTarget;
-      if (visibleCenter != null) {
-        setState(() {
-          _cameraTarget = center;
-          _originSource = RecommendationOriginSource.mapPosition;
-          _pendingSearchTarget = null;
-        });
-      }
-      await _loadNearbyRestaurants(center: center, focusExactMatch: false);
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _profilePreferencesKnown = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Could not refresh your preferences. Please try again.',
-          ),
-        ),
+      await _loadNearbyRestaurants(
+        center: _cameraTarget,
+        focusExactMatch: false,
       );
-    }
-  }
+    },
+    onError: (_) {
+      setState(() => _profilePreferencesKnown = false);
+      _showHomeError('Could not refresh your preferences. Please try again.');
+    },
+  );
 
   Future<void> _loadCurrentLocationMarkerIfAuthorized() async {
     final locationService = LocationService();
@@ -301,9 +394,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadFavouriteIds() async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     try {
       final favourites = await UserProfileService().getFavouriteIds();
-      if (!mounted) return;
+      if (!_isCurrentSession(session)) return;
       setState(() {
         _favouriteIds
           ..clear()
@@ -315,6 +412,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _toggleFavourite(Restaurant restaurant) async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     if (_updatingFavouriteIds.contains(restaurant.id)) return;
 
     final wasFavourite = _favouriteIds.contains(restaurant.id);
@@ -336,7 +437,7 @@ class _HomeScreenState extends State<HomeScreen> {
         await service.saveFavouriteRestaurant(restaurant);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !_isCurrentSession(session)) return;
       setState(() {
         if (wasFavourite) {
           _favouriteIds.add(restaurant.id);
@@ -351,7 +452,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     } finally {
-      if (mounted) {
+      if (_isCurrentSession(session)) {
         setState(() => _updatingFavouriteIds.remove(restaurant.id));
       }
     }
@@ -361,6 +462,10 @@ class _HomeScreenState extends State<HomeScreen> {
     bool force = false,
     bool saveAsPreference = false,
   }) async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     try {
       final position = await LocationService().requestCurrentPosition();
       final location = LatLng(position.latitude, position.longitude);
@@ -368,7 +473,7 @@ class _HomeScreenState extends State<HomeScreen> {
       final markerIcon = await _userLocationMarkerService.create();
       final shouldUpdateLocation = force || !_hasManualArea;
 
-      if (!mounted) return;
+      if (!_isCurrentSession(session)) return;
 
       setState(() {
         _currentLocation = location;
@@ -392,7 +497,7 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } catch (_) {
-      if (!mounted || !saveAsPreference) return;
+      if (!mounted || !_isCurrentSession(session) || !saveAsPreference) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -454,6 +559,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() {
       _cameraTarget = target;
+      _pendingSearchTarget = null;
       _originSource = RecommendationOriginSource.mapPosition;
       _showSearchThisArea = false;
       _selectedRestaurant = null;
@@ -513,15 +619,20 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (_hasLoadedRefinePreferences) return;
 
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     setState(() => _isLoadingRefinePreferences = true);
 
     try {
       final profile = await UserProfileService().getCurrentUserProfile();
+      if (!_isCurrentSession(session)) return;
       _applyProfilePreferences(profile);
     } catch (_) {
       // Filters remain usable with their neutral defaults offline.
     } finally {
-      if (mounted) {
+      if (_isCurrentSession(session)) {
         setState(() => _isLoadingRefinePreferences = false);
       }
     }
@@ -556,11 +667,7 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
 
-    final visibleCenter = _pendingSearchTarget;
-    final searchCenter = selectHomeSearchCenter(
-      committedCenter: _cameraTarget,
-      visibleCenter: visibleCenter,
-    );
+    final searchCenter = _cameraTarget;
     setState(() {
       final selected = HomeExplicitFilters.fromDisplayed(
         cuisineOption: _cuisineId,
@@ -584,12 +691,6 @@ class _HomeScreenState extends State<HomeScreen> {
       _appliedDistanceOption = _distanceOption;
       _distanceConstraintActive = selected.maximumDistanceKm != null;
       _appliedHalal = selected.halalRequired;
-      _cameraTarget = searchCenter;
-      if (visibleCenter != null) {
-        _originSource = RecommendationOriginSource.mapPosition;
-      }
-      _pendingSearchTarget = null;
-      _showSearchThisArea = false;
       _isRefineOpen = false;
     });
 
@@ -757,14 +858,26 @@ class _HomeScreenState extends State<HomeScreen> {
     LatLng? center,
     bool focusExactMatch = true,
   }) async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final sharedToken = _directoryController.begin(
+      uid,
+      _currentExplicitFilters,
+    );
+    if (sharedToken == null) return;
     final requestId = _searchCoordinator.begin();
     final searchCenter = center ?? _cameraTarget;
+    final capturedRequest = _recommendationRequest(searchCenter);
+    final searchOrigin = capturedRequest.origin;
     final distanceKm = _optionAmount(_appliedDistanceOption)?.toDouble() ?? 5;
 
     if (mounted) {
       setState(() {
         _isLoadingRestaurants = true;
-        _showSearchThisArea = false;
+        if (_pendingSearchTarget == null) _showSearchThisArea = false;
         _selectedRestaurant = null;
         _restaurantLoadError = null;
         _lastRestaurantSearchWasEmpty = false;
@@ -774,10 +887,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
     try {
       RecommendationResponse? recommendationResponse;
+      RecommendationRequest? recommendationRequest;
       final List<Restaurant> restaurants;
       if (FeatureFlags.recommendationPipelineV1) {
+        recommendationRequest = capturedRequest;
         recommendationResponse = await _recommendationService.recommend(
-          _recommendationRequest(searchCenter),
+          recommendationRequest,
         );
         restaurants =
             DirectoryRecommendationAdapter.orderedItems(recommendationResponse)
@@ -813,6 +928,7 @@ class _HomeScreenState extends State<HomeScreen> {
       );
 
       if (!mounted ||
+          !_isCurrentSession(session) ||
           !_searchCoordinator.completeSuccess(
             requestId,
             restaurants,
@@ -824,12 +940,21 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _restaurants = restaurants;
         _latestRecommendationResponse = recommendationResponse;
+        _latestRecommendationRequest = recommendationRequest;
         _markerIcons = markerIcons;
         _selectedRestaurant = exactMatch;
         _isLoadingRestaurants = false;
         _lastRestaurantSearchWasEmpty = restaurants.isEmpty;
         _restaurantLoadError = null;
       });
+      _directoryController.complete(
+        uid: uid,
+        token: sharedToken,
+        origin: searchOrigin,
+        sourceRequest: recommendationRequest ?? capturedRequest,
+        sourceResponse: recommendationResponse,
+        results: restaurants,
+      );
       if (exactMatch != null && focusExactMatch) _focusRestaurant(exactMatch);
       if (recommendationResponse?.retrievalWarnings.contains(
             'halal_verification_unavailable',
@@ -840,27 +965,86 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       }
     } on RestaurantServiceException catch (error) {
-      if (!mounted || !_searchCoordinator.completeFailure(requestId)) return;
+      if (!_isCurrentSession(session) ||
+          !_searchCoordinator.completeFailure(requestId)) {
+        return;
+      }
 
       setState(() {
         _isLoadingRestaurants = false;
         _lastRestaurantSearchWasEmpty = false;
         _restaurantLoadError = error.message;
       });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+      _showHomeError(error.message);
+      _directoryController.fail(uid, sharedToken, error.message);
     } on RecommendationServiceException catch (error) {
-      if (!mounted || !_searchCoordinator.completeFailure(requestId)) return;
+      if (!_isCurrentSession(session) ||
+          !_searchCoordinator.completeFailure(requestId)) {
+        return;
+      }
       setState(() {
         _isLoadingRestaurants = false;
         _lastRestaurantSearchWasEmpty = false;
         _restaurantLoadError = error.message;
       });
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+      _showHomeError(error.message);
+      _directoryController.fail(uid, sharedToken, error.message);
+    } catch (_) {
+      if (!_isCurrentSession(session) ||
+          !_searchCoordinator.completeFailure(requestId)) {
+        return;
+      }
+      const message = 'Could not load restaurants. Please try again.';
+      setState(() {
+        _isLoadingRestaurants = false;
+        _lastRestaurantSearchWasEmpty = false;
+        _restaurantLoadError = message;
+      });
+      _directoryController.fail(uid, sharedToken, message);
+      _showHomeError(message);
     }
+  }
+
+  Future<void> _searchFromDirectory(
+    HomeExplicitFilters filters,
+    String query,
+  ) async {
+    if (!mounted || FirebaseAuth.instance.currentUser == null) return;
+    String option(String prefix, num? amount) =>
+        amount == null ? 'any' : '$prefix:$amount';
+    setState(() {
+      _activeCuisineIds = List.unmodifiable(filters.cuisineIds);
+      _cuisineConstraintActive = filters.cuisineIds.isNotEmpty;
+      _cuisineId = filters.cuisineIds.length > 1
+          ? 'active_cuisines'
+          : filters.cuisineIds.isEmpty
+          ? 'all'
+          : filters.cuisineIds.first;
+      final selectedLabels = _cuisineOptions
+          .where((option) => filters.cuisineIds.contains(option.value))
+          .map((option) => option.label)
+          .toList();
+      _selectedFilter =
+          selectedLabels.length == 1 &&
+              _filters.any((item) => item.label == selectedLabels.single)
+          ? selectedLabels.single
+          : filters.cuisineIds.isNotEmpty
+          ? ''
+          : filters.halalRequired
+          ? 'Halal Restaurants'
+          : 'All Bites';
+      _appliedBudgetOption = option('budget', filters.budgetMyr);
+      _budgetConstraintActive = filters.budgetMyr != null;
+      _appliedDistanceOption = option('distance', filters.maximumDistanceKm);
+      _distanceConstraintActive = filters.maximumDistanceKm != null;
+      _appliedRatingOption = filters.minimumRating?.toString() ?? 'any';
+      _ratingConstraintActive = filters.minimumRating != null;
+      _appliedHalal = filters.halalRequired;
+      _searchQuery = query.trim();
+      _searchController.text = _searchQuery;
+      _restoreFilterDisplay();
+    });
+    await _loadNearbyRestaurants(center: _cameraTarget, focusExactMatch: false);
   }
 
   Future<void> _retryRestaurantSearch() async {
@@ -911,9 +1095,14 @@ class _HomeScreenState extends State<HomeScreen> {
 
   DirectoryLaunchContext? _directoryLaunchContext() {
     final response = _latestRecommendationResponse;
-    if (!FeatureFlags.recommendationPipelineV1 || response == null) return null;
+    final request = _latestRecommendationRequest;
+    if (!FeatureFlags.recommendationPipelineV1 ||
+        response == null ||
+        request == null) {
+      return null;
+    }
     return DirectoryLaunchContext.fromRequest(
-      request: _recommendationRequest(_cameraTarget),
+      request: request,
       response: response,
     );
   }
@@ -1514,20 +1703,28 @@ class _HomeScreenState extends State<HomeScreen> {
           if (index == 1) {
             await Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) =>
-                    DirectoryScreen(initialContext: _directoryLaunchContext()),
+                builder: (_) => DirectoryScreen(
+                  initialContext: _directoryLaunchContext(),
+                  sharedController: _directoryController,
+                ),
               ),
             );
             if (mounted) await _loadFavouriteIds();
           } else if (index == 2) {
-            await Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const AssistantScreen()));
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    AssistantScreen(sharedDirectory: _directoryController),
+              ),
+            );
             if (mounted) await _initializeMapLocation();
           } else if (index == 3) {
-            await Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const FavouritesScreen()));
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    FavouritesScreen(sharedDirectory: _directoryController),
+              ),
+            );
             if (mounted) {
               await Future.wait([
                 _initializeMapLocation(),
@@ -1537,7 +1734,9 @@ class _HomeScreenState extends State<HomeScreen> {
           } else if (index == 4) {
             await Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => const ProfilePreferencesScreen(),
+                builder: (_) => ProfilePreferencesScreen(
+                  sharedDirectory: _directoryController,
+                ),
               ),
             );
             if (mounted) await _refreshHomeAfterProfile();

@@ -150,7 +150,8 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       if (group.memberCount >= maxMembers) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
       tx.set(membership, {groupId: id});
-      tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1});
+      tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1,
+        membershipRevision: (group.membershipRevision ?? 0) + 1});
       return {groupId: id};
     });
   }
@@ -182,7 +183,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
     }
     if (action === "matchingEligibility") {
       if (group.hostUid !== uid) throw new HttpsError("permission-denied", "Only the host can start matching.");
-      return {groupId: id, allReady: group.memberCount > 0 && group.readyCount === group.memberCount, version: group.version};
+      return {groupId: id, allReady: group.memberCount >= 2 && group.readyCount === group.memberCount, version: group.version};
     }
     if (action === "leave") {
       tx.delete(membership);
@@ -196,7 +197,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         const memberCount = group.memberCount - 1;
         const readyCount = group.readyCount - (member.data()?.ready === true ? 1 : 0);
         tx.update(ref, {memberCount, readyCount, allReady: memberCount > 0 && readyCount === memberCount,
-          version: group.version + 1});
+          version: group.version + 1, membershipRevision: (group.membershipRevision ?? 0) + 1});
       }
       return {groupId: id};
     }

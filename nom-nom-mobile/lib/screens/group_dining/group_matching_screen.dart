@@ -209,7 +209,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
             final ready =
                 !groupSnap.data!.metadata.isFromCache &&
                 !memberSnap.data!.metadata.isFromCache &&
-                list.isNotEmpty &&
+                list.length >= 2 &&
                 list.length == data['memberCount'] &&
                 list.every((member) => member.data()['ready'] == true) &&
                 data['readyCount'] == list.length &&
@@ -240,6 +240,12 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                   TextButton(
                     onPressed: () => refresh(),
                     child: const Text('Try again'),
+                  ),
+                ],
+                if (list.length < 2) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'At least 2 members are required to generate group recommendations.',
                   ),
                 ],
                 const SizedBox(height: 18),

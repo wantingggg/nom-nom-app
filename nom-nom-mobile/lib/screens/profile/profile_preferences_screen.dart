@@ -11,6 +11,7 @@ import '../splash_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 import '../home/home_screen.dart';
 import '../directory/directory_screen.dart';
+import '../directory/directory_shared_controller.dart';
 import '../favourites/favourites_screen.dart';
 import '../assistant/assistant_screen.dart';
 
@@ -57,7 +58,8 @@ class ProfileRecommendationsMenu extends StatelessWidget {
 }
 
 class ProfilePreferencesScreen extends StatefulWidget {
-  const ProfilePreferencesScreen({super.key});
+  const ProfilePreferencesScreen({super.key, this.sharedDirectory});
+  final DirectorySharedController? sharedDirectory;
 
   @override
   State<ProfilePreferencesScreen> createState() =>
@@ -392,22 +394,39 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
       ),
       bottomNavigationBar: AppBottomNavigation(
         selectedIndex: 4,
-        onSelected: (index) {
+        onSelected: (index) async {
+          if (index != 4 && widget.sharedDirectory != null) {
+            await widget.sharedDirectory!.refreshPreferences?.call();
+            if (!context.mounted) return;
+          }
           if (index == 0) {
+            if (widget.sharedDirectory?.showHome != null) {
+              widget.sharedDirectory!.showHome!();
+              return;
+            }
             Navigator.of(
               context,
             ).push(MaterialPageRoute(builder: (_) => const HomeScreen()));
           } else if (index == 1) {
             Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+              MaterialPageRoute(
+                builder: (_) =>
+                    DirectoryScreen(sharedController: widget.sharedDirectory),
+              ),
             );
           } else if (index == 2) {
             Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const AssistantScreen()),
+              MaterialPageRoute(
+                builder: (_) =>
+                    AssistantScreen(sharedDirectory: widget.sharedDirectory),
+              ),
             );
           } else if (index == 3) {
             Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const FavouritesScreen()),
+              MaterialPageRoute(
+                builder: (_) =>
+                    FavouritesScreen(sharedDirectory: widget.sharedDirectory),
+              ),
             );
           }
         },

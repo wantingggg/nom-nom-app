@@ -7,6 +7,7 @@ import {aggregateGroupPreferences} from "./aggregation.js";
 export interface MatchingSnapshot {
   groupId: string;
   version: number;
+  membershipRevision: number;
   preferences: GroupAggregationContract;
 }
 
@@ -24,7 +25,10 @@ export async function readMatchingSnapshot(
       throw new HttpsError("permission-denied", "Group is unavailable.");
     }
     const members = await tx.get(ref.collection("members"));
-    if (members.empty || members.size > 20 || members.size !== group.memberCount ||
+    if (members.size < 2) {
+      throw new HttpsError("failed-precondition", "At least 2 members are required to generate group recommendations.");
+    }
+    if (members.size > 20 || members.size !== group.memberCount ||
         group.readyCount !== members.size || group.allReady !== true ||
         !members.docs.some((member) => member.id === hostUid) ||
         members.docs.some((member) => member.get("ready") !== true) ||
@@ -37,7 +41,7 @@ export async function readMatchingSnapshot(
       throw new HttpsError("failed-precondition", "All group members must submit preferences.");
     }
     try {
-      return {groupId, version: group.version,
+      return {groupId, version: group.version, membershipRevision: group.membershipRevision ?? 0,
         preferences: aggregateGroupPreferences(group.location, preferences.map((item) => item.data()))};
     } catch (_) {
       throw new HttpsError("failed-precondition", "Group preferences are invalid.");

@@ -14,6 +14,7 @@ import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../directory/directory_screen.dart';
+import '../directory/directory_shared_controller.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
@@ -21,8 +22,9 @@ import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
 
 class AssistantScreen extends StatefulWidget {
-  const AssistantScreen({super.key, this.service});
+  const AssistantScreen({super.key, this.service, this.sharedDirectory});
   final AssistantService? service;
+  final DirectorySharedController? sharedDirectory;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -283,11 +285,15 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   void _navigate(int index) {
     if (index == 2) return;
+    if (index == 0 && widget.sharedDirectory?.showHome != null) {
+      widget.sharedDirectory!.showHome!();
+      return;
+    }
     final page = switch (index) {
       0 => const HomeScreen(),
-      1 => const DirectoryScreen(),
-      3 => const FavouritesScreen(),
-      4 => const ProfilePreferencesScreen(),
+      1 => DirectoryScreen(sharedController: widget.sharedDirectory),
+      3 => FavouritesScreen(sharedDirectory: widget.sharedDirectory),
+      4 => ProfilePreferencesScreen(sharedDirectory: widget.sharedDirectory),
       _ => null,
     };
     if (page != null) {

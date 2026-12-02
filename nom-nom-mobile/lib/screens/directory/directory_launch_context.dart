@@ -11,6 +11,9 @@ class DirectoryLaunchContext {
     required this.halalRequired,
     required this.searchQuery,
     required this.response,
+    this.request,
+    this.selectedCuisineIds = const [],
+    this.budgetMode = RecommendationBudgetMode.flexible,
   });
 
   final RecommendationOrigin origin;
@@ -21,6 +24,11 @@ class DirectoryLaunchContext {
   final bool halalRequired;
   final String searchQuery;
   final RecommendationResponse response;
+
+  /// The exact request that produced [response], including its confirmed origin.
+  final RecommendationRequest? request;
+  final List<String> selectedCuisineIds;
+  final RecommendationBudgetMode budgetMode;
 
   factory DirectoryLaunchContext.fromRequest({
     required RecommendationRequest request,
@@ -46,6 +54,11 @@ class DirectoryLaunchContext {
       halalRequired: directory.halalRequired ?? false,
       searchQuery: request.searchQuery ?? '',
       response: response,
+      request: request,
+      selectedCuisineIds: List.unmodifiable(directory.cuisineIds ?? const []),
+      budgetMode: budget is UpToRecommendationBudget
+          ? budget.mode
+          : RecommendationBudgetMode.flexible,
     );
   }
 }

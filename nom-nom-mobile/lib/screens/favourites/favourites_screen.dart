@@ -12,16 +12,23 @@ import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../directory/directory_screen.dart';
+import '../directory/directory_shared_controller.dart';
 import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 
 class FavouritesScreen extends StatefulWidget {
-  const FavouritesScreen({super.key, this.loadProfile, this.loadFavourites});
+  const FavouritesScreen({
+    super.key,
+    this.loadProfile,
+    this.loadFavourites,
+    this.sharedDirectory,
+  });
 
   final Future<Map<String, dynamic>> Function()? loadProfile;
   final Future<List<FavouriteLookup>> Function()? loadFavourites;
+  final DirectorySharedController? sharedDirectory;
 
   @override
   State<FavouritesScreen> createState() => _FavouritesScreenState();
@@ -358,21 +365,33 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         selectedIndex: 3,
         onSelected: (index) {
           if (index == 0) {
+            if (widget.sharedDirectory?.showHome != null) {
+              widget.sharedDirectory!.showHome!();
+              return;
+            }
             Navigator.of(context).pushReplacement(
               MaterialPageRoute(builder: (_) => const HomeScreen()),
             );
           } else if (index == 1) {
             Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const DirectoryScreen()),
+              MaterialPageRoute(
+                builder: (_) =>
+                    DirectoryScreen(sharedController: widget.sharedDirectory),
+              ),
             );
           } else if (index == 2) {
             Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const AssistantScreen()),
+              MaterialPageRoute(
+                builder: (_) =>
+                    AssistantScreen(sharedDirectory: widget.sharedDirectory),
+              ),
             );
           } else if (index == 4) {
             Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => const ProfilePreferencesScreen(),
+                builder: (_) => ProfilePreferencesScreen(
+                  sharedDirectory: widget.sharedDirectory,
+                ),
               ),
             );
           }

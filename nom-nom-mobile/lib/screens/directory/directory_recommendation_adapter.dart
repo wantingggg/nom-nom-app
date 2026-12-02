@@ -14,12 +14,15 @@ class DirectoryRecommendationAdapter {
     required double? minimumRating,
     required bool halalRequired,
     required String searchQuery,
+    List<String>? selectedCuisineIds,
+    RecommendationBudgetMode budgetMode = RecommendationBudgetMode.flexible,
   }) {
     final normalizedSearchQuery = searchQuery.trim();
-    final cuisineIds =
-        selectedCuisineId == 'all' || selectedCuisineId == halalFilterId
-        ? null
-        : [selectedCuisineId];
+    final cuisineIds = selectedCuisineIds != null
+        ? (selectedCuisineIds.isEmpty ? null : selectedCuisineIds)
+        : (selectedCuisineId == 'all' || selectedCuisineId == halalFilterId
+              ? null
+              : [selectedCuisineId]);
     return RecommendationRequest(
       mode: RecommendationMode.directory,
       origin: origin,
@@ -27,7 +30,10 @@ class DirectoryRecommendationAdapter {
         cuisineIds: cuisineIds,
         budget: budgetMyr == null
             ? const RecommendationBudgetFilter.any()
-            : RecommendationBudgetFilter.upTo(amountMyr: budgetMyr),
+            : RecommendationBudgetFilter.upTo(
+                amountMyr: budgetMyr,
+                mode: budgetMode,
+              ),
         distance: maximumDistanceKm == null
             ? const RecommendationDistanceFilter.any()
             : RecommendationDistanceFilter.within(maximumDistanceKm),

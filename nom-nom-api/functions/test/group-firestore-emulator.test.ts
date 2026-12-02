@@ -5,7 +5,7 @@ import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
 import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
 import {readMatchingSnapshot} from "../src/group-dining/matching-snapshot.js";
-import {generateGroupRecommendations, readGroupRecommendationReferences, readGroupRecommendationCards} from "../src/group-dining/recommendations.js";
+import {generateGroupRecommendations, readGroupRecommendationReferences, readGroupRecommendationCards, readGroupRecommendationStatus} from "../src/group-dining/recommendations.js";
 
 const projectId = "demo-nomnom-group-phase1";
 const host = "127.0.0.1:18285";
@@ -102,6 +102,9 @@ test("multiple members receive identical committed order and exact place associa
 test("matching rejects in-flight group changes and never weakens halal", {skip: !emulatorEnabled}, async () => {
   const created = await groupOperation(db, "stale-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
   const id = created.groupId as string;
+  const code = (await db.collection("groups").doc(id).get()).get("code");
+  await groupOperation(db, "stale-guest", "Guest", {action: "join", code}, now);
+  await groupOperation(db, "stale-guest", "Guest", {action: "preferences", groupId: id, preferences: prefs}, now);
   await groupOperation(db, "stale-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
   let started!: () => void;
   let release!: () => void;
@@ -466,11 +469,21 @@ test("score snapshots preserve associations, privacy, invalidation and closure",
   assert.notEqual(again.generationId, generated.generationId);
   assert.equal((await ref.collection("recommendations").doc("current").get()).get("generationId"), again.generationId);
   await groupOperation(db, "score-guest", "Guest", {action: "preferences", groupId: id, preferences: prefs}, now);
+  assert.deepEqual(await readGroupRecommendationStatus(db, id, "score-host"), {state: "stale", reason: "preferences"});
   await assert.rejects(readGroupRecommendationCards(db, id, "score-host", details, true));
   await generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true);
   await groupOperation(db, "score-guest", "Guest", {action: "leave", groupId: id}, now);
+  assert.deepEqual(await readGroupRecommendationStatus(db, id, "score-host"), {state: "stale", reason: "membership"});
+  assert.equal((await ref.get()).get("status"), "open");
+  await assert.rejects(readMatchingSnapshot(db, id, "score-host"), (e: {code?: string}) => e.code === "failed-precondition");
+  await assert.rejects(generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true), (e: {code?: string}) => e.code === "failed-precondition");
   await assert.rejects(readGroupRecommendationCards(db, id, "score-guest", details, true));
   await assert.rejects(readGroupRecommendationCards(db, id, "score-host", details, true));
+  await groupOperation(db, "score-new-guest", "Guest", {action: "join", code}, now);
+  await groupOperation(db, "score-new-guest", "Guest", {action: "preferences", groupId: id, preferences: prefs}, now);
+  const restored = await generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true);
+  assert.equal(typeof restored.generationId, "string");
+  assert.deepEqual(await readGroupRecommendationStatus(db, id, "score-new-guest"), {state: "ready"});
   await groupOperation(db, "score-host", "Host", {action: "leave", groupId: id}, now);
   assert.equal((await ref.collection("recommendations").doc("current").get()).exists, false);
 });

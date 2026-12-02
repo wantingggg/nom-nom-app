@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
@@ -23,6 +24,8 @@ import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 import 'directory_recommendation_adapter.dart';
 import 'directory_launch_context.dart';
+import 'directory_shared_controller.dart';
+import '../home/home_preference_policy.dart';
 
 enum _DirectorySort { bestMatch, topRated, nearest }
 
@@ -37,9 +40,14 @@ class _DirectoryRefineOption {
 }
 
 class DirectoryScreen extends StatefulWidget {
-  const DirectoryScreen({super.key, this.initialContext});
+  const DirectoryScreen({
+    super.key,
+    this.initialContext,
+    this.sharedController,
+  });
 
   final DirectoryLaunchContext? initialContext;
+  final DirectorySharedController? sharedController;
 
   @override
   State<DirectoryScreen> createState() => _DirectoryScreenState();
@@ -66,26 +74,134 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   double _radiusKm = 5;
   String _searchQuery = '';
   String _selectedCuisineId = 'all';
+  List<String>? _explicitCuisineIds;
+  RecommendationBudgetMode _budgetMode = RecommendationBudgetMode.flexible;
   String _budgetOption = 'any';
   String _ratingOption = 'any';
   bool _strictHalal = false;
+  bool _profileHalalRequired = false;
   double? _hardMaximumDistanceKm;
   bool _filtersOpen = false;
+  bool _applyDisplayedPreferences = false;
+  bool _cuisineNeutralChosen = false;
   bool _isLoading = true;
   String? _errorMessage;
   int _requestId = 0;
+  String? _sharedUid;
+  RecommendationRequest? _lastSharedRequest;
   _DirectorySort _sort = _DirectorySort.bestMatch;
 
   @override
   void initState() {
     super.initState();
+    if (widget.sharedController != null) {
+      widget.sharedController!.addListener(_syncShared);
+      _syncShared();
+      return;
+    }
     _initialize();
   }
 
   @override
   void dispose() {
+    widget.sharedController?.removeListener(_syncShared);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _syncShared() {
+    final shared = widget.sharedController;
+    if (!mounted || shared == null) return;
+    if (!shared.isSession(FirebaseAuth.instance.currentUser?.uid)) {
+      setState(() {
+        _sharedUid = null;
+        _restaurants = const [];
+        _recommendations = const {};
+        _favourites.clear();
+        _updatingFavouriteIds.clear();
+        _profileCuisineIds = const [];
+        _profileBudget = null;
+        _profileHalalRequired = false;
+        _selectedCuisineId = 'all';
+        _cuisineNeutralChosen = false;
+        _explicitCuisineIds = null;
+        _budgetOption = 'any';
+        _ratingOption = 'any';
+        _strictHalal = false;
+        _hardMaximumDistanceKm = null;
+        _searchCenter = _fallbackCenter;
+        _originSource = RecommendationOriginSource.selectedArea;
+        _originLabel = 'Bandar Sunway (default search area)';
+        _searchQuery = '';
+        _searchController.clear();
+        _lastSharedRequest = null;
+        _isLoading = false;
+        _errorMessage = null;
+      });
+      return;
+    }
+    final filters = shared.filters;
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final accountChanged = _sharedUid != uid;
+    final saved = shared.savedPreferences;
+    final origin = shared.confirmedOrigin;
+    final response = shared.response;
+    setState(() {
+      if (_sharedUid != uid) {
+        _sharedUid = uid;
+        _favourites.clear();
+        _updatingFavouriteIds.clear();
+        _searchQuery = '';
+        _searchController.clear();
+        _lastSharedRequest = null;
+        _cuisineNeutralChosen = false;
+        _searchCenter = _fallbackCenter;
+        _originSource = RecommendationOriginSource.selectedArea;
+        _originLabel = 'Bandar Sunway (default search area)';
+      }
+      _profileCuisineIds = saved?.cuisines ?? const [];
+      _profileBudget = _optionAmount(saved?.budget ?? 'any');
+      _profileHalalRequired = saved?.halalRequired ?? false;
+      _explicitCuisineIds = filters.cuisineIds;
+      _selectedCuisineId = filters.cuisineIds.isEmpty
+          ? (filters.halalRequired ? _halalFilterId : 'all')
+          : filters.cuisineIds.first;
+      _budgetOption = filters.budgetMyr == null
+          ? saved?.budget ?? 'any'
+          : 'budget:${filters.budgetMyr}';
+      _budgetMode = RecommendationBudgetMode.strict;
+      _ratingOption = filters.minimumRating?.toString() ?? 'any';
+      _strictHalal = filters.halalRequired || _profileHalalRequired;
+      _hardMaximumDistanceKm = filters.maximumDistanceKm;
+      if (origin != null) {
+        _searchCenter = LatLng(origin.latitude, origin.longitude);
+        _originSource = origin.source;
+        _originLabel = origin.label ?? 'Selected search location';
+      }
+      if (shared.hasResults) {
+        if (!identical(_lastSharedRequest, shared.request)) {
+          _lastSharedRequest = shared.request;
+          _searchQuery = shared.request?.searchQuery ?? '';
+          _searchController.text = _searchQuery;
+        }
+        _restaurants = shared.restaurants;
+        _recommendations = response == null
+            ? const {}
+            : {
+                for (final item in DirectoryRecommendationAdapter.orderedItems(
+                  response,
+                ))
+                  item.restaurant.placeId: item,
+              };
+      } else {
+        _restaurants = const [];
+        _recommendations = const {};
+      }
+      _isLoading =
+          shared.loading || (!shared.hasResults && shared.error == null);
+      _errorMessage = shared.error;
+    });
+    if (accountChanged && uid != null) _reloadFavouriteIds();
   }
 
   Future<void> _initialize() async {
@@ -112,6 +228,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           ? rawCuisines.whereType<String>().toList(growable: false)
           : const [];
       _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
+      _profileHalalRequired = profile['halalRequired'] == true;
       _radiusKm = savedDistance?.clamp(1, 50) ?? 5;
       _searchCenter = area?.location ?? _fallbackCenter;
       if (area != null) {
@@ -139,6 +256,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       _originSource = origin.source;
       _originLabel = origin.label ?? 'Selected search location';
       _selectedCuisineId = initialContext.selectedCuisineId;
+      _explicitCuisineIds = initialContext.selectedCuisineIds;
+      _budgetMode = initialContext.budgetMode;
       _budgetOption = initialContext.budgetMyr == null
           ? 'any'
           : 'budget:${initialContext.budgetMyr!.round()}';
@@ -168,6 +287,13 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   }
 
   Future<void> _toggleFavourite(Restaurant restaurant) async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final version = widget.sharedController?.sessionVersion;
+    bool currentSession() =>
+        widget.sharedController == null ||
+        (widget.sharedController!.isSession(uid) &&
+            widget.sharedController!.sessionVersion == version &&
+            FirebaseAuth.instance.currentUser?.uid == uid);
     if (_updatingFavouriteIds.contains(restaurant.id)) return;
 
     final wasFavourite = _favourites.contains(restaurant.id);
@@ -188,7 +314,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         await service.saveFavouriteRestaurant(restaurant);
       }
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || !currentSession()) return;
       setState(() {
         if (wasFavourite) {
           _favourites.add(restaurant.id);
@@ -203,13 +329,47 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         ),
       );
     } finally {
-      if (mounted) {
+      if (mounted && currentSession()) {
         setState(() => _updatingFavouriteIds.remove(restaurant.id));
       }
     }
   }
 
   Future<void> _loadRestaurants() async {
+    final shared = widget.sharedController;
+    if (shared != null) {
+      final cuisineIds =
+          (_applyDisplayedPreferences &&
+              !_cuisineNeutralChosen &&
+              _explicitCuisineIds != null &&
+              _explicitCuisineIds!.isEmpty &&
+              _selectedCuisineId == 'all')
+          ? (shared.savedPreferences?.cuisines ?? const <String>[])
+          : _explicitCuisineIds ??
+                (_selectedCuisineId == 'all' ||
+                        _selectedCuisineId == _halalFilterId
+                    ? const <String>[]
+                    : [_selectedCuisineId]);
+      await shared.apply(
+        HomeExplicitFilters(
+          cuisineIds: cuisineIds,
+          budgetMyr: _applyDisplayedPreferences
+              ? _optionAmount(_budgetOption)
+              : shared.filters.budgetMyr,
+          maximumDistanceKm: _hardMaximumDistanceKm,
+          minimumRating: _applyDisplayedPreferences
+              ? double.tryParse(_ratingOption)
+              : shared.filters.minimumRating,
+          halalRequired: _applyDisplayedPreferences
+              ? (_strictHalal || _selectedCuisineId == _halalFilterId)
+              : (shared.filters.halalRequired ||
+                    _selectedCuisineId == _halalFilterId),
+        ),
+        _searchQuery,
+        FirebaseAuth.instance.currentUser?.uid,
+      );
+      return;
+    }
     final requestId = ++_requestId;
     setState(() {
       _isLoading = true;
@@ -225,13 +385,17 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           radiusMeters: _radiusKm * 1000,
           query: _searchQuery,
           cuisineIds:
-              _selectedCuisineId == 'all' ||
-                  _selectedCuisineId == _halalFilterId
-              ? const []
-              : [_selectedCuisineId],
+              _explicitCuisineIds ??
+              (_selectedCuisineId == 'all' ||
+                      _selectedCuisineId == _halalFilterId
+                  ? const []
+                  : [_selectedCuisineId]),
           minimumRating: double.tryParse(_ratingOption),
           maxBudget: _optionAmount(_budgetOption),
-          strictHalal: _strictHalal || _selectedCuisineId == _halalFilterId,
+          strictHalal:
+              _profileHalalRequired ||
+              _strictHalal ||
+              _selectedCuisineId == _halalFilterId,
         ),
         loadRecommendations: () => _recommendationService.recommend(
           DirectoryRecommendationAdapter.request(
@@ -242,11 +406,13 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               label: _originLabel,
             ),
             selectedCuisineId: _selectedCuisineId,
+            selectedCuisineIds: _explicitCuisineIds,
+            budgetMode: _budgetMode,
             halalFilterId: _halalFilterId,
             budgetMyr: _optionAmount(_budgetOption),
             maximumDistanceKm: _hardMaximumDistanceKm,
             minimumRating: double.tryParse(_ratingOption),
-            halalRequired: _strictHalal,
+            halalRequired: _profileHalalRequired || _strictHalal,
             searchQuery: _searchQuery,
           ),
         ),
@@ -407,6 +573,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   Future<void> _selectQuickFilter(String id) async {
     setState(() {
       _selectedCuisineId = id;
+      _cuisineNeutralChosen = id == 'all';
+      _explicitCuisineIds = null;
       _strictHalal = id == _halalFilterId;
     });
     await _loadRestaurants();
@@ -418,18 +586,40 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       _ratingOption = 'any';
       _strictHalal = false;
       _selectedCuisineId = 'all';
+      _cuisineNeutralChosen = false;
+      _explicitCuisineIds = null;
+      _budgetMode = RecommendationBudgetMode.flexible;
+      _hardMaximumDistanceKm = null;
     });
+    final shared = widget.sharedController;
+    if (shared != null) {
+      shared.apply(
+        const HomeExplicitFilters(),
+        _searchQuery,
+        FirebaseAuth.instance.currentUser?.uid,
+      );
+    }
   }
 
   Future<void> _applyFilters() async {
     setState(() {
       _filtersOpen = false;
-      if (_strictHalal) _selectedCuisineId = _halalFilterId;
-      if (!_strictHalal && _selectedCuisineId == _halalFilterId) {
+      if (widget.sharedController == null) {
+        if (_strictHalal) _selectedCuisineId = _halalFilterId;
+        if (!_strictHalal && _selectedCuisineId == _halalFilterId) {
+          _selectedCuisineId = 'all';
+        }
+      } else if (!_strictHalal && _selectedCuisineId == _halalFilterId) {
         _selectedCuisineId = 'all';
+        _explicitCuisineIds = const [];
       }
     });
-    await _loadRestaurants();
+    _applyDisplayedPreferences = true;
+    try {
+      await _loadRestaurants();
+    } finally {
+      _applyDisplayedPreferences = false;
+    }
   }
 
   Future<void> _openDetails(Restaurant restaurant) async {
@@ -468,9 +658,17 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   }
 
   Future<void> _reloadFavouriteIds() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    final version = widget.sharedController?.sessionVersion;
     try {
       final favourites = await UserProfileService().getFavouriteIds();
-      if (!mounted) return;
+      if (!mounted ||
+          FirebaseAuth.instance.currentUser?.uid != uid ||
+          (widget.sharedController != null &&
+              (widget.sharedController!.sessionVersion != version ||
+                  !widget.sharedController!.isSession(uid)))) {
+        return;
+      }
       setState(() {
         _favourites
           ..clear()
@@ -516,8 +714,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                             setState(() => _budgetOption = value),
                         onRatingChanged: (value) =>
                             setState(() => _ratingOption = value),
-                        onStrictHalalChanged: (value) =>
-                            setState(() => _strictHalal = value),
+                        onStrictHalalChanged: (value) {
+                          if (_profileHalalRequired && !value) return;
+                          setState(() => _strictHalal = value);
+                        },
                         onReset: _resetFilters,
                         onApply: _applyFilters,
                       ),
@@ -559,11 +759,42 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               ),
             ),
             SliverToBoxAdapter(
-              child: _QuickFilters(
+              child: DirectoryQuickFilters(
                 selectedId: _selectedCuisineId,
+                selectedCuisineIds: _explicitCuisineIds,
                 onSelected: _selectQuickFilter,
               ),
             ),
+            if ((_explicitCuisineIds?.length ?? 0) > 1)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.fromLTRB(20, 8, 20, 0),
+                  child: Text(
+                    'Multiple cuisine filters are active.',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                ),
+              ),
+            if (widget.sharedController != null &&
+                (_explicitCuisineIds?.isEmpty ?? true) &&
+                _profileCuisineIds.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                  child: Text(
+                    'Saved cuisine preferences: ${_profileCuisineIds.map((id) => RestaurantCuisineClassifier.preferenceCuisines.where((item) => item.id == id).map((item) => item.label).firstOrNull ?? id).join(', ')} (soft)',
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                ),
+              ),
             const SliverToBoxAdapter(child: SizedBox(height: 18)),
             if (_isLoading)
               const SliverFillRemaining(
@@ -628,21 +859,36 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         selectedIndex: 1,
         onSelected: (index) async {
           if (index == 0) {
+            if (widget.sharedController?.showHome != null) {
+              widget.sharedController!.showHome!();
+              return;
+            }
             Navigator.of(context).pop();
           } else if (index == 2) {
-            await Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const AssistantScreen()));
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    AssistantScreen(sharedDirectory: widget.sharedController),
+              ),
+            );
           } else if (index == 4) {
             await Navigator.of(context).push(
               MaterialPageRoute(
-                builder: (_) => const ProfilePreferencesScreen(),
+                builder: (_) => ProfilePreferencesScreen(
+                  sharedDirectory: widget.sharedController,
+                ),
               ),
             );
+            if (mounted) {
+              await widget.sharedController?.refreshPreferences?.call();
+            }
           } else if (index == 3) {
-            await Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const FavouritesScreen()));
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) =>
+                    FavouritesScreen(sharedDirectory: widget.sharedController),
+              ),
+            );
             if (mounted) await _reloadFavouriteIds();
           }
         },
@@ -788,10 +1034,16 @@ class _DirectorySearchField extends StatelessWidget {
   }
 }
 
-class _QuickFilters extends StatelessWidget {
-  const _QuickFilters({required this.selectedId, required this.onSelected});
+class DirectoryQuickFilters extends StatelessWidget {
+  const DirectoryQuickFilters({
+    super.key,
+    required this.selectedId,
+    required this.selectedCuisineIds,
+    required this.onSelected,
+  });
 
   final String selectedId;
+  final List<String>? selectedCuisineIds;
   final ValueChanged<String> onSelected;
 
   @override
@@ -818,7 +1070,10 @@ class _QuickFilters extends StatelessWidget {
         separatorBuilder: (_, _) => const SizedBox(width: 7),
         itemBuilder: (context, index) {
           final option = options[index];
-          final selected = selectedId == option.id;
+          final selected =
+              selectedCuisineIds != null && selectedCuisineIds!.isNotEmpty
+              ? selectedCuisineIds!.contains(option.id)
+              : selectedId == option.id;
           return ChoiceChip(
             selected: selected,
             showCheckmark: false,
@@ -1057,7 +1312,17 @@ class _RecommendationFilters extends StatelessWidget {
                   child: _FilterDropdown(
                     label: 'BUDGET CATEGORY',
                     value: budgetOption,
-                    options: _budgets,
+                    options: [
+                      ..._budgets,
+                      if (!_budgets.any(
+                        (option) => option.value == budgetOption,
+                      ))
+                        _DirectoryRefineOption(
+                          budgetOption,
+                          'Up to RM${budgetOption.substring('budget:'.length)}',
+                          '💵',
+                        ),
+                    ],
                     onChanged: onBudgetChanged,
                   ),
                 ),

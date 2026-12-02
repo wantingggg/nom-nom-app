@@ -19,7 +19,7 @@ export async function generateGroupRecommendations(
   await db.runTransaction(async (tx) => {
     const [group, previous] = await tx.getAll(ref, resultRef);
     const data = group.data();
-    if (data?.status !== "open" || data.hostUid !== uid || data.version !== snapshot.version || data.allReady !== true) {
+    if (data?.status !== "open" || data.hostUid !== uid || data.version !== snapshot.version || data.allReady !== true || data.memberCount < 2) {
       throw new HttpsError("aborted", "Group changed. Please try again.");
     }
     const lease = previous.data();
@@ -27,7 +27,7 @@ export async function generateGroupRecommendations(
       throw new HttpsError("resource-exhausted", "Group matching is already in progress.");
     }
     const prior = lease?.state === "ready" ? lease : lease?.prior;
-    tx.set(resultRef, {state: "generating", token, groupVersion: snapshot.version,
+    tx.set(resultRef, {state: "generating", token, groupVersion: snapshot.version, membershipRevision: snapshot.membershipRevision,
       expiresAt: Timestamp.fromMillis(Date.now() + 60000),
       ...(prior?.state === "ready" ? {prior} : {})});
   });
@@ -43,10 +43,10 @@ export async function generateGroupRecommendations(
       const [group, result] = await tx.getAll(ref, resultRef);
       const current = group.data();
       if (current?.status !== "open" || current.hostUid !== uid || current.version !== snapshot.version ||
-          current.allReady !== true || result.data()?.token !== token) {
+          current.allReady !== true || current.memberCount < 2 || result.data()?.token !== token) {
         throw new HttpsError("aborted", "Group changed. Please try again.");
       }
-      tx.set(resultRef, {state: "ready", generationId: token, groupVersion: snapshot.version, status: response.status,
+      tx.set(resultRef, {state: "ready", generationId: token, groupVersion: snapshot.version, membershipRevision: snapshot.membershipRevision, status: response.status,
         mainPlaceIds: response.mainResults.map((item) => item.restaurant.placeId),
         alternativePlaceIds: response.alternatives.map((item) => item.restaurant.placeId),
         ...(scoreSnapshotsEnabled ? {scores: [...response.mainResults, ...response.alternatives].map((item, index) => ({
@@ -78,7 +78,7 @@ export async function readGroupRecommendationReferences(db: Firestore, groupId: 
     const current = group.data();
     if (current?.status !== "open" || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     const data = result.data();
-    if (data?.state !== "ready" || data.groupVersion !== current.version || current.allReady !== true) {
+    if (data?.state !== "ready" || data.groupVersion !== current.version || current.allReady !== true || current.memberCount < 2) {
       throw new HttpsError("failed-precondition", "Group recommendations are unavailable or out of date.");
     }
     return {status: data.status, generationId: data.generationId, groupVersion: data.groupVersion,
@@ -96,7 +96,13 @@ export async function readGroupRecommendationStatus(db: Firestore, groupId: stri
     if (current?.status !== "open" || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     const data = result.data();
     if (!data) return {state: "idle"};
-    if (data.groupVersion !== current.version || current.allReady !== true) return {state: "stale"};
+    if (data.groupVersion !== current.version || current.allReady !== true || current.memberCount < 2) {
+      if (data.state === "generating" && data.prior?.state !== "ready") return {state: "idle"};
+      const previous = data.state === "generating" ? data.prior : data;
+      const reason = typeof previous.membershipRevision !== "number" ? "unknown" :
+        (current.membershipRevision ?? 0) !== previous.membershipRevision ? "membership" : "preferences";
+      return {state: "stale", reason};
+    }
     if (data.state === "generating") {
       return {state: data.expiresAt instanceof Timestamp && data.expiresAt.toMillis() > Date.now() ? "generating" : "idle"};
     }

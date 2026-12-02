@@ -147,6 +147,122 @@ Map<String, dynamic> group({
 };
 
 void main() {
+  testWidgets('members see outdated feedback but cannot regenerate', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 4000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..currentUid = 'guest'
+      ..recommendationStatus = {'state': 'stale', 'reason': 'preferences'};
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRoomScreen(service: service, groupId: id),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Mei', 'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    expect(find.text('Recommendations Outdated'), findsOneWidget);
+    expect(
+      find.textContaining('Group dining preferences have changed.'),
+      findsOneWidget,
+    );
+    expect(find.text('Regenerate Recommendations'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets(
+    'one member cannot generate; stale reasons and recovery are visible',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 4000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()
+        ..recommendationStatus = {'state': 'stale', 'reason': 'membership'};
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRoomScreen(service: service, groupId: id),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc(group(ready: 1, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      expect(find.text('Recommendations Outdated'), findsNothing);
+      expect(
+        find.textContaining('Group membership has changed.'),
+        findsNothing,
+      );
+      expect(
+        find.text(
+          'At least 2 members are required to generate group recommendations.',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Regenerate Recommendations'),
+            )
+            .onPressed,
+        isNull,
+      );
+      service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+          Doc('guest', {'name': 'Mei', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      expect(find.text('Recommendations Outdated'), findsOneWidget);
+      expect(
+        find.textContaining('Group membership has changed.'),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Regenerate Recommendations'),
+            )
+            .onPressed,
+        isNotNull,
+      );
+      service.recommendationStatus = {
+        'state': 'stale',
+        'reason': 'preferences',
+      };
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(
+        find.textContaining('Group dining preferences have changed.'),
+        findsOneWidget,
+      );
+      service.recommendationStatus = {'state': 'ready'};
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('Recommendations Outdated'), findsNothing);
+      expect(find.text('View Recommendations'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
   testWidgets(
     'confirmed single group result shows recommendation without percentage',
     (tester) async {
@@ -390,11 +506,12 @@ void main() {
       ),
     );
     await tester.pump();
-    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
     await tester.pump();
     service.people.add(
       Members([
         Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Mei', 'ready': true}),
       ]),
     );
     await tester.pump();
@@ -427,11 +544,12 @@ void main() {
       ),
     );
     await tester.pump();
-    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
     await tester.pump();
     service.people.add(
       Members([
         Doc('guest', {'name': 'Mei', 'ready': true}),
+        Doc('host', {'name': 'Aina', 'ready': true}),
       ]),
     );
     await tester.pump();
@@ -616,11 +734,12 @@ void main() {
       ),
     );
     await tester.pump();
-    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
     await tester.pump();
     service.people.add(
       Members([
         Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Mei', 'ready': true}),
       ]),
     );
     await tester.pump();
@@ -663,11 +782,12 @@ void main() {
       ),
     );
     await tester.pump();
-    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
     await tester.pump();
     service.people.add(
       Members([
         Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Mei', 'ready': true}),
       ]),
     );
     await tester.pump();
@@ -749,10 +869,11 @@ void main() {
           .onPressed,
       isNull,
     );
-    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
     service.people.add(
       Members([
         Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Mei', 'ready': true}),
       ]),
     );
     await tester.pump();

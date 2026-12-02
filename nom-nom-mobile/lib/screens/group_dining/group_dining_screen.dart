@@ -456,6 +456,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
   bool matching = false;
   bool checkingMatch = false;
   String matchState = 'loading';
+  String? staleReason;
   String? matchError;
   Timer? matchTimer;
   late final groupStream = widget.service.group(widget.groupId);
@@ -483,6 +484,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
         setState(() {
           if (matchState == 'error') matchError = null;
           matchState = result['state'] as String? ?? 'idle';
+          staleReason = matchState == 'stale'
+              ? result['reason'] as String?
+              : null;
         });
       }
     } catch (_) {
@@ -654,7 +658,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
             final ready =
                 active &&
                 consistent &&
-                members.isNotEmpty &&
+                members.length >= 2 &&
                 members.every((m) => m.data()['ready'] == true) &&
                 group['allReady'] == true;
             final isHost = group['hostUid'] == widget.service.uid;
@@ -1014,12 +1018,69 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         children: [
                           const Center(child: NomNomThinkingMascot(size: 50)),
                           const SizedBox(height: 10),
+                          if (matchState == 'stale' &&
+                              consistent &&
+                              members.length >= 2) ...[
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFAE8),
+                                border: Border.all(
+                                  color: const Color(0xFFFFD66B),
+                                ),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  const Row(
+                                    children: [
+                                      Icon(
+                                        Icons.info_outline,
+                                        size: 16,
+                                        color: AppTheme.brown,
+                                      ),
+                                      SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          'Recommendations Outdated',
+                                          style: TextStyle(
+                                            fontFamily: AppTheme.poppinsFont,
+                                            fontWeight: FontWeight.w700,
+                                            fontSize: 12,
+                                            color: AppTheme.brown,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    staleReason == 'membership'
+                                        ? "Group membership has changed. Generate new recommendations based on your group's current members."
+                                        : staleReason == 'preferences'
+                                        ? "Group dining preferences have changed. Generate new recommendations based on your group's latest preferences."
+                                        : "Group preferences or membership have changed. Generate new recommendations for your group.",
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 12,
+                                      color: AppTheme.brown,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                          ],
                           Text(
                             !consistent
                                 ? 'Syncing group status...'
+                                : members.length < 2
+                                ? 'At least 2 members are required to generate group recommendations.'
                                 : ready
                                 ? 'All members are ready for matching'
                                 : 'Waiting for all members to be ready',
+                                textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontFamily: AppTheme.poppinsFont,
                               fontSize: 12,

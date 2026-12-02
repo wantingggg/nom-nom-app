@@ -252,6 +252,63 @@ void main() {
     expect(result.recommendations['alternative']?.budgetGroup, 'alternative');
   });
 
+  testWidgets('all active cuisine chips are visibly selected', (tester) async {
+    tester.view.physicalSize = const Size(1600, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DirectoryQuickFilters(
+            selectedId: 'indian',
+            selectedCuisineIds: const ['indian', 'japanese'],
+            onSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    ChoiceChip chip(String text) => tester.widget<ChoiceChip>(
+      find.ancestor(
+        of: find.textContaining(text),
+        matching: find.byType(ChoiceChip),
+      ),
+    );
+    expect(chip('Indian').selected, isTrue);
+    expect(chip('Japanese').selected, isTrue);
+    expect(chip('All Bites').selected, isFalse);
+  });
+
+  test('handoff keeps every cuisine, strict budget and the exact request', () {
+    final request = DirectoryRecommendationAdapter.request(
+      origin: const RecommendationOrigin(
+        source: RecommendationOriginSource.mapPosition,
+        latitude: 3.08,
+        longitude: 101.61,
+      ),
+      selectedCuisineId: 'indian',
+      selectedCuisineIds: const ['indian', 'japanese'],
+      halalFilterId: 'halal',
+      budgetMyr: 30,
+      budgetMode: RecommendationBudgetMode.strict,
+      maximumDistanceKm: 3,
+      minimumRating: 4,
+      halalRequired: true,
+      searchQuery: '',
+    );
+    final context = DirectoryLaunchContext.fromRequest(
+      request: request,
+      response: response(main: [], alternatives: []),
+    );
+    expect(context.request, same(request));
+    expect(context.selectedCuisineIds, ['indian', 'japanese']);
+    expect(context.budgetMode, RecommendationBudgetMode.strict);
+    final fields = request.toJson()['directory'] as Map<String, dynamic>;
+    expect(fields['cuisineIds'], ['indian', 'japanese']);
+    expect((fields['budget'] as Map)['mode'], 'strict');
+    expect(fields['halalRequired'], isTrue);
+  });
+
   test('feature flag OFF executes only the existing loader', () async {
     var legacyCalls = 0;
     var recommendationCalls = 0;
