@@ -182,7 +182,11 @@ export class FirestoreAssistantSessionRepository implements
     }).sort((left, right) =>
       left.createdAt.getTime() - right.createdAt.getTime() ||
       left.order - right.order,
-    ).map(({order, ...message}) => message);
+    ).map((message) => {
+      const result = {...message};
+      delete (result as {order?: number}).order;
+      return result;
+    });
   }
 
   async commit(

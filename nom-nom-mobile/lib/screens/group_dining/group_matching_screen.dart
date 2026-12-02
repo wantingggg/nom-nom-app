@@ -56,6 +56,36 @@ Map<String, int> matchingGenerationScores(
   return scores;
 }
 
+bool isConfirmedSingleGroupRecommendation(
+  Map<String, dynamic>? generated,
+  Map<String, dynamic> read,
+  List cards,
+) {
+  if (cards.length != 1 || cards.first is! Map) return false;
+  final card = cards.first as Map;
+  if (read['historicalRankingAvailable'] == true &&
+      card['historicalRank'] == 1) {
+    return true;
+  }
+  if (generated == null ||
+      generated['generationId'] is! String ||
+      generated['generationId'] != read['generationId'] ||
+      generated['groupVersion'] is! int ||
+      generated['groupVersion'] != read['groupVersion']) {
+    return false;
+  }
+  final main = generated['mainResults'];
+  final alternatives = generated['alternatives'];
+  if (main is! List || alternatives is! List) return false;
+  final items = [...main, ...alternatives];
+  if (items.length != 1 || items.first is! Map) return false;
+  final item = items.first as Map;
+  final restaurant = item['restaurant'];
+  return restaurant is Map &&
+      restaurant['placeId'] == card['placeId'] &&
+      item['topsisRank'] == 1;
+}
+
 class GroupMatchingScreen extends StatefulWidget {
   const GroupMatchingScreen({
     super.key,
@@ -448,9 +478,23 @@ class _GroupRecommendationsScreenState
                     child: Text('No eligible restaurants found.'),
                   );
                 }
+                final generatedAt = data['generatedAt'] is String
+                    ? DateTime.tryParse(
+                        data['generatedAt'] as String,
+                      )?.toLocal()
+                    : null;
+                final localizations = MaterialLocalizations.of(context);
                 return ListView(
                   padding: const EdgeInsets.all(20),
                   children: [
+                    if (generatedAt != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'Generated ${localizations.formatMediumDate(generatedAt)} at ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(generatedAt))}',
+                          style: AppTheme.splashDescription,
+                        ),
+                      ),
                     const Text(
                       'Restaurant details are current and may have changed since matching.',
                       style: AppTheme.splashDescription,
@@ -460,6 +504,11 @@ class _GroupRecommendationsScreenState
                         card: card,
                         location: widget.location,
                         matchPercent: scores[card['placeId']],
+                        singleCandidate: isConfirmedSingleGroupRecommendation(
+                          widget.generated,
+                          data,
+                          cards,
+                        ),
                         isFavourite: favourites.contains(card['placeId']),
                         favouriteEnabled:
                             favouritesLoaded &&
@@ -483,6 +532,7 @@ class _GroupResultCard extends StatelessWidget {
     required this.card,
     this.location,
     this.matchPercent,
+    required this.singleCandidate,
     required this.isFavourite,
     required this.favouriteEnabled,
     required this.onFavourite,
@@ -490,15 +540,27 @@ class _GroupResultCard extends StatelessWidget {
   final Map card;
   final Map? location;
   final int? matchPercent;
+  final bool singleCandidate;
   final bool isFavourite;
   final bool favouriteEnabled;
   final Future<void> Function(Restaurant) onFavourite;
   @override
   Widget build(BuildContext context) {
+    final rawScore = card['matchPercent'];
+    final validSavedScore =
+        rawScore is num &&
+        rawScore.isFinite &&
+        rawScore >= 0 &&
+        rawScore <= 100;
     final details = card['details'];
     if (details is! Map || details['placeId'] != card['placeId']) {
-      return const Card(
-        child: ListTile(title: Text('Restaurant details unavailable')),
+      return Card(
+        child: ListTile(
+          title: const Text('Restaurant details unavailable'),
+          subtitle: singleCandidate
+              ? const Text('Recommended for your group')
+              : null,
+        ),
       );
     }
     final photos = details['photos'] is List
@@ -583,11 +645,7 @@ class _GroupResultCard extends StatelessWidget {
                       child: ColoredBox(color: Color(0xFFF1F5F9)),
                     ),
                   ),
-                if (matchPercent != null ||
-                    (card['matchPercent'] is num &&
-                        (card['matchPercent'] as num).isFinite &&
-                        (card['matchPercent'] as num) >= 0 &&
-                        (card['matchPercent'] as num) <= 100))
+                if (singleCandidate || matchPercent != null || validSavedScore)
                   Positioned(
                     top: 10,
                     right: 10,
@@ -601,7 +659,9 @@ class _GroupResultCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(18),
                       ),
                       child: Text(
-                        'Group Match: ${matchPercent ?? card['matchPercent']}%',
+                        matchPercent != null || validSavedScore
+                            ? 'Group Match: ${matchPercent ?? card['matchPercent']}%'
+                            : 'Recommended for your group',
                         style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
                           fontSize: 11,

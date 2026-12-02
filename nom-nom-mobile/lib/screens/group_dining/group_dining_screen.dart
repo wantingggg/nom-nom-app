@@ -438,18 +438,6 @@ Widget _heading(String title, String description, IconData icon, Color color) =>
         ),
       ],
     );
-Widget _button(
-  String text,
-  VoidCallback? onPressed, {
-  Color color = const Color(0xFF773009),
-}) => FilledButton(
-  onPressed: onPressed,
-  style: FilledButton.styleFrom(
-    backgroundColor: color,
-    padding: const EdgeInsets.symmetric(vertical: 14),
-  ),
-  child: Text(text),
-);
 
 class GroupRoomScreen extends StatefulWidget {
   const GroupRoomScreen({

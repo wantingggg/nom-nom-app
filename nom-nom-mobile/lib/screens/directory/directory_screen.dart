@@ -608,6 +608,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                           recommendation?.distanceKm ?? _distanceKm(restaurant),
                       matchScore: _matchScore(restaurant),
                       recommendation: recommendation,
+                      singleCandidate:
+                          _recommendations.length == 1 &&
+                          recommendation?.topsisRank == 1,
                       isFavourite: _favourites.contains(restaurant.id),
                       isUpdatingFavourite: _updatingFavouriteIds.contains(
                         restaurant.id,
@@ -1328,6 +1331,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
     required this.distanceKm,
     required this.matchScore,
     required this.recommendation,
+    this.singleCandidate = false,
     required this.isFavourite,
     required this.isUpdatingFavourite,
     required this.onFavourite,
@@ -1338,6 +1342,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
   final double distanceKm;
   final int matchScore;
   final RecommendationResultItem? recommendation;
+  final bool singleCandidate;
   final bool isFavourite;
   final bool isUpdatingFavourite;
   final VoidCallback onFavourite;
@@ -1363,7 +1368,9 @@ class DirectoryRestaurantCard extends StatelessWidget {
     final matchLabel = recommendation == null
         ? '$matchScore% Match'
         : percentage == null
-        ? 'Not ranked'
+        ? (singleCandidate && recommendation?.topsisRank == 1
+              ? 'Recommended'
+              : 'Not ranked')
         : '$percentage% Match';
     final explanations =
         recommendation?.explanations
@@ -1460,7 +1467,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
                           GooglePhotoAttributionLabel(
                             attributions: restaurant.photoAttributions,
                           ),
-                          const SizedBox(height: 2),
+                        const SizedBox(height: 2),
                         GooglePhotoSourceLink(
                           source: restaurant.photoGoogleMapsUri,
                         ),

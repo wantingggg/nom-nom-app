@@ -1,6 +1,6 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {randomUUID} from "node:crypto";
-import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {FieldValue, Firestore, Timestamp} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {orchestrateRecommendation, RecommendationOrchestratorDependencies} from "../standard-recommendation/orchestrator.js";
 import {toPublicRecommendationResponse} from "../standard-recommendation/public-response.js";
@@ -10,6 +10,7 @@ import {CurrentGroupPlace} from "./current-places.js";
 export async function generateGroupRecommendations(
   db: Firestore, groupId: string, uid: string,
   dependencies: Omit<RecommendationOrchestratorDependencies, "loadProfile">,
+  scoreSnapshotsEnabled = false,
 ) {
   const snapshot = await readMatchingSnapshot(db, groupId, uid);
   const ref = db.collection("groups").doc(groupId);
@@ -25,8 +26,10 @@ export async function generateGroupRecommendations(
     if (lease?.state === "generating" && lease.expiresAt instanceof Timestamp && lease.expiresAt.toMillis() > Date.now()) {
       throw new HttpsError("resource-exhausted", "Group matching is already in progress.");
     }
+    const prior = lease?.state === "ready" ? lease : lease?.prior;
     tx.set(resultRef, {state: "generating", token, groupVersion: snapshot.version,
-      expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+      expiresAt: Timestamp.fromMillis(Date.now() + 60000),
+      ...(prior?.state === "ready" ? {prior} : {})});
   });
   try {
     const prefs = snapshot.preferences;
@@ -46,13 +49,22 @@ export async function generateGroupRecommendations(
       tx.set(resultRef, {state: "ready", generationId: token, groupVersion: snapshot.version, status: response.status,
         mainPlaceIds: response.mainResults.map((item) => item.restaurant.placeId),
         alternativePlaceIds: response.alternatives.map((item) => item.restaurant.placeId),
-        createdAt: Timestamp.now()});
+        ...(scoreSnapshotsEnabled ? {scores: [...response.mainResults, ...response.alternatives].map((item, index) => ({
+          placeId: item.restaurant.placeId, rank: index + 1,
+          score: typeof item.relativeCloseness === "number" && Number.isFinite(item.relativeCloseness) &&
+            item.relativeCloseness >= 0 && item.relativeCloseness <= 1 ? item.relativeCloseness : null,
+        }))} : {}),
+        createdAt: FieldValue.serverTimestamp()});
     });
     return {...response, generationId: token, groupVersion: snapshot.version};
   } catch (error) {
     await db.runTransaction(async (tx) => {
       const current = await tx.get(resultRef);
-      if (current.data()?.token === token) tx.delete(resultRef);
+      const pending = current.data();
+      if (pending?.token === token) {
+        if (pending.prior?.state === "ready") tx.set(resultRef, pending.prior);
+        else tx.delete(resultRef);
+      }
     });
     throw error;
   }
@@ -70,7 +82,8 @@ export async function readGroupRecommendationReferences(db: Firestore, groupId: 
       throw new HttpsError("failed-precondition", "Group recommendations are unavailable or out of date.");
     }
     return {status: data.status, generationId: data.generationId, groupVersion: data.groupVersion,
-      mainPlaceIds: data.mainPlaceIds, alternativePlaceIds: data.alternativePlaceIds};
+      mainPlaceIds: data.mainPlaceIds, alternativePlaceIds: data.alternativePlaceIds,
+      scores: data.scores, createdAt: data.createdAt};
   });
 }
 
@@ -94,6 +107,7 @@ export async function readGroupRecommendationStatus(db: Firestore, groupId: stri
 export async function readGroupRecommendationCards(
   db: Firestore, groupId: string, uid: string,
   details: (id: string, signal: AbortSignal) => Promise<CurrentGroupPlace | null>,
+  scoreSnapshotsEnabled = false,
 ) {
   const snapshot = await readGroupRecommendationReferences(db, groupId, uid);
   const ids = [...snapshot.mainPlaceIds, ...snapshot.alternativePlaceIds];
@@ -101,20 +115,32 @@ export async function readGroupRecommendationCards(
       ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{5,300}$/.test(id))) {
     throw new HttpsError("failed-precondition", "Group recommendations are unavailable.");
   }
+  const scores = new Map<string, {score: number | null; rank: number}>();
+  if (scoreSnapshotsEnabled && Array.isArray(snapshot.scores) && snapshot.scores.length === ids.length) {
+    const valid = snapshot.scores.every((entry: unknown, index: number) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false;
+      const value = entry as {placeId?: unknown; rank?: unknown; score?: unknown};
+      return value.placeId === ids[index] && value.rank === index + 1 &&
+        (value.score === null || (typeof value.score === "number" && Number.isFinite(value.score) && value.score >= 0 && value.score <= 1));
+    }) && new Set(ids).size === ids.length;
+    if (valid) for (const entry of snapshot.scores) scores.set(entry.placeId, {score: entry.score, rank: entry.rank});
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const cards: {placeId: string; details: CurrentGroupPlace | null; detailsStatus: "current" | "unavailable"; matchPercent: null; historicalRank: null; historicalExplanation: null}[] = [];
+    const cards: {placeId: string; details: CurrentGroupPlace | null; detailsStatus: "current" | "unavailable"; matchPercent: number | null; historicalRank: number | null; historicalExplanation: null}[] = [];
     for (let i = 0; i < ids.length; i += 5) {
       const batch = await Promise.all(ids.slice(i, i + 5).map(async (id) => {
         try {
           const place = await details(id, controller.signal);
           const safe = place?.placeId === id ? place : null;
+          const historical = scores.get(id);
           return {placeId: id, details: safe, detailsStatus: safe ? "current" as const : "unavailable" as const,
-            matchPercent: null, historicalRank: null, historicalExplanation: null};
+            matchPercent: historical?.score == null ? null : Math.round(historical.score * 100), historicalRank: historical?.rank ?? null, historicalExplanation: null};
         } catch (_) {
+          const historical = scores.get(id);
           return {placeId: id, details: null, detailsStatus: "unavailable" as const,
-            matchPercent: null, historicalRank: null, historicalExplanation: null};
+            matchPercent: historical?.score == null ? null : Math.round(historical.score * 100), historicalRank: historical?.rank ?? null, historicalExplanation: null};
         }
       }));
       cards.push(...batch);
@@ -125,7 +151,8 @@ export async function readGroupRecommendationCards(
     }
     return {state: "ready", status: snapshot.status, generationId: snapshot.generationId,
       groupVersion: snapshot.groupVersion, detailsSource: "current_google_places",
-      historicalRankingAvailable: false, mainResults: cards.slice(0, snapshot.mainPlaceIds.length),
+      generatedAt: snapshot.createdAt instanceof Timestamp ? snapshot.createdAt.toDate().toISOString() : null,
+      historicalRankingAvailable: scores.size > 0, mainResults: cards.slice(0, snapshot.mainPlaceIds.length),
       alternatives: cards.slice(snapshot.mainPlaceIds.length)};
   } finally {
     clearTimeout(timer);

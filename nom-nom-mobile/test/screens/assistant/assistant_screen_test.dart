@@ -30,6 +30,21 @@ class _Client implements AssistantCallableClient {
 }
 
 void main() {
+  test('assistant single candidate label does not invent a score', () {
+    expect(
+      assistantRecommendationMatchLabel(score: null, singleCandidate: true),
+      'Recommended',
+    );
+    expect(
+      assistantRecommendationMatchLabel(score: null, singleCandidate: false),
+      'Not ranked',
+    );
+    expect(
+      assistantRecommendationMatchLabel(score: 0.83, singleCandidate: true),
+      '83% Match',
+    );
+  });
+
   testWidgets('restored chat shows aligned mascots and wraps long messages', (
     tester,
   ) async {

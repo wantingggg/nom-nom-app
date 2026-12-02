@@ -87,6 +87,7 @@ export const groupRecommendationsV1 = onCall(
       return readGroupRecommendationCards(
         firestore, data.groupId, request.auth.uid,
         currentGroupPlaces(placesApiKey.value(), halalVerifications),
+        process.env.GROUP_RECOMMENDATION_SCORE_SNAPSHOTS_ENABLED === "true",
       );
     }
     if (data.action === "status") {
@@ -104,7 +105,7 @@ export const groupRecommendationsV1 = onCall(
             placesApiKey.value(), globalThis.fetch,
           ),
           halalVerificationRepository: halalVerifications,
-        });
+        }, process.env.GROUP_RECOMMENDATION_SCORE_SNAPSHOTS_ENABLED === "true");
     } catch (error) {
       if (error instanceof HttpsError) throw error;
       logger.error("Group recommendation generation failed", {

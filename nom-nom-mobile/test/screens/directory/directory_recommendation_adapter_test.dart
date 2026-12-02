@@ -99,6 +99,36 @@ const legacyRestaurant = Restaurant(
 );
 
 void main() {
+  testWidgets('single candidate is recommended; missing legacy score is not', (
+    tester,
+  ) async {
+    final recommendation = item(id: 'single', budgetGroup: 'main', rank: 1);
+    final restaurant = DirectoryRecommendationAdapter.restaurant(
+      recommendation,
+    );
+    Widget card(bool confirmed) => MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(
+          child: DirectoryRestaurantCard(
+            restaurant: restaurant,
+            distanceKm: 1,
+            matchScore: 0,
+            recommendation: recommendation,
+            singleCandidate: confirmed,
+            isFavourite: false,
+            isUpdatingFavourite: false,
+            onFavourite: () {},
+            onTap: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(card(true));
+    expect(find.text('Recommended'), findsOneWidget);
+    await tester.pumpWidget(card(false));
+    expect(find.text('Not ranked'), findsOneWidget);
+  });
+
   test('maps active Directory filters to hard and flexible request fields', () {
     final request = DirectoryRecommendationAdapter.request(
       origin: const RecommendationOrigin(

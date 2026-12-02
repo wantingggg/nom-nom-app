@@ -986,7 +986,7 @@ test("resume reconstructs matching first and second explanations with fresh fact
       detailsCount++; return {id, name: `Fresh ${id}`,
         types: ["japanese_restaurant"], rating: 4.7};
     },
-    registry: {loadByPlaceIds: async (_ids: string[]) => new Map<string, unknown>()},
+    registry: {loadByPlaceIds: async () => new Map<string, unknown>()},
   }};
   for (const [revision, message] of ["Tell me more about the first restaurant.",
     "Why did you recommend the second restaurant?"].entries()) {
@@ -1010,10 +1010,12 @@ test("resume reconstructs matching first and second explanations with fresh fact
   if (resumed.status !== "session_loaded") return;
   const explanations = resumed.messages.filter((message) => message.explanation);
   assert.deepEqual(explanations.map((message) => message.explanation?.placeId), ["place-one", "place-two"]);
-  assert.match(explanations[0].explanation!.points.join(" "), /4\.7/);
+  assert.ok(explanations[0].explanation);
+  assert.match(explanations[0].explanation.points.join(" "), /4\.7/);
   assert.equal(resumed.messages[resumed.messages.length - 1]?.text, "Earlier explanation unavailable.");
   assert.equal(detailsCount - before, 2);
-  setup.sessions.value!.lastRecommendation = {kind: "recommendation_reference", version: 1,
+  assert.ok(setup.sessions.value);
+  setup.sessions.value.lastRecommendation = {kind: "recommendation_reference", version: 1,
     generationId: "generation-2", messageId: "message-2", mainPlaceIds: ["place-new"], alternativePlaceIds: []};
   const resumedAfterReplacement = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, deps);
   assert.equal(resumedAfterReplacement.status, "session_loaded");

@@ -537,6 +537,10 @@ class _MessageGroup extends StatelessWidget {
                     padding: const EdgeInsets.only(bottom: 10),
                     child: _RecommendationCard(
                       item: item,
+                      singleCandidate:
+                          results.length == 1 &&
+                          recommendation?.counts.eligible == 1 &&
+                          item.topsisRank == 1,
                       onTap: () => onRestaurantTap(item),
                     ),
                   ),
@@ -647,9 +651,21 @@ class _ExplanationCard extends StatelessWidget {
   );
 }
 
+String assistantRecommendationMatchLabel({
+  required double? score,
+  required bool singleCandidate,
+}) => score == null
+    ? (singleCandidate ? 'Recommended' : 'Not ranked')
+    : '${(score * 100).round()}% Match';
+
 class _RecommendationCard extends StatelessWidget {
-  const _RecommendationCard({required this.item, required this.onTap});
+  const _RecommendationCard({
+    required this.item,
+    required this.onTap,
+    required this.singleCandidate,
+  });
   final RecommendationResultItem item;
+  final bool singleCandidate;
   final VoidCallback onTap;
 
   @override
@@ -664,9 +680,10 @@ class _RecommendationCard extends StatelessWidget {
           ),
         )
         .toList(growable: false);
-    final match = item.relativeCloseness == null
-        ? 'Not ranked'
-        : '${(item.relativeCloseness! * 100).round()}% Match';
+    final match = assistantRecommendationMatchLabel(
+      score: item.relativeCloseness,
+      singleCandidate: singleCandidate,
+    );
     return Material(
       color: Colors.white,
       borderRadius: BorderRadius.circular(18),

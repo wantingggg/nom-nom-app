@@ -147,6 +147,120 @@ Map<String, dynamic> group({
 };
 
 void main() {
+  testWidgets(
+    'confirmed single group result shows recommendation without percentage',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()..currentUid = 'guest';
+      service.recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'historicalRankingAvailable': true,
+        'mainResults': [
+          {
+            'placeId': 'place1',
+            'historicalRank': 1,
+            'matchPercent': null,
+            'details': {
+              'placeId': 'place1',
+              'name': 'Only Cafe',
+              'address': 'Road',
+              'latitude': 3.0,
+              'longitude': 101.0,
+              'types': <String>[],
+              'photos': <dynamic>[],
+            },
+          },
+        ],
+        'alternatives': <dynamic>[],
+      };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRecommendationsScreen(
+            service: service,
+            groupId: id,
+            favouriteLoader: () async => [],
+          ),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc(group(ready: 1, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('guest', {'name': 'Mei', 'ready': true}),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Recommended for your group'), findsOneWidget);
+      expect(find.textContaining('Group Match:'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  test('single group label requires confirmed generation and ranking', () {
+    final cards = [
+      {'placeId': 'one', 'historicalRank': 1},
+    ];
+    final read = <String, dynamic>{
+      'generationId': 'g',
+      'groupVersion': 2,
+      'historicalRankingAvailable': true,
+    };
+    expect(isConfirmedSingleGroupRecommendation(null, read, cards), isTrue);
+    expect(
+      isConfirmedSingleGroupRecommendation(null, {
+        ...read,
+        'historicalRankingAvailable': false,
+      }, cards),
+      isFalse,
+    );
+    expect(
+      isConfirmedSingleGroupRecommendation(null, read, [
+        ...cards,
+        {'placeId': 'two'},
+      ]),
+      isFalse,
+    );
+    final generated = <String, dynamic>{
+      'generationId': 'g',
+      'groupVersion': 2,
+      'mainResults': [
+        {
+          'restaurant': {'placeId': 'one'},
+          'topsisRank': 1,
+        },
+      ],
+      'alternatives': [],
+    };
+    expect(
+      isConfirmedSingleGroupRecommendation(generated, {
+        ...read,
+        'historicalRankingAvailable': false,
+      }, cards),
+      isTrue,
+    );
+    expect(
+      isConfirmedSingleGroupRecommendation(generated, {
+        ...read,
+        'generationId': 'other',
+        'historicalRankingAvailable': false,
+      }, cards),
+      isFalse,
+    );
+    expect(
+      isConfirmedSingleGroupRecommendation(generated, {
+        ...read,
+        'groupVersion': 3,
+        'historicalRankingAvailable': false,
+      }, cards),
+      isFalse,
+    );
+  });
+
   testWidgets('host sees immediate score only for matching read generation', (
     tester,
   ) async {
@@ -672,6 +786,7 @@ void main() {
     final service = FakeService()..currentUid = 'guest';
     service.recommendationResults = {
       'groupVersion': 1,
+      'generatedAt': '2026-01-02T03:04:00.000Z',
       'mainResults': [
         {
           'placeId': 'place1',
@@ -725,6 +840,7 @@ void main() {
       ]),
     );
     await tester.pumpAndSettle();
+    expect(find.textContaining('Generated '), findsOneWidget);
     expect(find.text('Current Cafe'), findsOneWidget);
     expect(find.text('Rating: 4.5'), findsOneWidget);
     expect(find.text('(123 reviews)'), findsOneWidget);

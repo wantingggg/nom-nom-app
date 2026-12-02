@@ -524,16 +524,21 @@ export async function orchestrateAssistantTurn(
       const profileHalal = await halalPreference(userId, dependencies);
       const result = await answerHistoryQuestion(loadedSession.lastRecommendation,
         historyTarget, dependencies.history, now);
+      const ambiguous = "name" in historyTarget && historyTarget.intentAmbiguous === true;
+      const currentExplanation = result.place && !ambiguous ?
+        currentFollowupExplanation(result, request.message,
+          profileHalal || session.state.hard.halalRequired === true || /\bhalal\b/i.test(request.message)) : null;
       const body: SessionTurnResponseBody = result.place === undefined ? {
         status: "clarification", question: result.problem ?? "Which restaurant do you mean?", issues: [],
-      } : "name" in historyTarget && historyTarget.intentAmbiguous === true ? {
+      } : ambiguous ? {
         status: "clarification",
         question: "Would you like current details about that previous restaurant, or new recommendations? Please include the restaurant name.",
         issues: [],
+      } : currentExplanation === null ? {
+        status: "clarification", question: result.problem ?? "Which restaurant do you mean?", issues: [],
       } : {
         status: "explanation",
-        explanation: currentFollowupExplanation(result, request.message,
-          profileHalal || session.state.hard.halalRequired === true || /\bhalal\b/i.test(request.message))!,
+        explanation: currentExplanation,
       };
       const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
       const committed = await dependencies.sessions.commit(userId, session.sessionId, {

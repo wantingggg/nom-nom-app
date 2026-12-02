@@ -426,3 +426,51 @@ test("group capacity admits twenty members and rejects the next", {skip: !emulat
   await groupOperation(db, "capacity-0", "Member", {action: "join", code}, now);
   assert.equal((await ref.get()).get("memberCount"), 20);
 });
+
+test("score snapshots preserve associations, privacy, invalidation and closure", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "score-host", "Host", {action: "create", name: "Scores", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "score-guest", "Guest", {action: "join", code}, now);
+  for (const uid of ["score-host", "score-guest"]) await groupOperation(db, uid, "Member", {action: "preferences", groupId: id, preferences: prefs}, now);
+  const place = (id: string, rating: number) => ({id, displayName: {text: id}, location: {latitude: 3, longitude: 101}, primaryType: "restaurant", types: ["restaurant", "halal_restaurant"], businessStatus: "OPERATIONAL", rating, userRatingCount: 100});
+  const transport = {searchNearby: async () => ({places: [place("scoreA", 3), place("scoreB", 5)]}), searchText: async () => ({places: []})};
+  const generated = await generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true);
+  const items = [...generated.mainResults, ...generated.alternatives];
+  const stored = (await ref.collection("recommendations").doc("current").get()).data();
+  assert.deepEqual(stored?.scores, items.map((item, index) => ({placeId: item.restaurant.placeId, rank: index + 1, score: item.relativeCloseness})));
+  assert.ok(stored?.createdAt instanceof Timestamp);
+  assert.equal(JSON.stringify(stored).includes("displayName"), false);
+  assert.equal(JSON.stringify(stored).includes("rating"), false);
+  const details = async () => null;
+  const host = await readGroupRecommendationCards(db, id, "score-host", details, true);
+  const member = await readGroupRecommendationCards(db, id, "score-guest", details, true);
+  assert.deepEqual(host, member);
+  assert.ok(host.generatedAt);
+  assert.deepEqual([...host.mainResults, ...host.alternatives].map((item) => item.matchPercent), items.map((item) => item.relativeCloseness === null ? null : Math.round(item.relativeCloseness * 100)));
+  assert.ok([...host.mainResults, ...host.alternatives].every((item) => item.detailsStatus === "unavailable"));
+  const disabled = await readGroupRecommendationCards(db, id, "score-guest", details, false);
+  assert.ok([...disabled.mainResults, ...disabled.alternatives].every((item) => item.matchPercent === null));
+  await assert.rejects(readGroupRecommendationCards(db, id, "score-outsider", details, true));
+  await assert.rejects(generateGroupRecommendations(db, id, "score-host", {placesTransport: {
+    searchNearby: async () => {
+      throw new Error("synthetic failure");
+    },
+    searchText: async () => {
+      throw new Error("synthetic failure");
+    },
+  }}, true));
+  assert.equal((await ref.collection("recommendations").doc("current").get()).get("generationId"), generated.generationId);
+  const again = await generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true);
+  assert.notEqual(again.generationId, generated.generationId);
+  assert.equal((await ref.collection("recommendations").doc("current").get()).get("generationId"), again.generationId);
+  await groupOperation(db, "score-guest", "Guest", {action: "preferences", groupId: id, preferences: prefs}, now);
+  await assert.rejects(readGroupRecommendationCards(db, id, "score-host", details, true));
+  await generateGroupRecommendations(db, id, "score-host", {placesTransport: transport}, true);
+  await groupOperation(db, "score-guest", "Guest", {action: "leave", groupId: id}, now);
+  await assert.rejects(readGroupRecommendationCards(db, id, "score-guest", details, true));
+  await assert.rejects(readGroupRecommendationCards(db, id, "score-host", details, true));
+  await groupOperation(db, "score-host", "Host", {action: "leave", groupId: id}, now);
+  assert.equal((await ref.collection("recommendations").doc("current").get()).exists, false);
+});
