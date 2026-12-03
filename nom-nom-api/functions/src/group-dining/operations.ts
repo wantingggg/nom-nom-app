@@ -191,6 +191,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         tx.update(ref, {status: "closed", allReady: false, version: group.version + 1, closedAt: Timestamp.fromMillis(clock())});
         tx.delete(db.collection("groupInvitations").doc(group.code));
         tx.delete(ref.collection("recommendations").doc("current"));
+        tx.delete(ref.collection("voting").doc("current"));
       } else {
         tx.delete(memberRef);
         tx.delete(ref.collection("privatePreferences").doc(uid));

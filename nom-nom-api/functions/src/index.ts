@@ -43,6 +43,9 @@ import {
   orchestrateAssistantTurn,
 } from "./assistant/index.js";
 
+import {groupVoteOperation, readGroupSelectionStatus, selectGroupRestaurant}
+  from "./group-dining/voting.js";
+
 const placesApiKey = defineSecret("PLACES_API_KEY");
 const adminApp = getApps()[0] ?? initializeApp();
 const adminAuth = getAuth(adminApp);
@@ -70,6 +73,19 @@ export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
   return groupOperation(firestore, request.auth.uid, name, request.data,
     undefined, undefined, sixDigits, membershipWritesEnabled);
 });
+
+export const groupVotingV1 = onCall(
+  {region: "asia-southeast1"}, async (request) => {
+    const uid = request.auth?.uid ?? null;
+    if (request.data?.action === "status") {
+      return readGroupSelectionStatus(firestore, uid, request.data);
+    }
+    if (request.data?.action === "select") {
+      return selectGroupRestaurant(firestore, uid, request.data);
+    }
+    return groupVoteOperation(firestore, uid, request.data);
+  },
+);
 
 export const groupRecommendationsV1 = onCall(
   {region: "asia-southeast1", secrets: [placesApiKey],

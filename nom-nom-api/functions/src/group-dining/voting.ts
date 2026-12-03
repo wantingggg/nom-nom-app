@@ -1,0 +1,132 @@
+/* eslint-disable max-len, require-jsdoc, valid-jsdoc */
+import {randomUUID} from "node:crypto";
+import {FieldValue, Firestore} from "firebase-admin/firestore";
+import {HttpsError} from "firebase-functions/v2/https";
+
+/** Select an entry from the current committed recommendation generation. */
+export async function selectGroupRestaurant(db: Firestore, uid: string | null, input: unknown) {
+  if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid selection.");
+  const data = input as Record<string, unknown>;
+  if (data.action !== "select" || typeof data.groupId !== "string" || !/^[A-Za-z0-9_-]{20}$/.test(data.groupId) ||
+      typeof data.placeId !== "string" || !/^[A-Za-z0-9_-]{5,300}$/.test(data.placeId) ||
+      typeof data.generationId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(data.generationId) ||
+      !Number.isSafeInteger(data.groupVersion) || typeof data.requestId !== "string" ||
+      !/^[A-Za-z0-9_-]{16,100}$/.test(data.requestId) ||
+      !(data.expectedSelectionId === null || (typeof data.expectedSelectionId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(data.expectedSelectionId)))) {
+    throw new HttpsError("invalid-argument", "Invalid selection.");
+  }
+  const group = db.collection("groups").doc(data.groupId);
+  const result = group.collection("recommendations").doc("current");
+  const selection = group.collection("voting").doc("current");
+  const selectionId = randomUUID();
+  return db.runTransaction(async (tx) => {
+    const [groupSnap, member, resultSnap, currentSnap] = await tx.getAll(group, group.collection("members").doc(uid), result, selection);
+    const g = groupSnap.data();
+    if (g?.status !== "open" || !member.exists || g.hostUid !== uid) throw new HttpsError("permission-denied", "Group is unavailable.");
+    const rec = resultSnap.data();
+    if (!Number.isSafeInteger(g.memberCount) || g.memberCount < 2 || g.readyCount !== g.memberCount || g.allReady !== true || g.version !== data.groupVersion || rec?.state !== "ready" ||
+        rec.groupVersion !== g.version || rec.generationId !== data.generationId) {
+      throw new HttpsError("failed-precondition", "Recommendations are unavailable or out of date.");
+    }
+    if (!Array.isArray(rec.mainPlaceIds) || !Array.isArray(rec.alternativePlaceIds) ||
+        ![...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(data.placeId)) {
+      throw new HttpsError("invalid-argument", "Restaurant is not in the current recommendations.");
+    }
+    const current = currentSnap.data();
+    const sameContext = current?.groupVersion === g.version && current?.generationId === rec.generationId;
+    if (sameContext && current && current.requestId === data.requestId) {
+      if (current.placeId !== data.placeId || current.expectedSelectionId !== data.expectedSelectionId) throw new HttpsError("already-exists", "Request ID was already used.");
+      return {selectionId: current.selectionId, generationId: rec.generationId, groupVersion: g.version};
+    }
+    const expected = sameContext ? current?.selectionId ?? null : null;
+    if (data.expectedSelectionId !== expected) throw new HttpsError("aborted", "Selection changed. Please refresh.");
+    tx.set(selection, {selectionId, placeId: data.placeId, generationId: rec.generationId,
+      groupVersion: g.version, state: "voting", votes: {}, selectedAt: FieldValue.serverTimestamp(),
+      confirmedAt: null, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
+    return {selectionId, generationId: rec.generationId, groupVersion: g.version};
+  });
+}
+
+/** Apply an authenticated vote or confirm the current selection. */
+export async function groupVoteOperation(db: Firestore, uid: string | null, input: unknown) {
+  if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid voting request.");
+  const data = input as Record<string, unknown>;
+  if ((data.action !== "vote" && data.action !== "confirm") || typeof data.groupId !== "string" ||
+      !/^[A-Za-z0-9_-]{20}$/.test(data.groupId) || typeof data.selectionId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,100}$/.test(data.selectionId)) throw new HttpsError("invalid-argument", "Invalid voting request.");
+  if (data.action === "vote" && ((data.vote !== "yes" && data.vote !== "no") ||
+      !Number.isSafeInteger(data.expectedVoteRevision) || (data.expectedVoteRevision as number) < 0 ||
+      typeof data.requestId !== "string" || !/^[A-Za-z0-9_-]{16,100}$/.test(data.requestId))) {
+    throw new HttpsError("invalid-argument", "Invalid vote.");
+  }
+  const group = db.collection("groups").doc(data.groupId);
+  const selection = group.collection("voting").doc("current");
+  return db.runTransaction(async (tx) => {
+    const [gSnap, memberSnap, recSnap, selectionSnap] = await tx.getAll(group, group.collection("members").doc(uid), group.collection("recommendations").doc("current"), selection);
+    const g = gSnap.data();
+    if (g?.status !== "open" || !memberSnap.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
+    const rec = recSnap.data();
+    const current = selectionSnap.data();
+    if (!current || !Number.isSafeInteger(g.memberCount) || g.memberCount < 2 || g.readyCount !== g.memberCount || g.allReady !== true ||
+        rec?.state !== "ready" || rec.groupVersion !== g.version || current.groupVersion !== g.version ||
+        current.generationId !== rec.generationId || current.selectionId !== data.selectionId ||
+        !Array.isArray(rec.mainPlaceIds) || !Array.isArray(rec.alternativePlaceIds) ||
+        ![...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(current.placeId)) {
+      throw new HttpsError("failed-precondition", "Selection is unavailable or out of date.");
+    }
+    if (data.action === "vote") {
+      if (current.state !== "voting") throw new HttpsError("failed-precondition", "Voting is closed.");
+      const votes = {...(current.votes ?? {})};
+      const revisions = {...(current.voteRevisions ?? {})};
+      const requests = {...(current.voteRequests ?? {})};
+      const revision = revisions[uid] ?? 0;
+      if (requests[uid]?.id === data.requestId) {
+        if (requests[uid].vote !== data.vote || requests[uid].expectedRevision !== data.expectedVoteRevision) throw new HttpsError("already-exists", "Request ID was already used.");
+        return {selectionId: current.selectionId, voteRevision: revision};
+      }
+      if (data.expectedVoteRevision !== revision) throw new HttpsError("aborted", "Your vote changed. Please refresh.");
+      votes[uid] = data.vote;
+      revisions[uid] = revision + 1;
+      requests[uid] = {id: data.requestId, vote: data.vote, expectedRevision: revision};
+      tx.update(selection, {votes, voteRevisions: revisions, voteRequests: requests});
+      return {selectionId: current.selectionId, voteRevision: revision + 1};
+    }
+    if (g.hostUid !== uid) throw new HttpsError("permission-denied", "Only the host can confirm.");
+    if (current.state === "confirmed") return {selectionId: current.selectionId, state: "confirmed"};
+    if (current.state !== "voting") throw new HttpsError("failed-precondition", "Voting is closed.");
+    const members = await tx.get(group.collection("members"));
+    if (members.size !== g.memberCount || members.docs.some((member) => member.data().ready !== true)) throw new HttpsError("failed-precondition", "Group membership or readiness changed.");
+    const votes = current.votes ?? {};
+    const values = members.docs.map((member) => votes[member.id]);
+    if (values.some((value) => value !== "yes" && value !== "no") || values.filter((value) => value === "yes").length <= members.size / 2) {
+      throw new HttpsError("failed-precondition", "All members must vote and a majority must approve.");
+    }
+    tx.update(selection, {state: "confirmed", confirmedAt: FieldValue.serverTimestamp()});
+    return {selectionId: current.selectionId, state: "confirmed"};
+  });
+}
+
+/** Return only authorized current-selection status; stale contents remain private. */
+export async function readGroupSelectionStatus(db: Firestore, uid: string | null, input: unknown) {
+  if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid request.");
+  const data = input as Record<string, unknown>;
+  if (data.action !== "status" || typeof data.groupId !== "string" || !/^[A-Za-z0-9_-]{20}$/.test(data.groupId)) throw new HttpsError("invalid-argument", "Invalid request.");
+  const group = db.collection("groups").doc(data.groupId);
+  return db.runTransaction(async (tx) => {
+    const [gSnap, member, recSnap, selectedSnap] = await tx.getAll(group, group.collection("members").doc(uid), group.collection("recommendations").doc("current"), group.collection("voting").doc("current"));
+    const g = gSnap.data();
+    if (g?.status !== "open" || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
+    const rec = recSnap.data();
+    const selected = selectedSnap.data();
+    if (!selected) return {state: "none"};
+    if (g.allReady !== true || !Number.isSafeInteger(g.memberCount) || g.memberCount < 2 || g.readyCount !== g.memberCount ||
+        rec?.state !== "ready" || rec.groupVersion !== g.version || selected.groupVersion !== g.version || selected.generationId !== rec.generationId ||
+        !Array.isArray(rec.mainPlaceIds) || !Array.isArray(rec.alternativePlaceIds) ||
+        ![...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(selected.placeId) ||
+        typeof selected.selectionId !== "string" || (selected.state !== "voting" && selected.state !== "confirmed")) return {state: "stale"};
+    return {state: "valid", selection: {selectionId: selected.selectionId, placeId: selected.placeId, generationId: selected.generationId, groupVersion: selected.groupVersion, state: selected.state}};
+  });
+}

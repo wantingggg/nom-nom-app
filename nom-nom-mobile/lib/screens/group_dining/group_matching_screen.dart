@@ -5,6 +5,7 @@ import 'package:geolocator/geolocator.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/group_dining_service.dart';
+import '../../services/group_selection_request.dart';
 import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
@@ -327,10 +328,109 @@ class _GroupRecommendationsScreenState
   );
   late final group = widget.service.group(widget.groupId);
   late final members = widget.service.members(widget.groupId);
+  StreamSubscription<String?>? accountSubscription;
+  bool sessionValid = true;
+  bool selecting = false;
+  GroupSelectionRequest? retryRequest;
+
+  bool get currentSession {
+    try {
+      return mounted && sessionValid && widget.service.uid == initialUid;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> selectForGroup(Map card, Map<String, dynamic> data) async {
+    if (selecting || !currentSession) return;
+    final placeId = card['placeId'];
+    final generationId = data['generationId'];
+    final version = data['groupVersion'];
+    if (placeId is! String || generationId is! String || version is! int) {
+      return;
+    }
+    setState(() => selecting = true);
+    try {
+      final selected = await widget.service.currentSelection(widget.groupId);
+      if (!mounted || !currentSession) return;
+      if (selected != null &&
+          (selected['generationId'] != generationId ||
+              selected['groupVersion'] != version ||
+              selected['selectionId'] is! String)) {
+        throw StateError('Selection state is out of date.');
+      }
+      if (selected?['placeId'] == placeId) {
+        Navigator.of(context).pop();
+        return;
+      }
+      if (selected != null) {
+        final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Change Restaurant?'),
+            content: const Text(
+              'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Change Restaurant'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted || !currentSession || confirmed != true) return;
+      }
+      final expected = selected?['selectionId'] as String?;
+      final old = retryRequest;
+      final request =
+          old != null &&
+              old.placeId == placeId &&
+              old.generationId == generationId &&
+              old.groupVersion == version &&
+              old.expectedSelectionId == expected
+          ? old
+          : GroupSelectionRequest(
+              groupId: widget.groupId,
+              placeId: placeId,
+              generationId: generationId,
+              groupVersion: version,
+              expectedSelectionId: expected,
+            );
+      retryRequest = request;
+      await widget.service.selectRestaurant(request);
+      if (mounted && currentSession) Navigator.of(context).pop();
+    } catch (_) {
+      if (mounted && currentSession) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Unable to select this restaurant. Refresh the group and try again.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (currentSession) setState(() => selecting = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    accountSubscription?.cancel();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    accountSubscription = widget.service.accountChanges.listen((uid) {
+      if (uid != initialUid) sessionValid = false;
+    });
     loadFavourites();
   }
 
@@ -520,6 +620,12 @@ class _GroupRecommendationsScreenState
                             favouritesLoaded &&
                             !updatingFavourites.contains(card['placeId']),
                         onFavourite: toggleFavourite,
+                        onSelect:
+                            snapshot.data!.data()?['hostUid'] == initialUid &&
+                                card['placeId'] is String
+                            ? () => selectForGroup(card, data)
+                            : null,
+                        selecting: selecting,
                       ),
                     ),
                   ],
@@ -542,7 +648,11 @@ class _GroupResultCard extends StatelessWidget {
     required this.isFavourite,
     required this.favouriteEnabled,
     required this.onFavourite,
+    this.onSelect,
+    required this.selecting,
   });
+  final VoidCallback? onSelect;
+  final bool selecting;
   final Map card;
   final Map? location;
   final int? matchPercent;
@@ -863,6 +973,13 @@ class _GroupResultCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 12),
+            if (onSelect != null) ...[
+              const SizedBox(height: 10),
+              FilledButton(
+                onPressed: selecting ? null : onSelect,
+                child: Text(selecting ? 'Selecting...' : 'Select for Group'),
+              ),
+            ],
             if (distance != null)
               SizedBox(
                 width: 130,

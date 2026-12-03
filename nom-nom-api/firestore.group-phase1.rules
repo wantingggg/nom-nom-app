@@ -24,6 +24,18 @@ service cloud.firestore {
         allow get: if member() && request.auth.uid == memberId;
         allow list, write: if false;
       }
+      match /voting/{documentId} {
+        allow get: if documentId == 'current' && member()
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.status == 'open'
+          && (!exists(/databases/$(database)/documents/groups/$(groupId)/voting/current) || (
+          get(/databases/$(database)/documents/groups/$(groupId)).data.allReady == true
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.memberCount >= 2
+          && resource.data.groupVersion == get(/databases/$(database)/documents/groups/$(groupId)).data.version
+          && get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.state == 'ready'
+          && resource.data.generationId == get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.generationId
+          && resource.data.groupVersion == get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.groupVersion));
+        allow list, write: if false;
+      }
     }
     match /groupInvitations/{code} {
       allow read, write: if false;

@@ -21,7 +21,7 @@ class RestaurantDetailsScreen extends StatefulWidget {
   });
 
   final Restaurant restaurant;
-  final double distanceKm;
+  final double? distanceKm;
   final String? preferredCuisineId;
   final double? maxBudget;
   final bool halalPreferred;
@@ -531,7 +531,7 @@ class _RestaurantHeading extends StatelessWidget {
 
   final Restaurant restaurant;
   final String cuisineLabel;
-  final double distanceKm;
+  final double? distanceKm;
   final bool? openNow;
   final bool isGoogleListedHalal;
 
@@ -598,14 +598,15 @@ class _RestaurantHeading extends StatelessWidget {
                 color: Color(0xFFD97706),
               ),
             ),
-            Text(
-              '📍 ${distanceKm.toStringAsFixed(1)} km away',
-              style: const TextStyle(
-                fontFamily: AppTheme.bodyFont,
-                fontSize: 12,
-                color: AppTheme.mutedText,
+            if (distanceKm != null)
+              Text(
+                '📍 ${distanceKm!.toStringAsFixed(1)} km away',
+                style: const TextStyle(
+                  fontFamily: AppTheme.bodyFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
               ),
-            ),
             if (openNow != null)
               Text(
                 openNow! ? 'Open Now' : 'Closed Now',
@@ -639,7 +640,7 @@ class _RecommendationPanel extends StatelessWidget {
 
   final Restaurant restaurant;
   final String cuisineLabel;
-  final double distanceKm;
+  final double? distanceKm;
   final String? preferredCuisineId;
   final double? maxBudget;
   final bool halalPreferred;
@@ -653,7 +654,8 @@ class _RecommendationPanel extends StatelessWidget {
       if (halalPreferred && isGoogleListedHalal) 'Google’s Halal category',
       if (maxBudget != null) 'your RM${maxBudget!.round()} budget',
       if ((restaurant.rating ?? 0) >= 4) 'its strong Google rating',
-      'its ${distanceKm.toStringAsFixed(1)} km distance',
+      if (distanceKm != null)
+        'its ${distanceKm!.toStringAsFixed(1)} km distance',
     ];
 
     return _OutlinedPanel(

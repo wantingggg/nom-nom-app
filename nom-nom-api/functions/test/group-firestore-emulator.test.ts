@@ -3,6 +3,7 @@ import {strict as assert} from "node:assert";
 import {test} from "node:test";
 import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
+import {groupVoteOperation, readGroupSelectionStatus, selectGroupRestaurant} from "../src/group-dining/voting.js";
 import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
 import {readMatchingSnapshot} from "../src/group-dining/matching-snapshot.js";
 import {generateGroupRecommendations, readGroupRecommendationReferences, readGroupRecommendationCards, readGroupRecommendationStatus} from "../src/group-dining/recommendations.js";
@@ -16,6 +17,38 @@ if (emulatorEnabled && (process.env.FIRESTORE_EMULATOR_HOST !== host || process.
 const db = new Firestore({projectId});
 const now = Date.now();
 const prefs = {cuisineIds: ["japanese"], budgetPerPerson: 40, preferredDistanceKm: 5, halalRequired: true};
+
+test("selection enforces host, generation, idempotency and concurrent replacement", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "vhost", version: 7, allReady: true, memberCount: 2, readyCount: 2});
+  await ref.collection("members").doc("vhost").set({ready: true});
+  await ref.collection("members").doc("vguest").set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "generation1", groupVersion: 7, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const request = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "generation1", groupVersion: 7, expectedSelectionId: null, requestId: "request0000000001"};
+  await assert.rejects(selectGroupRestaurant(db, null, request), (e: {code?: string}) => e.code === "unauthenticated");
+  await assert.rejects(selectGroupRestaurant(db, "vguest", request), (e: {code?: string}) => e.code === "permission-denied");
+  await assert.rejects(selectGroupRestaurant(db, "vhost", {...request, placeId: "other-place"}));
+  await assert.rejects(selectGroupRestaurant(db, "vhost", {...request, generationId: "old"}));
+  await assert.rejects(selectGroupRestaurant(db, "vhost", {...request, groupVersion: 6}));
+  const first = await selectGroupRestaurant(db, "vhost", request);
+  assert.equal((await selectGroupRestaurant(db, "vhost", request)).selectionId, first.selectionId);
+  const voting = ref.collection("voting").doc("current");
+  await voting.update({votes: {vhost: "yes"}, state: "confirmed"});
+  const replace = {...request, placeId: "placeB", expectedSelectionId: first.selectionId};
+  const outcomes = await Promise.allSettled([
+    selectGroupRestaurant(db, "vhost", {...replace, requestId: "request0000000002"}),
+    selectGroupRestaurant(db, "vhost", {...replace, requestId: "request0000000003"}),
+  ]);
+  assert.equal(outcomes.filter((x) => x.status === "fulfilled").length, 1);
+  assert.deepEqual((await voting.get()).get("votes"), {});
+  assert.notEqual((await voting.get()).get("selectionId"), first.selectionId);
+  await ref.update({version: 8, allReady: false});
+  await assert.rejects(selectGroupRestaurant(db, "vhost", request));
+  await ref.update({version: 7, allReady: true, memberCount: 1});
+  await assert.rejects(selectGroupRestaurant(db, "vhost", request));
+  await ref.update({status: "closed", memberCount: 2});
+  await assert.rejects(selectGroupRestaurant(db, "vhost", request));
+});
 
 test("active membership serializes concurrent creates and detects legacy conflicts", {skip: !emulatorEnabled}, async () => {
   const request = {action: "create", name: "Concurrency", location: {latitude: 3, longitude: 101, label: "Area"}};
@@ -356,6 +389,24 @@ test("rules permit only members to read group data and reject direct writes", {s
   assert.equal((await request("groupActiveMemberships/rules-host", "rules-host")).status, 403);
   assert.equal((await request("groupActiveMemberships/rules-host", "rules-host", "PATCH")).status, 403);
   assert.equal((await request("users/rules-host", "outsider")).status, 403);
+  await groupOperation(db, "rules-host", "Host", {action: "preferences", groupId: id, preferences: prefs}, now);
+  const version = (await ref.get()).get("version");
+  assert.equal((await request(`groups/${id}/voting/current`, "rules-host")).status, 404);
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "rules-generation", groupVersion: version, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+  await selectGroupRestaurant(db, "rules-host", {action: "select", groupId: id, generationId: "rules-generation", groupVersion: version, placeId: "placeA", expectedSelectionId: null, requestId: "rules-request-00001"});
+  const votingPath = `groups/${id}/voting/current`;
+  assert.equal((await request(votingPath, "rules-host")).status, 200);
+  assert.equal((await request(votingPath, "rules-guest")).status, 200);
+  assert.equal((await request(votingPath, "outsider")).status, 403);
+  assert.equal((await request(votingPath)).status, 403);
+  assert.equal((await request(votingPath, "rules-host", "PATCH")).status, 403);
+  assert.equal((await request(votingPath, "rules-guest", "PATCH")).status, 403);
+  await ref.collection("recommendations").doc("current").update({generationId: "new-generation"});
+  assert.equal((await request(votingPath, "rules-host")).status, 403);
+  await ref.collection("recommendations").doc("current").update({generationId: "rules-generation"});
+  await groupOperation(db, "rules-guest", "Guest", {action: "leave", groupId: id}, now);
+  assert.equal((await request(votingPath, "rules-guest")).status, 403);
+  assert.equal((await request(votingPath, "rules-host")).status, 403);
 });
 
 test("cleanup keeps active groups and removes closed group descendants after seven days", {skip: !emulatorEnabled}, async () => {
@@ -486,4 +537,265 @@ test("score snapshots preserve associations, privacy, invalidation and closure",
   assert.deepEqual(await readGroupRecommendationStatus(db, id, "score-new-guest"), {state: "ready"});
   await groupOperation(db, "score-host", "Host", {action: "leave", groupId: id}, now);
   assert.equal((await ref.collection("recommendations").doc("current").get()).exists, false);
+});
+
+test("selection lifecycle rejects stale contexts and recovers after group changes", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "life-host", "Host", {action: "create", name: "Lifecycle", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "life-member", "Member", {action: "join", code}, now);
+  const voting = ref.collection("voting").doc("current");
+  const rec = ref.collection("recommendations").doc("current");
+  assert.deepEqual(await readGroupSelectionStatus(db, "life-host", {action: "status", groupId: id}), {state: "none"});
+  await assert.rejects(readGroupSelectionStatus(db, "outsider", {action: "status", groupId: id}));
+  await assert.rejects(readGroupSelectionStatus(db, null, {action: "status", groupId: id}));
+  const url = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${id}/voting/current`;
+  const read = (uid: string) => fetch(url, {headers: {Authorization: `Bearer ${token(uid)}`}});
+  let count = 0;
+  const ready = async (uids: string[]) => {
+    for (const uid of uids) await groupOperation(db, uid, "Member", {action: "preferences", groupId: id, preferences: prefs}, now);
+    const version = (await ref.get()).get("version");
+    const generationId = `generation${++count}`;
+    await rec.set({state: "ready", generationId, groupVersion: version, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+    const req = {action: "select", groupId: id, placeId: "placeA", generationId, groupVersion: version, expectedSelectionId: null, requestId: `lifecycle-request-${String(count).padStart(4, "0")}`};
+    await selectGroupRestaurant(db, "life-host", req);
+    const status = await readGroupSelectionStatus(db, "life-member", {action: "status", groupId: id});
+    assert.equal(status.state, "valid");
+    assert.equal((await read("life-host")).status, 200);
+    return req;
+  };
+  const stale = async (req: Record<string, unknown>) => {
+    assert.equal((await voting.get()).exists, true);
+    assert.equal((await read("life-host")).status, 403);
+    assert.deepEqual(await readGroupSelectionStatus(db, "life-host", {action: "status", groupId: id}), {state: "stale"});
+    await assert.rejects(selectGroupRestaurant(db, "life-host", req));
+  };
+  let req = await ready(["life-host", "life-member"]);
+  await groupOperation(db, "life-third", "Third", {action: "join", code}, now);
+  await stale(req);
+  req = await ready(["life-host", "life-member", "life-third"]);
+  await groupOperation(db, "life-third", "Third", {action: "leave", groupId: id}, now);
+  assert.equal((await read("life-third")).status, 403);
+  await stale(req);
+  req = await ready(["life-host", "life-member"]);
+  await groupOperation(db, "life-member", "Member", {action: "preferences", groupId: id, preferences: {...prefs, budgetPerPerson: 50}}, now);
+  await stale(req);
+  req = await ready(["life-host", "life-member"]);
+  await groupOperation(db, "life-member", "Member", {action: "unready", groupId: id}, now);
+  await stale(req);
+  req = await ready(["life-host", "life-member"]);
+  await rec.update({generationId: "new-generation"});
+  await stale(req);
+  req = await ready(["life-host", "life-member"]);
+  await groupOperation(db, "life-member", "Member", {action: "leave", groupId: id}, now);
+  await stale(req);
+  await groupOperation(db, "life-host", "Host", {action: "leave", groupId: id}, now);
+  assert.equal((await read("life-host")).status, 403);
+  assert.equal((await voting.get()).exists, false);
+  await voting.set({selectionId: "orphan"});
+  await cleanupClosedGroups(db, now + 8 * 86400000);
+  assert.equal((await voting.get()).exists, false);
+});
+
+test("selection retries and races preserve a consistent current document", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "race-vhost", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  await ref.collection("members").doc("race-vhost").set({ready: true});
+  await ref.collection("members").doc("race-vguest").set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "generation1", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const req = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "generation1", groupVersion: 1, expectedSelectionId: null, requestId: "race-request-00001"};
+  await assert.rejects(selectGroupRestaurant(db, "outsider", req), (e: {code?: string}) => e.code === "permission-denied");
+  const initial = await Promise.allSettled([selectGroupRestaurant(db, "race-vhost", req), selectGroupRestaurant(db, "race-vhost", {...req, requestId: "race-request-00002"})]);
+  assert.equal(initial.filter((x) => x.status === "fulfilled").length, 1);
+  const doc = ref.collection("voting").doc("current");
+  const current = (await doc.get()).data();
+  assert.ok(current);
+  const winner = {...req, requestId: current.requestId};
+  await doc.update({votes: {"race-vhost": "yes"}, state: "confirmed"});
+  assert.equal((await selectGroupRestaurant(db, "race-vhost", winner)).selectionId, current.selectionId);
+  assert.equal((await doc.get()).get("state"), "confirmed");
+  await assert.rejects(selectGroupRestaurant(db, "race-vhost", {...winner, placeId: "placeB"}), (e: {code?: string}) => e.code === "already-exists");
+  await assert.rejects(selectGroupRestaurant(db, "race-vhost", {...winner, expectedSelectionId: current.selectionId}), (e: {code?: string}) => e.code === "already-exists");
+  const replacement = await selectGroupRestaurant(db, "race-vhost", {...req, placeId: "placeB", expectedSelectionId: current.selectionId, requestId: "race-request-00003"});
+  const before = (await doc.get()).data();
+  await assert.rejects(selectGroupRestaurant(db, "race-vhost", winner));
+  await assert.rejects(selectGroupRestaurant(db, "race-vhost", {...req, expectedSelectionId: "outdated", requestId: "race-request-00004"}));
+  await assert.rejects(selectGroupRestaurant(db, "race-vguest", {...req, expectedSelectionId: replacement.selectionId}));
+  assert.deepEqual((await doc.get()).data(), before);
+});
+
+test("concurrent group version change cannot leave a selection actionable", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "version-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  await ref.collection("members").doc("version-host").set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "generation1", groupVersion: 1, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+  const req = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "generation1", groupVersion: 1, expectedSelectionId: null, requestId: "version-request-0001"};
+  const attempts = await Promise.allSettled([selectGroupRestaurant(db, "version-host", req), ref.update({version: 2, allReady: false})]);
+  assert.equal(attempts[1].status, "fulfilled");
+  await assert.rejects(selectGroupRestaurant(db, "version-host", req));
+  const selected = (await ref.collection("voting").doc("current").get()).data();
+  if (selected) assert.notEqual(selected.groupVersion, (await ref.get()).get("version"));
+  const url = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${ref.id}/voting/current`;
+  if (selected) assert.equal((await fetch(url, {headers: {Authorization: `Bearer ${token("version-host")}`}})).status, 403);
+});
+
+test("votes are authenticated, revision protected and confirmed by strict current-member majority", {skip: !emulatorEnabled}, async () => {
+  const group = db.collection("groups").doc();
+  await group.set({status: "open", hostUid: "vote-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["vote-host", "vote-member"]) await group.collection("members").doc(uid).set({ready: true});
+  await group.collection("recommendations").doc("current").set({state: "ready", generationId: "generation", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const sel = await selectGroupRestaurant(db, "vote-host", {action: "select", groupId: group.id, placeId: "placeA", generationId: "generation", groupVersion: 1, expectedSelectionId: null, requestId: "select-request-0001"});
+  const vote = (value: string, revision: number, requestId: string) => ({action: "vote", groupId: group.id, selectionId: sel.selectionId, vote: value, expectedVoteRevision: revision, requestId});
+  const confirm = {action: "confirm", groupId: group.id, selectionId: sel.selectionId};
+  await assert.rejects(groupVoteOperation(db, null, vote("yes", 0, "vote-request-0001")));
+  await assert.rejects(groupVoteOperation(db, "outsider", vote("yes", 0, "vote-request-0001")));
+  await assert.rejects(groupVoteOperation(db, "vote-member", vote("maybe", 0, "vote-request-0001")));
+  await assert.rejects(groupVoteOperation(db, "vote-host", confirm));
+  const first = vote("yes", 0, "vote-request-0001");
+  const results = await Promise.all([groupVoteOperation(db, "vote-host", first), groupVoteOperation(db, "vote-member", vote("no", 0, "vote-request-0002"))]);
+  assert.equal(results.length, 2);
+  assert.equal((await groupVoteOperation(db, "vote-host", first)).voteRevision, 1);
+  await assert.rejects(groupVoteOperation(db, "vote-host", confirm));
+  await assert.rejects(groupVoteOperation(db, "vote-member", confirm));
+  const changes = await Promise.allSettled([groupVoteOperation(db, "vote-member", vote("yes", 1, "vote-request-0003")), groupVoteOperation(db, "vote-member", vote("no", 1, "vote-request-0004"))]);
+  assert.equal(changes.filter((x) => x.status === "fulfilled").length, 1);
+  const current = (await group.collection("voting").doc("current").get()).data();
+  if (current?.votes["vote-member"] !== "yes") await groupVoteOperation(db, "vote-member", vote("yes", 2, "vote-request-0005"));
+  await assert.rejects(groupVoteOperation(db, "vote-member", vote("no", 1, "vote-request-late1")));
+  assert.equal((await groupVoteOperation(db, "vote-host", confirm)).state, "confirmed");
+  assert.equal((await groupVoteOperation(db, "vote-host", confirm)).state, "confirmed");
+  await assert.rejects(groupVoteOperation(db, "vote-host", vote("no", 1, "vote-request-0006")));
+  const replacement = await selectGroupRestaurant(db, "vote-host", {action: "select", groupId: group.id, placeId: "placeB", generationId: "generation", groupVersion: 1, expectedSelectionId: sel.selectionId, requestId: "select-request-0002"});
+  assert.notEqual(replacement.selectionId, sel.selectionId);
+  assert.deepEqual((await group.collection("voting").doc("current").get()).get("votes"), {});
+  await assert.rejects(groupVoteOperation(db, "vote-host", confirm));
+  await group.update({version: 2, allReady: false});
+  await assert.rejects(groupVoteOperation(db, "vote-host", {...confirm, selectionId: replacement.selectionId}));
+});
+
+test("three and four member voting requires all votes and strict majority", {skip: !emulatorEnabled}, async () => {
+  for (const size of [3, 4]) {
+    const ref = db.collection("groups").doc();
+    await ref.set({status: "open", hostUid: "m0", version: 1, allReady: true, memberCount: size, readyCount: size});
+    for (let i = 0; i < size; i++) await ref.collection("members").doc(`m${i}`).set({ready: true});
+    await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+    const sel = await selectGroupRestaurant(db, "m0", {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: `selection-${size}-request`});
+    const confirm = {action: "confirm", groupId: ref.id, selectionId: sel.selectionId};
+    for (let i = 0; i < size; i++) {
+      await groupVoteOperation(db, `m${i}`, {action: "vote", groupId: ref.id, selectionId: sel.selectionId, vote: i < 2 ? "yes" : "no", expectedVoteRevision: 0, requestId: `member-${i}-request-id`});
+    }
+    if (size === 4) {
+      await assert.rejects(groupVoteOperation(db, "m0", confirm));
+      await groupVoteOperation(db, "m2", {action: "vote", groupId: ref.id, selectionId: sel.selectionId, vote: "yes", expectedVoteRevision: 1, requestId: "change-member-request"});
+    }
+    assert.equal((await groupVoteOperation(db, "m0", confirm)).state, "confirmed");
+  }
+});
+
+test("confirmation racing replacement cannot confirm the replacement", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "rhost", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["rhost", "rmember"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const base = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: "race-confirm-select1"};
+  const selection = await selectGroupRestaurant(db, "rhost", base);
+  for (const uid of ["rhost", "rmember"]) await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: selection.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `request-for-${uid}-001`});
+  const results = await Promise.allSettled([
+    groupVoteOperation(db, "rhost", {action: "confirm", groupId: ref.id, selectionId: selection.selectionId}),
+    selectGroupRestaurant(db, "rhost", {...base, placeId: "placeB", expectedSelectionId: selection.selectionId, requestId: "race-confirm-select2"}),
+  ]);
+  assert.equal(results[1].status, "fulfilled");
+  const current = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(current?.placeId, "placeB");
+  assert.equal(current?.state, "voting");
+  assert.deepEqual(current?.votes, {});
+});
+
+for (const mutation of ["join", "leave", "preferences", "unready"] as const) {
+  for (const action of ["select", "vote", "confirm"] as const) {
+    test(`actual ${mutation} racing ${action} never leaves a current invalid decision`, {skip: !emulatorEnabled}, async () => {
+      const prefix = `f-${mutation}-${action}`;
+      const hostUid = `${prefix}-host`;
+      const guestUid = `${prefix}-guest`;
+      const thirdUid = `${prefix}-third`;
+      const created = await groupOperation(db, hostUid, "Host", {action: "create", name: "Race", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+      const ref = db.collection("groups").doc(created.groupId as string);
+      const code = (await ref.get()).get("code");
+      await groupOperation(db, guestUid, "Guest", {action: "join", code}, now);
+      for (const uid of [hostUid, guestUid]) await groupOperation(db, uid, "Member", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
+      const version = (await ref.get()).get("version");
+      await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "race-generation", groupVersion: version, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+      const initial = await selectGroupRestaurant(db, hostUid, {action: "select", groupId: ref.id, generationId: "race-generation", groupVersion: version, placeId: "placeA", expectedSelectionId: null, requestId: "initial-request-00001"});
+      if (action === "confirm") {
+        for (const [uid, suffix] of [[hostUid, "host"], [guestUid, "guest"]]) {
+          await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: initial.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `vote-request-${suffix}-001`});
+        }
+      }
+      const target = action === "select" ? () => selectGroupRestaurant(db, hostUid, {action: "select", groupId: ref.id, generationId: "race-generation", groupVersion: version, placeId: "placeB", expectedSelectionId: initial.selectionId, requestId: "replacement-request-01"}) : action === "vote" ? () => groupVoteOperation(db, guestUid, {action: "vote", groupId: ref.id, selectionId: initial.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: "race-vote-request-001"}) : () => groupVoteOperation(db, hostUid, {action: "confirm", groupId: ref.id, selectionId: initial.selectionId});
+      const update = mutation === "join" ? () => groupOperation(db, thirdUid, "Third", {action: "join", code}, now) : mutation === "leave" ? () => groupOperation(db, guestUid, "Guest", {action: "leave", groupId: ref.id}, now) : mutation === "preferences" ? () => groupOperation(db, guestUid, "Guest", {action: "preferences", groupId: ref.id, preferences: {...prefs, budgetPerPerson: 55}}, now) : () => groupOperation(db, guestUid, "Guest", {action: "unready", groupId: ref.id}, now);
+      const results = await Promise.allSettled([target(), update()]);
+      assert.equal(results[1].status, "fulfilled");
+      assert.notEqual((await ref.get()).get("version"), version);
+      assert.deepEqual(await readGroupSelectionStatus(db, hostUid, {action: "status", groupId: ref.id}), {state: "stale"});
+      await assert.rejects(groupVoteOperation(db, hostUid, {action: "confirm", groupId: ref.id, selectionId: initial.selectionId}));
+      const url = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${ref.id}/voting/current`;
+      assert.equal((await fetch(url, {headers: {Authorization: `Bearer ${token(hostUid)}`}})).status, 403);
+    });
+  }
+}
+
+test("vote racing confirmation and replacement cannot produce a false confirmation or carry votes", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "race-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["race-host", "race-member"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "race-gen", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const base = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "race-gen", groupVersion: 1, expectedSelectionId: null, requestId: "select-race-request-01"};
+  const selected = await selectGroupRestaurant(db, "race-host", base);
+  for (const uid of ["race-host", "race-member"]) await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `initial-vote-${uid}-01`});
+  await Promise.allSettled([
+    groupVoteOperation(db, "race-host", {action: "confirm", groupId: ref.id, selectionId: selected.selectionId}),
+    groupVoteOperation(db, "race-member", {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "no", expectedVoteRevision: 1, requestId: "change-vote-request-01"}),
+  ]);
+  let stored = (await ref.collection("voting").doc("current").get()).data();
+  if (stored?.state === "confirmed") assert.equal(stored.votes["race-member"], "yes");
+  else assert.equal(stored?.votes["race-member"], "no");
+  await Promise.allSettled([
+    selectGroupRestaurant(db, "race-host", {...base, placeId: "placeB", expectedSelectionId: selected.selectionId, requestId: "replacement-request-01"}),
+    groupVoteOperation(db, "race-member", {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "yes", expectedVoteRevision: 2, requestId: "late-vote-request-001"}),
+  ]);
+  stored = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(stored?.placeId, "placeB");
+  assert.deepEqual(stored?.votes, {});
+  await assert.rejects(groupVoteOperation(db, "race-host", {action: "confirm", groupId: ref.id, selectionId: selected.selectionId}));
+});
+
+test("actual regeneration invalidates confirmed selection and allows a fresh selection", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "regen-host", "Host", {action: "create", name: "Regenerate", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "regen-member", "Member", {action: "join", code}, now);
+  for (const uid of ["regen-host", "regen-member"]) await groupOperation(db, uid, "Member", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
+  const placesTransport = {searchNearby: async () => ({places: [{id: "placeA", displayName: {text: "Cafe"}, location: {latitude: 3, longitude: 101}, types: ["restaurant", "halal_restaurant"], primaryType: "restaurant", businessStatus: "OPERATIONAL", rating: 4, userRatingCount: 10}]}), searchText: async () => ({places: []})};
+  const first = await generateGroupRecommendations(db, ref.id, "regen-host", {placesTransport});
+  const select = await selectGroupRestaurant(db, "regen-host", {action: "select", groupId: ref.id, placeId: "placeA", generationId: first.generationId, groupVersion: first.groupVersion, expectedSelectionId: null, requestId: "regen-selection-request1"});
+  for (const uid of ["regen-host", "regen-member"]) await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: select.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `regen-vote-${uid}-001`});
+  await groupVoteOperation(db, "regen-host", {action: "confirm", groupId: ref.id, selectionId: select.selectionId});
+  const second = await generateGroupRecommendations(db, ref.id, "regen-host", {placesTransport});
+  assert.notEqual(first.generationId, second.generationId);
+  assert.deepEqual(await readGroupSelectionStatus(db, "regen-host", {action: "status", groupId: ref.id}), {state: "stale"});
+  await assert.rejects(groupVoteOperation(db, "regen-host", {action: "confirm", groupId: ref.id, selectionId: select.selectionId}));
+  const next = await selectGroupRestaurant(db, "regen-host", {action: "select", groupId: ref.id, placeId: "placeA", generationId: second.generationId, groupVersion: second.groupVersion, expectedSelectionId: null, requestId: "regen-selection-request2"});
+  assert.notEqual(next.selectionId, select.selectionId);
+  assert.deepEqual((await ref.collection("voting").doc("current").get()).get("votes"), {});
+});
+
+test("vote identity is authenticated and cannot be redirected by payload", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "identity-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["identity-host", "identity-guest"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+  const selection = await selectGroupRestaurant(db, "identity-host", {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: "identity-selection-001"});
+  await groupVoteOperation(db, "identity-host", {action: "vote", groupId: ref.id, selectionId: selection.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: "identity-vote-request1", uid: "identity-guest"});
+  assert.deepEqual((await ref.collection("voting").doc("current").get()).get("votes"), {"identity-host": "yes"});
 });

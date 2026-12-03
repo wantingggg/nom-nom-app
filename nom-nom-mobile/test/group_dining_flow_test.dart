@@ -8,8 +8,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_dining_screen.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_matching_screen.dart';
+import 'package:nom_nom_mobile/screens/group_dining/selected_restaurant_card.dart';
 import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
+import 'package:nom_nom_mobile/services/group_selection_request.dart';
+import 'package:nom_nom_mobile/services/group_vote_request.dart';
 import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
@@ -69,6 +72,53 @@ class Members implements QuerySnapshot<Map<String, dynamic>> {
 }
 
 class FakeService implements GroupDiningService {
+  final accounts = StreamController<String?>.broadcast(sync: true);
+  @override
+  Stream<String?> get accountChanges => accounts.stream;
+  Map<String, dynamic> selectionStatusResult = {'state': 'stale'};
+  @override
+  Future<Map<String, dynamic>> selectionStatus(String id) async =>
+      selectionStatusResult;
+  final selections =
+      StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
+  @override
+  Stream<DocumentSnapshot<Map<String, dynamic>>> selection(String id) =>
+      selections.stream;
+  Map<String, dynamic>? selectedRestaurant;
+  Object? selectionFailure;
+  final selectedRequests = <GroupSelectionRequest>[];
+  Completer<Map<String, dynamic>>? selectionPending;
+  Completer<Map<String, dynamic>>? votePending;
+  final voteRequests = <GroupVoteRequest>[];
+  @override
+  Future<Map<String, dynamic>> vote(GroupVoteRequest request) {
+    voteRequests.add(request);
+    return votePending?.future ??
+        Future.value({
+          'selectionId': request.selectionId,
+          'voteRevision': request.expectedVoteRevision + 1,
+        });
+  }
+
+  @override
+  Future<Map<String, dynamic>?> currentSelection(String id) async {
+    if (selectionFailure != null) throw selectionFailure!;
+    return selectedRestaurant;
+  }
+
+  @override
+  Future<Map<String, dynamic>> selectRestaurant(
+    GroupSelectionRequest request,
+  ) async {
+    selectedRequests.add(request);
+    return selectionPending?.future ??
+        {
+          'selectionId': 'new',
+          'generationId': request.generationId,
+          'groupVersion': request.groupVersion,
+        };
+  }
+
   String currentUid = 'host';
   final groups =
       StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
@@ -80,6 +130,7 @@ class FakeService implements GroupDiningService {
   final recommendationRequests = <String>[];
   Map<String, dynamic> recommendationStatus = {'state': 'idle'};
   Map<String, dynamic> recommendationResults = {};
+  final pendingReads = <Completer<Map<String, dynamic>>>[];
   Map<String, dynamic>? generationResult;
   Completer<void>? generation;
   bool failGeneration = false;
@@ -124,6 +175,9 @@ class FakeService implements GroupDiningService {
   @override
   Future<Map<String, dynamic>> recommendations(String action, String id) async {
     recommendationRequests.add(action);
+    if (action == 'read' && pendingReads.isNotEmpty) {
+      return pendingReads.removeAt(0).future;
+    }
     if (failure != null) throw failure!;
     if (action == 'generate' && failGeneration) throw StateError('test');
     if (action == 'generate' && generation != null) await generation!.future;
@@ -1836,6 +1890,924 @@ void main() {
       expect(service.people.hasListener, isFalse);
       await service.groups.close();
       await service.people.close();
+    },
+  );
+  testWidgets(
+    'host selection confirms replacement and cancel preserves votes',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()
+        ..selectedRestaurant = {
+          'selectionId': 'old',
+          'placeId': 'old-place',
+          'generationId': 'g1',
+          'groupVersion': 1,
+        }
+        ..recommendationResults = {
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'mainResults': [
+            {
+              'placeId': 'place1',
+              'details': {
+                'placeId': 'place1',
+                'name': 'Cafe',
+                'address': 'Road',
+                'latitude': 3.0,
+                'longitude': 101.0,
+                'types': <String>[],
+                'photos': <dynamic>[],
+              },
+            },
+          ],
+          'alternatives': <dynamic>[],
+        };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRecommendationsScreen(
+            service: service,
+            groupId: id,
+            favouriteLoader: () async => [],
+          ),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc(group(ready: 1, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Host', 'ready': true}),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select for Group'), findsOneWidget);
+      await tester.ensureVisible(find.text('Select for Group'));
+      await tester.tap(find.text('Select for Group'));
+      await tester.pumpAndSettle();
+      expect(find.text('Change Restaurant?'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(service.selectedRequests, isEmpty);
+      await tester.tap(find.text('Select for Group'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Change Restaurant'));
+      await tester.pumpAndSettle();
+      expect(service.selectedRequests.single.expectedSelectionId, 'old');
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+  testWidgets('member cannot select and same selection does not reset votes', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {
+            'placeId': 'place1',
+            'details': {
+              'placeId': 'place1',
+              'name': 'Cafe',
+              'address': 'Road',
+              'latitude': 3.0,
+              'longitude': 101.0,
+              'types': <String>[],
+              'photos': <dynamic>[],
+            },
+          },
+        ],
+        'alternatives': <dynamic>[],
+      };
+    service.currentUid = 'guest';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          favouriteLoader: () async => [],
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('guest', {'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Select for Group'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    service.currentUid = 'host';
+    service.selectedRestaurant = {
+      'selectionId': 'old',
+      'placeId': 'place1',
+      'generationId': 'g1',
+      'groupVersion': 1,
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          favouriteLoader: () async => [],
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Select for Group'));
+    await tester.tap(find.text('Select for Group'));
+    await tester.pumpAndSettle();
+    expect(service.selectedRequests, isEmpty);
+    expect(find.text('Change Restaurant?'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+  testWidgets(
+    'pending selection prevents repeat submissions and ignores account change',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()
+        ..selectionPending = Completer<Map<String, dynamic>>()
+        ..recommendationResults = {
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'mainResults': [
+            {
+              'placeId': 'place1',
+              'details': {
+                'placeId': 'place1',
+                'name': 'Cafe',
+                'address': 'Road',
+                'latitude': 3.0,
+                'longitude': 101.0,
+                'types': <String>[],
+                'photos': <dynamic>[],
+              },
+            },
+          ],
+          'alternatives': <dynamic>[],
+        };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRecommendationsScreen(
+            service: service,
+            groupId: id,
+            favouriteLoader: () async => [],
+          ),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc(group(ready: 1, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'ready': true}),
+        ]),
+      );
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Select for Group'));
+      await tester.tap(find.text('Select for Group'));
+      await tester.pump();
+      expect(find.text('Selecting...'), findsOneWidget);
+      expect(service.selectedRequests, hasLength(1));
+      service.currentUid = 'guest';
+      service.selectionPending!.complete({
+        'selectionId': 'new',
+        'generationId': 'g1',
+        'groupVersion': 1,
+      });
+      await tester.pump();
+      expect(find.byType(GroupRecommendationsScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+  testWidgets('selected restaurant follows selection and generation context', (
+    tester,
+  ) async {
+    final service = FakeService()
+      ..recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {'placeId': 'p1', 'details': null},
+        ],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GroupSelectedRestaurant(
+            service: service,
+            groupId: id,
+            groupVersion: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Selected Restaurant'), findsNothing);
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'placeId': 'p1',
+        'state': 'voting',
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Selected Restaurant'), findsOneWidget);
+    expect(find.text('Restaurant details unavailable.'), findsOneWidget);
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's2',
+        'generationId': 'g2',
+        'groupVersion': 1,
+        'placeId': 'p2',
+        'state': 'confirmed',
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Selected Restaurant'), findsNothing);
+    expect(find.text('Confirmed Restaurant'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(service.selections.hasListener, isFalse);
+    await service.selections.close();
+  });
+  testWidgets(
+    'selection listener hides denied data and reconnects after recovery',
+    (tester) async {
+      final service = FakeService()
+        ..recommendationResults = {
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'mainResults': [
+            {'placeId': 'p1', 'details': null},
+          ],
+          'alternatives': <dynamic>[],
+        };
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GroupSelectedRestaurant(
+              service: service,
+              groupId: id,
+              groupVersion: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      service.selections.addError(
+        FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
+      );
+      await tester.pump();
+      expect(find.text('Selected Restaurant'), findsNothing);
+      service.selectionStatusResult = {'state': 'valid'};
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      service.selections.add(
+        GroupDoc({
+          'selectionId': 's',
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'placeId': 'p1',
+          'state': 'voting',
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Selected Restaurant'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.selections.close();
+    },
+  );
+  testWidgets('late restaurant read cannot overwrite a replacement selection', (
+    tester,
+  ) async {
+    final service = FakeService();
+    final first = Completer<Map<String, dynamic>>();
+    final second = Completer<Map<String, dynamic>>();
+    service.pendingReads.addAll([first, second]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GroupSelectedRestaurant(
+            service: service,
+            groupId: id,
+            groupVersion: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'placeId': 'p1',
+        'state': 'voting',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(service.pendingReads, hasLength(1));
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's2',
+        'generationId': 'g2',
+        'groupVersion': 1,
+        'placeId': 'p2',
+        'state': 'confirmed',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(service.pendingReads, isEmpty);
+    second.complete({
+      'generationId': 'g2',
+      'groupVersion': 1,
+      'mainResults': [
+        {'placeId': 'p2', 'details': null},
+      ],
+      'alternatives': [],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Confirmed Restaurant'), findsOneWidget);
+    first.complete({
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'mainResults': [
+        {'placeId': 'p1', 'details': null},
+      ],
+      'alternatives': [],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Confirmed Restaurant'), findsOneWidget);
+    expect(find.text('Selected Restaurant'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.selections.close();
+  });
+  testWidgets('late restaurant read remains hidden after invalidation', (
+    tester,
+  ) async {
+    final service = FakeService();
+    final pending = Completer<Map<String, dynamic>>();
+    service.pendingReads.add(pending);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GroupSelectedRestaurant(
+            service: service,
+            groupId: id,
+            groupVersion: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'placeId': 'p1',
+        'state': 'voting',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    service.selections.add(
+      GroupDoc({
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 2,
+        'placeId': 'p1',
+        'state': 'voting',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    pending.complete({
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'mainResults': [
+        {'placeId': 'p1', 'details': null},
+      ],
+      'alternatives': [],
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Selected Restaurant'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.selections.close();
+  });
+  for (final account in ['host', 'guest']) {
+    testWidgets('$account restores active room with selected restaurant', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 3000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()
+        ..currentUid = account
+        ..activeId = id
+        ..recommendationStatus = {'state': 'ready'}
+        ..recommendationResults = {
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'mainResults': [
+            {'placeId': 'p1', 'details': null},
+          ],
+          'alternatives': <dynamic>[],
+        };
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'ready': true}),
+          Doc('guest', {'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump();
+      service.selections.add(
+        GroupDoc({
+          'selectionId': 's1',
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'placeId': 'p1',
+          'state': 'voting',
+        }),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      await tester.ensureVisible(find.text('Selected Restaurant'));
+      expect(find.text('Selected Restaurant'), findsOneWidget);
+      expect(find.byType(PersistentNavigationShell), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+      await service.selections.close();
+      await service.accounts.close();
+    });
+  }
+
+  testWidgets('selection errors display feedback without navigating', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..selectionFailure = StateError('stale')
+      ..recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {
+            'placeId': 'p1',
+            'details': {
+              'placeId': 'p1',
+              'name': 'Cafe',
+              'address': 'Road',
+              'latitude': 3.0,
+              'longitude': 101.0,
+              'types': <String>[],
+              'photos': <dynamic>[],
+            },
+          },
+        ],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          favouriteLoader: () async => [],
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Select for Group'));
+    await tester.tap(find.text('Select for Group'));
+    await tester.pump();
+    expect(
+      find.text(
+        'Unable to select this restaurant. Refresh the group and try again.',
+      ),
+      findsOneWidget,
+    );
+    expect(service.selectedRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+    await service.selections.close();
+    await service.accounts.close();
+  });
+  testWidgets('same-account new shell ignores old pending selection details', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final old = FakeService()
+      ..activeId = id
+      ..recommendationStatus = {'state': 'ready'};
+    final pending = Completer<Map<String, dynamic>>();
+    old.pendingReads.add(pending);
+    await tester.pumpWidget(groupShell(old, key: const ValueKey('session1')));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    old.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    old.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+        Doc('guest', {'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.pump();
+    old.selections.add(
+      GroupDoc({
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'placeId': 'p1',
+        'state': 'voting',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(old.pendingReads, isEmpty);
+    old.accounts.add(null);
+    final next = FakeService()
+      ..activeId = id
+      ..recommendationStatus = {'state': 'ready'}
+      ..recommendationResults = {
+        'generationId': 'g2',
+        'groupVersion': 1,
+        'mainResults': [
+          {'placeId': 'p2', 'details': null},
+        ],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(groupShell(next, key: const ValueKey('session2')));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    next.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    next.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+        Doc('guest', {'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.pump();
+    next.selections.add(
+      GroupDoc({
+        'selectionId': 's2',
+        'generationId': 'g2',
+        'groupVersion': 1,
+        'placeId': 'p2',
+        'state': 'confirmed',
+      }),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    pending.complete({
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'mainResults': [
+        {'placeId': 'p1', 'details': null},
+      ],
+      'alternatives': [],
+    });
+    await tester.pump();
+    await tester.ensureVisible(find.text('Confirmed Restaurant'));
+    expect(find.text('Confirmed Restaurant'), findsOneWidget);
+    expect(find.text('Selected Restaurant'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    for (final service in [old, next]) {
+      await service.groups.close();
+      await service.people.close();
+      await service.selections.close();
+      await service.accounts.close();
+    }
+  });
+  testWidgets('selection returns to group room inside persistent shell', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..activeId = id
+      ..recommendationStatus = {'state': 'ready'}
+      ..recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {
+            'placeId': 'p1',
+            'details': {
+              'placeId': 'p1',
+              'name': 'Cafe',
+              'address': 'Road',
+              'latitude': 3.0,
+              'longitude': 101.0,
+              'types': <String>[],
+              'photos': <dynamic>[],
+            },
+          },
+        ],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+        Doc('guest', {'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.ensureVisible(find.text('View Recommendations'));
+    await tester.tap(find.text('View Recommendations'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+        Doc('guest', {'ready': true}),
+      ]),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.ensureVisible(find.text('Select for Group'));
+    await tester.tap(find.text('Select for Group'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.selectedRequests, hasLength(1));
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
+    expect(find.byType(PersistentNavigationShell), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+    await service.selections.close();
+    await service.accounts.close();
+  });
+  testWidgets('outdated recommendation generation shows refresh feedback', (
+    tester,
+  ) async {
+    final service = FakeService()
+      ..recommendationResults = {
+        'generationId': 'old',
+        'groupVersion': 0,
+        'mainResults': <dynamic>[],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          favouriteLoader: () async => [],
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Group preferences changed. New recommendations are needed.'),
+      findsOneWidget,
+    );
+    expect(find.text('Select for Group'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+    await service.accounts.close();
+  });
+  testWidgets(
+    'simulated host and member listeners show same votes and confirmation',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 4000);
+      addTearDown(tester.view.resetPhysicalSize);
+      Map<String, dynamic> result() => {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {'placeId': 'p1', 'details': null},
+        ],
+        'alternatives': <dynamic>[],
+      };
+      final host = FakeService()..recommendationResults = result();
+      final guest = FakeService()
+        ..currentUid = 'guest'
+        ..recommendationResults = result();
+      const members = [
+        {'id': 'host', 'name': 'Host'},
+        {'id': 'guest', 'name': 'Guest'},
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Column(
+                children: [
+                  GroupSelectedRestaurant(
+                    service: host,
+                    groupId: id,
+                    groupVersion: 1,
+                    members: members,
+                    isHost: true,
+                  ),
+                  GroupSelectedRestaurant(
+                    service: guest,
+                    groupId: id,
+                    groupVersion: 1,
+                    members: members,
+                    isHost: false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      Map<String, dynamic> snapshot(String state, Map<String, String> votes) =>
+          {
+            'selectionId': 's1',
+            'generationId': 'g1',
+            'groupVersion': 1,
+            'placeId': 'p1',
+            'state': state,
+            'votes': votes,
+          };
+      for (final service in [host, guest]) {
+        service.selections.add(
+          GroupDoc(snapshot('voting', {'host': 'yes', 'guest': 'no'})),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('1 Yes  ·  1 No  ·  0 Pending'), findsNWidgets(2));
+      for (final service in [host, guest]) {
+        service.selections.add(
+          GroupDoc(snapshot('confirmed', {'host': 'yes', 'guest': 'yes'})),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('Restaurant confirmed by the host.'), findsNWidgets(2));
+      await tester.pumpWidget(const SizedBox());
+      for (final service in [host, guest]) {
+        await service.selections.close();
+        await service.accounts.close();
+      }
+    },
+  );
+  testWidgets(
+    'same-account logout and re-login isolates a pending vote through the shell',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 3500);
+      addTearDown(tester.view.resetPhysicalSize);
+      Map<String, dynamic> response() => {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {'placeId': 'p1', 'details': null},
+        ],
+        'alternatives': <dynamic>[],
+      };
+      Map<String, dynamic> selection() => {
+        'selectionId': 's1',
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'placeId': 'p1',
+        'state': 'voting',
+        'votes': <String, String>{},
+      };
+      final old = FakeService()
+        ..activeId = id
+        ..recommendationStatus = {'state': 'ready'}
+        ..recommendationResults = response()
+        ..votePending = Completer<Map<String, dynamic>>();
+      await tester.pumpWidget(
+        groupShell(old, key: const ValueKey('vote-session-old')),
+      );
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      old.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      await tester.pump();
+      old.people.add(
+        Members([
+          Doc('host', {'name': 'Host', 'ready': true}),
+          Doc('guest', {'name': 'Guest', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump();
+      old.selections.add(GroupDoc(selection()));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      await tester.ensureVisible(find.text('Yes'));
+      await tester.tap(find.text('Yes'));
+      await tester.pump();
+      expect(old.voteRequests, hasLength(1));
+      old.accounts.add(null);
+      await tester.pump();
+      final next = FakeService()
+        ..activeId = id
+        ..recommendationStatus = {'state': 'ready'}
+        ..recommendationResults = response();
+      await tester.pumpWidget(
+        groupShell(next, key: const ValueKey('vote-session-new')),
+      );
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      next.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      await tester.pump();
+      next.people.add(
+        Members([
+          Doc('host', {'name': 'Host', 'ready': true}),
+          Doc('guest', {'name': 'Guest', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      await tester.pump();
+      next.selections.add(GroupDoc(selection()));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      old.votePending!.completeError(StateError('old session failure'));
+      await tester.pump();
+      await tester.ensureVisible(find.text('0/2 voted'));
+      expect(find.text('0/2 voted'), findsOneWidget);
+      expect(
+        find.text('Unable to save your vote. Refresh and try again.'),
+        findsNothing,
+      );
+      expect(find.byType(PersistentNavigationShell), findsOneWidget);
+      expect(old.selections.hasListener, isFalse);
+      await tester.pumpWidget(const SizedBox());
+      for (final service in [old, next]) {
+        await service.groups.close();
+        await service.people.close();
+        await service.selections.close();
+        await service.accounts.close();
+      }
     },
   );
 }

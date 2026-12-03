@@ -1,10 +1,212 @@
+import 'dart:async';
 import 'package:cloud_functions/cloud_functions.dart';
+import 'package:nom_nom_mobile/services/group_selection_request.dart';
+import 'package:nom_nom_mobile/services/group_vote_request.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'selection sends stable request metadata and validates response',
+    () async {
+      final calls = <Map<String, dynamic>>[];
+      final service = GroupDiningService(
+        currentUserId: () => 'member',
+        votingTransport: (region, name, data) async {
+          expect(region, 'asia-southeast1');
+          expect(name, 'groupVotingV1');
+          calls.add(Map.of(data));
+          return {
+            'selectionId': 'selected',
+            'generationId': 'gen',
+            'groupVersion': 2,
+          };
+        },
+      );
+      final request = GroupSelectionRequest(
+        groupId: 'group',
+        placeId: 'place',
+        generationId: 'gen',
+        groupVersion: 2,
+        expectedSelectionId: null,
+      );
+      await service.selectRestaurant(request);
+      await service.selectRestaurant(request);
+      expect(calls[0], calls[1]);
+      expect(calls[0]['requestId'], hasLength(32));
+      expect(calls[0]['expectedSelectionId'], isNull);
+    },
+  );
+
+  test('selection rejects a response after an account switch', () async {
+    var uid = 'a';
+    final pending = Completer<Object?>();
+    final service = GroupDiningService(
+      currentUserId: () => uid,
+      votingTransport: (_, _, _) => pending.future,
+    );
+    final request = GroupSelectionRequest(
+      groupId: 'group',
+      placeId: 'place',
+      generationId: 'gen',
+      groupVersion: 2,
+      expectedSelectionId: null,
+    );
+    final response = service.selectRestaurant(request);
+    uid = 'b';
+    pending.complete({
+      'selectionId': 'selected',
+      'generationId': 'gen',
+      'groupVersion': 2,
+    });
+    await expectLater(response, throwsStateError);
+  });
+
+  test(
+    'selection status distinguishes valid, stale, absent and errors',
+    () async {
+      var status = <String, dynamic>{'state': 'stale'};
+      final service = GroupDiningService(
+        currentUserId: () => 'member',
+        votingTransport: (region, name, data) async {
+          expect(name, 'groupVotingV1');
+          expect(data, {'action': 'status', 'groupId': 'group'});
+          return status;
+        },
+      );
+      expect(await service.currentSelection('group'), isNull);
+      status = {'state': 'none'};
+      expect(await service.currentSelection('group'), isNull);
+      status = {
+        'state': 'valid',
+        'selection': {'selectionId': 's'},
+      };
+      expect((await service.currentSelection('group'))?['selectionId'], 's');
+      status = {'state': 'unknown'};
+      await expectLater(service.currentSelection('group'), throwsStateError);
+    },
+  );
+
+  test(
+    'same account logout and login invalidates pending status and selection',
+    () async {
+      var uid = 'a';
+      final events = StreamController<String?>.broadcast(sync: true);
+      final pending = <Completer<Object?>>[];
+      final service = GroupDiningService(
+        currentUserId: () => uid,
+        accountChangesStream: events.stream,
+        votingTransport: (_, _, _) {
+          final completer = Completer<Object?>();
+          pending.add(completer);
+          return completer.future;
+        },
+      );
+      final request = GroupSelectionRequest(
+        groupId: 'group',
+        placeId: 'place',
+        generationId: 'gen',
+        groupVersion: 2,
+        expectedSelectionId: null,
+      );
+      final selection = service.selectRestaurant(request);
+      final status = service.selectionStatus('group');
+      uid = '';
+      events.add(null);
+      uid = 'a';
+      events.add('a');
+      pending[0].complete({
+        'selectionId': 's',
+        'generationId': 'gen',
+        'groupVersion': 2,
+      });
+      pending[1].complete({'state': 'none'});
+      await expectLater(selection, throwsStateError);
+      await expectLater(status, throwsStateError);
+      await events.close();
+    },
+  );
+
+  test(
+    'voting adapter sends the exact revision and confirmation contracts',
+    () async {
+      final calls = <Map<String, dynamic>>[];
+      final service = GroupDiningService(
+        currentUserId: () => 'member',
+        votingTransport: (region, name, data) async {
+          expect(region, 'asia-southeast1');
+          expect(name, 'groupVotingV1');
+          calls.add(Map.of(data));
+          return data['action'] == 'vote'
+              ? {'selectionId': 's', 'voteRevision': 3}
+              : {'selectionId': 's', 'state': 'confirmed'};
+        },
+      );
+      final request = GroupVoteRequest(
+        groupId: 'group',
+        selectionId: 's',
+        vote: 'yes',
+        expectedVoteRevision: 2,
+        requestId: 'request-000000001',
+      );
+      await service.vote(request);
+      await service.vote(request);
+      await service.confirmRestaurant('group', 's');
+      expect(calls[0], calls[1]);
+      expect(calls[0], {
+        'action': 'vote',
+        'groupId': 'group',
+        'selectionId': 's',
+        'vote': 'yes',
+        'expectedVoteRevision': 2,
+        'requestId': 'request-000000001',
+      });
+      expect(calls[2], {
+        'action': 'confirm',
+        'groupId': 'group',
+        'selectionId': 's',
+      });
+    },
+  );
+
+  test(
+    'vote and confirmation responses from a previous same-account session are rejected',
+    () async {
+      final events = StreamController<String?>.broadcast(sync: true);
+      var uid = 'a';
+      final pending = <Completer<Object?>>[];
+      final service = GroupDiningService(
+        currentUserId: () => uid,
+        accountChangesStream: events.stream,
+        votingTransport: (_, _, _) {
+          final c = Completer<Object?>();
+          pending.add(c);
+          return c.future;
+        },
+      );
+      final vote = service.vote(
+        GroupVoteRequest(
+          groupId: 'group',
+          selectionId: 's',
+          vote: 'yes',
+          expectedVoteRevision: 0,
+        ),
+      );
+      final confirm = service.confirmRestaurant('group', 's');
+      uid = '';
+      events.add(null);
+      uid = 'a';
+      events.add('a');
+      pending[0].complete({'selectionId': 's', 'voteRevision': 1});
+      pending[1].complete({'selectionId': 's', 'state': 'confirmed'});
+      await expectLater(vote, throwsStateError);
+      await expectLater(confirm, throwsStateError);
+      await events.close();
+    },
+  );
 
   test('remembered group operations keep the initiating account key', () async {
     SharedPreferences.setMockInitialValues({

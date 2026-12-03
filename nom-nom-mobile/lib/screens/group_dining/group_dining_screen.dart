@@ -10,6 +10,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../home/location_picker_screen.dart';
 import 'group_matching_screen.dart';
+import 'selected_restaurant_card.dart';
 
 String groupError(Object error) {
   if (error is FirebaseFunctionsException) {
@@ -1083,6 +1084,27 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         );
                       },
                     ),
+                    if (ready &&
+                        matchState == 'ready' &&
+                        group['version'] is int)
+                      GroupSelectedRestaurant(
+                        key: ValueKey(
+                          'selected-${group['version']}-${widget.groupId}',
+                        ),
+                        service: widget.service,
+                        groupId: widget.groupId,
+                        groupVersion: group['version'] as int,
+                        location: group['location'] as Map?,
+                        members: [
+                          for (final member in members)
+                            {
+                              'id': member.id,
+                              'name':
+                                  member.data()['name'] as String? ?? 'Member',
+                            },
+                        ],
+                        isHost: isHost,
+                      ),
                     const SizedBox(height: 12),
                     _card(
                       Column(
