@@ -24,15 +24,15 @@ import '../../services/restaurant_service.dart';
 import '../../services/user_location_marker_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/persistent_navigation_shell.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../directory/directory_screen.dart';
-import '../directory/directory_launch_context.dart';
 import '../directory/directory_shared_controller.dart';
 import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
+import '../splash_screen.dart';
 import 'restaurant_details_screen.dart';
 import 'home_search_coordinator.dart';
 import 'home_preference_policy.dart';
@@ -46,8 +46,9 @@ class HomeScreen extends StatefulWidget {
 }
 
 class GroupDiningMapAction extends StatelessWidget {
-  const GroupDiningMapAction({super.key, this.destinationBuilder});
+  const GroupDiningMapAction({super.key, this.destinationBuilder, this.onTap});
   final WidgetBuilder? destinationBuilder;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => _RoundActionButton(
@@ -58,15 +59,22 @@ class GroupDiningMapAction extends StatelessWidget {
     backgroundColor: const Color(0xFFFFE5EC),
     iconColor: const Color(0xFFBE185D),
     borderColor: const Color(0xFFFBCFE8),
-    onTap: () => Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: destinationBuilder ?? (_) => const GroupDiningScreen(),
-      ),
-    ),
+    onTap:
+        onTap ??
+        () => Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: destinationBuilder ?? (_) => const GroupDiningScreen(),
+          ),
+        ),
   );
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  bool _showMap = false;
+  int _shellSession = 0;
+  bool _profilePreferencesChanged = false;
+  final ValueNotifier<int> _favouritesRefresh = ValueNotifier(0);
+  final ValueNotifier<int> _directoryFavouritesRefresh = ValueNotifier(0);
   static const double _textSearchMetroRadiusKm = 25;
   String _selectedFilter = 'All Bites';
   final TextEditingController _searchController = TextEditingController();
@@ -153,7 +161,6 @@ class _HomeScreenState extends State<HomeScreen> {
   RecommendationOriginSource _originSource =
       RecommendationOriginSource.selectedArea;
   RecommendationResponse? _latestRecommendationResponse;
-  RecommendationRequest? _latestRecommendationRequest;
 
   static const _sunway = LatLng(3.0738, 101.6067);
 
@@ -189,17 +196,23 @@ class _HomeScreenState extends State<HomeScreen> {
     _directoryController =
         DirectorySharedController(FirebaseAuth.instance.currentUser?.uid)
           ..search = _searchFromDirectory
-          ..showHome = _returnToHome;
+          ..showHome = _returnToMap
+          ..showDirectory = _returnToDirectory;
     _directoryController.refreshPreferences = () =>
         _refreshHomeAfterProfile(allowCovered: true);
     _authSubscription = FirebaseAuth.instance.authStateChanges().listen((user) {
       if (!_authSession.update(user?.uid)) return;
       _directoryController.updateSession(user?.uid);
       _searchCoordinator.invalidate();
+      _autocompleteDebounce?.cancel();
+      _autocompleteRequestId++;
       _homeErrorSnack?.close();
       _homeErrorSnack = null;
       if (!mounted) return;
       setState(() {
+        if (user != null) _shellSession++;
+        _profilePreferencesChanged = false;
+        _showMap = false;
         _profilePreferencesKnown = false;
         _hasLoadedRefinePreferences = false;
         _savedCuisineIds = const [];
@@ -221,6 +234,12 @@ class _HomeScreenState extends State<HomeScreen> {
         _cameraTarget = _sunway;
         _pendingSearchTarget = null;
         _lastVisibleCamera = null;
+        _mapController = null;
+        _currentLocation = null;
+        _currentLocationIcon = null;
+        _placeSuggestions = const [];
+        _isLoadingSuggestions = false;
+        _preservePreviewUntil = null;
         _lastRestaurantSearchCenter = null;
         _showSearchThisArea = false;
         _areaName = 'Bandar Sunway';
@@ -232,7 +251,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _restaurants = const [];
         _markerIcons = const {};
         _latestRecommendationResponse = null;
-        _latestRecommendationRequest = null;
         _selectedRestaurant = null;
         _restaurantLoadError = null;
         _isLoadingRestaurants = false;
@@ -240,8 +258,17 @@ class _HomeScreenState extends State<HomeScreen> {
         _lastRestaurantSearchWasEmpty = false;
       });
       if (user != null) {
+        _returnToHome();
         unawaited(_initializeMapLocation());
         unawaited(_loadFavouriteIds());
+      } else {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || FirebaseAuth.instance.currentUser != null) return;
+          Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const SplashScreen()),
+            (_) => false,
+          );
+        });
       }
     });
     _initializeMapLocation();
@@ -251,6 +278,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _favouritesRefresh.dispose();
+    _directoryFavouritesRefresh.dispose();
     _directoryController.dispose();
     _autocompleteDebounce?.cancel();
     _searchController.dispose();
@@ -319,6 +348,18 @@ class _HomeScreenState extends State<HomeScreen> {
     if (homeRoute != null) {
       Navigator.of(context).popUntil((route) => identical(route, homeRoute));
     }
+  }
+
+  void _returnToDirectory() {
+    if (!mounted) return;
+    setState(() => _showMap = false);
+    _returnToHome();
+  }
+
+  void _returnToMap() {
+    if (!mounted) return;
+    setState(() => _showMap = true);
+    _returnToHome();
   }
 
   void _showHomeError(String message) {
@@ -940,7 +981,6 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         _restaurants = restaurants;
         _latestRecommendationResponse = recommendationResponse;
-        _latestRecommendationRequest = recommendationRequest;
         _markerIcons = markerIcons;
         _selectedRestaurant = exactMatch;
         _isLoadingRestaurants = false;
@@ -1093,20 +1133,6 @@ class _HomeScreenState extends State<HomeScreen> {
         searchQuery: _searchQuery,
       );
 
-  DirectoryLaunchContext? _directoryLaunchContext() {
-    final response = _latestRecommendationResponse;
-    final request = _latestRecommendationRequest;
-    if (!FeatureFlags.recommendationPipelineV1 ||
-        response == null ||
-        request == null) {
-      return null;
-    }
-    return DirectoryLaunchContext.fromRequest(
-      request: request,
-      response: response,
-    );
-  }
-
   Set<Marker> get _restaurantMarkers {
     return _restaurants.map((restaurant) {
       final isSelected = restaurant.id == _selectedRestaurant?.id;
@@ -1239,509 +1265,498 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget build(BuildContext context) {
     final topInset = MediaQuery.paddingOf(context).top;
 
-    return Scaffold(
-      backgroundColor: AppTheme.background,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: GoogleMap(
-              mapId: GoogleMapsConfig.activeMapId,
-              initialCameraPosition: selectHomeMapCamera(
-                lastVisibleCamera: _lastVisibleCamera,
-                initialCamera: CameraPosition(
-                  target: _cameraTarget,
-                  zoom: 14.5,
+    return PersistentNavigationShell(
+      key: ValueKey(_shellSession),
+      onDestinationChanged: (previous, next) {
+        if (next == 3) _favouritesRefresh.value++;
+        if (next == 0) {
+          _directoryFavouritesRefresh.value++;
+          unawaited(_loadFavouriteIds());
+        }
+        if (previous == 4 && _profilePreferencesChanged) {
+          _profilePreferencesChanged = false;
+          unawaited(_refreshHomeAfterProfile());
+        }
+      },
+      groupBuilder: (_) => const GroupDiningScreen(embedded: true),
+      assistantBuilder: (_) => AssistantScreen(
+        embedded: true,
+        sharedDirectory: _directoryController,
+      ),
+      favouritesBuilder: (_) => FavouritesScreen(
+        embedded: true,
+        refreshSignal: _favouritesRefresh,
+        sharedDirectory: _directoryController,
+      ),
+      profileBuilder: (_) => ProfilePreferencesScreen(
+        embedded: true,
+        sharedDirectory: _directoryController,
+        onPreferencesChanged: () => _profilePreferencesChanged = true,
+      ),
+      directory: DirectoryViewStack(
+        showingMap: _showMap,
+        list: DirectoryScreen(
+          sharedController: _directoryController,
+          embedded: true,
+          refreshFavourites: _directoryFavouritesRefresh,
+          onShowMap: () => setState(() => _showMap = true),
+        ),
+        map: Stack(
+          children: [
+            Positioned.fill(
+              child: GoogleMap(
+                mapId: GoogleMapsConfig.activeMapId,
+                initialCameraPosition: selectHomeMapCamera(
+                  lastVisibleCamera: _lastVisibleCamera,
+                  initialCamera: CameraPosition(
+                    target: _cameraTarget,
+                    zoom: 14.5,
+                  ),
+                ),
+                onMapCreated: (controller) {
+                  _mapController = controller;
+                  final lastCamera = _lastVisibleCamera;
+                  if (lastCamera != null) {
+                    controller.moveCamera(
+                      CameraUpdate.newCameraPosition(lastCamera),
+                    );
+                  } else {
+                    _animateTo(_cameraTarget);
+                  }
+                },
+                onTap: (_) => _handleMapTap(),
+                onCameraMove: _handleCameraMove,
+                onCameraIdle: _handleCameraIdle,
+                myLocationEnabled: false,
+                myLocationButtonEnabled: false,
+                zoomControlsEnabled: false,
+                webCameraControlEnabled: false,
+                mapToolbarEnabled: false,
+                markers: _mapMarkers,
+              ),
+            ),
+
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: Container(
+                height: topInset + 90,
+                padding: EdgeInsets.fromLTRB(16, topInset, 76, 0),
+                color: AppTheme.background,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Row(
+                      children: [
+                        const NomNomProfileMascot(size: 40),
+                        Flexible(
+                          child: Text(
+                            'Bite Directory',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.brandName.copyWith(fontSize: 20),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: ListenableBuilder(
+                        listenable: _directoryController,
+                        builder: (context, _) => TextButton.icon(
+                          style: TextButton.styleFrom(
+                            padding: EdgeInsets.zero,
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            alignment: Alignment.centerLeft,
+                          ),
+                          onPressed: _openLocationPicker,
+                          icon: const Icon(
+                            Icons.location_on_rounded,
+                            color: Color(0xFFE53935),
+                            size: 18,
+                          ),
+                          label: Text(
+                            _directoryController.confirmedOrigin?.label ??
+                                _areaName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppTheme.splashDescription.copyWith(
+                              fontSize: 12,
+                              color: AppTheme.mutedText,
+                              fontWeight: FontWeight.w500,
+                              letterSpacing: 0.3,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              onMapCreated: (controller) {
-                _mapController = controller;
-                final lastCamera = _lastVisibleCamera;
-                if (lastCamera != null) {
-                  controller.moveCamera(
-                    CameraUpdate.newCameraPosition(lastCamera),
-                  );
-                } else {
-                  _animateTo(_cameraTarget);
-                }
-              },
-              onTap: (_) => _handleMapTap(),
-              onCameraMove: _handleCameraMove,
-              onCameraIdle: _handleCameraIdle,
-              myLocationEnabled: false,
-              myLocationButtonEnabled: false,
-              zoomControlsEnabled: false,
-              webCameraControlEnabled: false,
-              mapToolbarEnabled: false,
-              markers: _mapMarkers,
             ),
-          ),
+            Positioned(
+              top: topInset + 18,
+              right: 20,
+              child: DirectoryViewSwitch(
+                showingMap: true,
+                onPressed: () => setState(() => _showMap = false),
+              ),
+            ),
 
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              height: topInset + 56,
-              padding: EdgeInsets.fromLTRB(16, topInset, 16, 0),
-              color: AppTheme.background,
+            Positioned(
+              top: topInset + 90,
+              left: 16,
+              right: 16,
               child: Row(
                 children: [
                   Expanded(
-                    flex: 5,
-                    child: Row(
-                      children: [
-                        const NomNomProfileMascot(size: 52),
-                        Expanded(
-                          child: Text(
-                            'Nom Nom',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTheme.brandName.copyWith(fontSize: 22),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    flex: 6,
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        Flexible(
-                          child: TextButton.icon(
-                            style: TextButton.styleFrom(
-                              padding: EdgeInsets.all(8),
-                              minimumSize: Size.zero,
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: _openLocationPicker,
-                            icon: const Icon(
-                              Icons.location_on_rounded,
-                              color: Color(0xFFE53935),
-                              size: 23,
-                            ),
-                            label: Text(
-                              _areaName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppTheme.splashDescription.copyWith(
-                                fontSize: 14,
-                                color: AppTheme.mutedText,
-                                fontWeight: FontWeight.w500,
-                                letterSpacing: 0.3,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          Positioned(
-            top: topInset + 68,
-            left: 16,
-            right: 16,
-            child: Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 44,
-                    child: TextField(
-                      controller: _searchController,
-                      textInputAction: TextInputAction.search,
-                      onChanged: _onSearchChanged,
-                      onSubmitted: _submitSearch,
-                      textAlignVertical: TextAlignVertical.center,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        color: AppTheme.darkText,
-                      ),
-                      decoration: InputDecoration(
-                        hintText: 'What are you craving?',
-                        hintStyle: const TextStyle(
+                    child: SizedBox(
+                      height: 44,
+                      child: TextField(
+                        controller: _searchController,
+                        textInputAction: TextInputAction.search,
+                        onChanged: _onSearchChanged,
+                        onSubmitted: _submitSearch,
+                        textAlignVertical: TextAlignVertical.center,
+                        style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
-                          fontSize: 14,
-                          color: Color(0xFF8FA4C5),
+                          fontSize: 12,
+                          color: AppTheme.darkText,
                         ),
-                        isDense: true,
-                        filled: true,
-                        fillColor: Colors.white,
-                        contentPadding: const EdgeInsets.only(right: 14),
-                        prefixIcon: const Padding(
-                          padding: EdgeInsets.only(left: 14, right: 0),
-                          child: Icon(
-                            Icons.search_rounded,
-                            size: 18,
-                            color: AppTheme.brown,
+                        decoration: InputDecoration(
+                          hintText: 'What are you craving?',
+                          hintStyle: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 14,
+                            color: Color(0xFF8FA4C5),
                           ),
-                        ),
-                        prefixIconConstraints: const BoxConstraints(
-                          minWidth: 38,
-                          minHeight: 44,
-                        ),
-                        suffixIcon: _searchController.text.isEmpty
-                            ? null
-                            : IconButton(
-                                onPressed: _clearSearch,
-                                icon: const Icon(
-                                  Icons.close_rounded,
-                                  size: 18,
-                                  color: AppTheme.mutedText,
-                                ),
-                              ),
-                        enabledBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: const BorderSide(
-                            color: Color(0xFFF4D998),
-                          ),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: const BorderSide(
-                            color: AppTheme.brown,
-                            width: 1.5,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                _RoundActionButton(
-                  icon: Icons.tune_rounded,
-                  size: 44,
-                  iconSize: 18,
-                  cornerRadius: 16,
-                  backgroundColor: _isRefineOpen
-                      ? AppTheme.brown
-                      : Colors.white,
-                  iconColor: _isRefineOpen ? Colors.white : AppTheme.brown,
-                  onTap: _toggleRefineFilter,
-                ),
-                const SizedBox(width: 8),
-                const GroupDiningMapAction(),
-              ],
-            ),
-          ),
-
-          if (!_isRefineOpen)
-            Positioned(
-              top: topInset + 120,
-              left: 16,
-              right: 0,
-              child: SizedBox(
-                height: 44,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.only(right: 16),
-                  itemCount: _filters.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (context, index) {
-                    final filter = _filters[index];
-                    final isSelected = filter.label == _selectedFilter;
-
-                    return ChoiceChip(
-                      selected: isSelected,
-                      showCheckmark: false,
-                      onSelected: (_) {
-                        _selectQuickFilter(filter);
-                      },
-                      label: Text('${filter.emoji} ${filter.label}'),
-                      labelStyle: TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        letterSpacing: 0.3,
-                        color: isSelected ? Colors.white : AppTheme.mutedText,
-                      ),
-                      labelPadding: const EdgeInsets.symmetric(horizontal: 0),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 4,
-                      ),
-                      backgroundColor: Colors.white,
-                      selectedColor: AppTheme.brown,
-                      surfaceTintColor: Colors.transparent,
-                      side: BorderSide(
-                        color: isSelected
-                            ? AppTheme.brown
-                            : const Color(0xFFE2E8F0),
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(22),
-                      ),
-                      chipAnimationStyle: ChipAnimationStyle(
-                        selectAnimation: AnimationStyle(
-                          duration: Duration.zero,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-
-          if (_showSearchThisArea && !_isRefineOpen)
-            Positioned(
-              top: topInset + 174,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: Material(
-                  color: Colors.white,
-                  elevation: 4,
-                  shadowColor: Colors.black26,
-                  borderRadius: BorderRadius.circular(22),
-                  child: InkWell(
-                    onTap: _searchThisArea,
-                    borderRadius: BorderRadius.circular(22),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.restaurant_rounded,
-                            size: 17,
-                            color: AppTheme.brown,
-                          ),
-                          SizedBox(width: 7),
-                          Text(
-                            'Search this area',
-                            style: TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.darkText,
+                          isDense: true,
+                          filled: true,
+                          fillColor: Colors.white,
+                          contentPadding: const EdgeInsets.only(right: 14),
+                          prefixIcon: const Padding(
+                            padding: EdgeInsets.only(left: 14, right: 0),
+                            child: Icon(
+                              Icons.search_rounded,
+                              size: 18,
+                              color: AppTheme.brown,
                             ),
                           ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-          if (_isLoadingSuggestions || _placeSuggestions.isNotEmpty)
-            Positioned(
-              top: topInset + 116,
-              left: 16,
-              right: 120,
-              child: _RestaurantSearchSuggestions(
-                suggestions: _placeSuggestions,
-                isLoading: _isLoadingSuggestions,
-                onSelected: _selectRestaurantSuggestion,
-              ),
-            ),
-
-          if (_isRefineOpen)
-            Positioned(
-              top: topInset + 120,
-              left: 16,
-              right: 16,
-              child: _RefineBitesPanel(
-                isLoading: _isLoadingRefinePreferences,
-                hasActiveFilters:
-                    _cuisineConstraintActive ||
-                    _budgetConstraintActive ||
-                    _ratingConstraintActive ||
-                    _distanceConstraintActive ||
-                    _appliedHalal,
-                savedCuisineSummary: _savedCuisineIds.length > 1
-                    ? _savedCuisineIds
-                          .map(
-                            (id) => _cuisineOptions
-                                .firstWhere((option) => option.value == id)
-                                .label,
-                          )
-                          .join(', ')
-                    : null,
-                cuisineId: _cuisineId,
-                budgetOption: _budgetOption,
-                ratingOption: _ratingOption,
-                distanceOption: _distanceOption,
-                strictHalal: _strictHalal,
-                cuisineOptions: [
-                  ..._cuisineOptions,
-                  if (_activeCuisineIds.length > 1)
-                    _RefineOption(
-                      'active_cuisines',
-                      _activeCuisineIds
-                          .map(
-                            (id) => _cuisineOptions
-                                .firstWhere((option) => option.value == id)
-                                .label,
-                          )
-                          .join(', '),
-                      '🍽️',
-                    ),
-                  if (_savedCuisineIds.length > 1)
-                    _RefineOption(
-                      'saved_cuisines',
-                      _savedCuisineIds
-                          .map(
-                            (id) => _cuisineOptions
-                                .firstWhere((option) => option.value == id)
-                                .label,
-                          )
-                          .join(', '),
-                      '🍽️',
-                    ),
-                ],
-                budgetOptions: _budgetOptions,
-                distanceOptions: _distanceOptions,
-                onCuisineChanged: (value) => setState(() {
-                  _cuisineId = value;
-                }),
-                onBudgetChanged: (value) => setState(() {
-                  _budgetOption = value;
-                }),
-                onRatingChanged: (value) => setState(() {
-                  _ratingOption = value;
-                }),
-                onDistanceChanged: (value) => setState(() {
-                  _distanceOption = value;
-                }),
-                onStrictHalalChanged: (value) => setState(() {
-                  if (_profileHalalRequired && !value) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Halal is required by your saved profile preferences.',
+                          prefixIconConstraints: const BoxConstraints(
+                            minWidth: 38,
+                            minHeight: 44,
+                          ),
+                          suffixIcon: _searchController.text.isEmpty
+                              ? null
+                              : IconButton(
+                                  onPressed: _clearSearch,
+                                  icon: const Icon(
+                                    Icons.close_rounded,
+                                    size: 18,
+                                    color: AppTheme.mutedText,
+                                  ),
+                                ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: const BorderSide(
+                              color: Color(0xFFF4D998),
+                            ),
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(16),
+                            borderSide: const BorderSide(
+                              color: AppTheme.brown,
+                              width: 1.5,
+                            ),
+                          ),
                         ),
                       ),
-                    );
-                  } else {
-                    _strictHalal = value;
-                  }
-                }),
-                onReset: _resetRefineFilters,
-                onApply: _applyRefineFilters,
-              ),
-            ),
-
-          if (_selectedRestaurant == null)
-            Positioned(
-              right: 20,
-              bottom: 20,
-              child: _RoundActionButton(
-                icon: Icons.my_location_rounded,
-                size: 56,
-                onTap: () =>
-                    _moveToCurrentLocation(force: true, saveAsPreference: true),
-              ),
-            ),
-
-          if (!_isLoadingRestaurants &&
-              _selectedRestaurant == null &&
-              (_restaurantLoadError != null || _lastRestaurantSearchWasEmpty))
-            Positioned(
-              left: 20,
-              right: 20,
-              bottom: 88,
-              child: _MapSearchStatusCard(
-                message: _restaurantLoadError != null
-                    ? (_restaurants.isEmpty
-                          ? 'Could not load restaurants in this area.'
-                          : 'Could not refresh this area. Showing previous results.')
-                    : 'No restaurants match these filters in this area.',
-                isError: _restaurantLoadError != null,
-                onRetry: _retryRestaurantSearch,
-              ),
-            ),
-
-          if (_isLoadingRestaurants)
-            const Positioned(
-              right: 38,
-              bottom: 88,
-              child: SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  color: AppTheme.brown,
-                  strokeWidth: 2.5,
-                ),
-              ),
-            ),
-
-          if (_selectedRestaurant != null)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 16,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {},
-                child: _RestaurantPreviewCard(
-                  restaurant: _selectedRestaurant!,
-                  halalStatus: _halalStatusFor(_selectedRestaurant!),
-                  distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
-                  isFavourite: _favouriteIds.contains(_selectedRestaurant!.id),
-                  isUpdatingFavourite: _updatingFavouriteIds.contains(
-                    _selectedRestaurant!.id,
+                    ),
                   ),
-                  onFavourite: () => _toggleFavourite(_selectedRestaurant!),
-                  onViewDetails: () =>
-                      _openRestaurantDetails(_selectedRestaurant!),
-                ),
+                  const SizedBox(width: 8),
+                  DirectoryFilterButton(
+                    open: _isRefineOpen,
+                    onPressed: _toggleRefineFilter,
+                  ),
+                ],
               ),
             ),
-        ],
-      ),
-      bottomNavigationBar: AppBottomNavigation(
-        selectedIndex: 0,
-        onSelected: (index) async {
-          if (index == 1) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => DirectoryScreen(
-                  initialContext: _directoryLaunchContext(),
-                  sharedController: _directoryController,
+
+            if (!_isRefineOpen)
+              Positioned(
+                top: topInset + 142,
+                left: 16,
+                right: 0,
+                child: SizedBox(
+                  height: 44,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.only(right: 16),
+                    itemCount: _filters.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 6),
+                    itemBuilder: (context, index) {
+                      final filter = _filters[index];
+                      final isSelected = filter.label == _selectedFilter;
+
+                      return ChoiceChip(
+                        selected: isSelected,
+                        showCheckmark: false,
+                        onSelected: (_) {
+                          _selectQuickFilter(filter);
+                        },
+                        label: Text('${filter.emoji} ${filter.label}'),
+                        labelStyle: TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          letterSpacing: 0.3,
+                          color: isSelected ? Colors.white : AppTheme.mutedText,
+                        ),
+                        labelPadding: const EdgeInsets.symmetric(horizontal: 0),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        backgroundColor: Colors.white,
+                        selectedColor: AppTheme.brown,
+                        surfaceTintColor: Colors.transparent,
+                        side: BorderSide(
+                          color: isSelected
+                              ? AppTheme.brown
+                              : const Color(0xFFE2E8F0),
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(22),
+                        ),
+                        chipAnimationStyle: ChipAnimationStyle(
+                          selectAnimation: AnimationStyle(
+                            duration: Duration.zero,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               ),
-            );
-            if (mounted) await _loadFavouriteIds();
-          } else if (index == 2) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    AssistantScreen(sharedDirectory: _directoryController),
-              ),
-            );
-            if (mounted) await _initializeMapLocation();
-          } else if (index == 3) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    FavouritesScreen(sharedDirectory: _directoryController),
-              ),
-            );
-            if (mounted) {
-              await Future.wait([
-                _initializeMapLocation(),
-                _loadFavouriteIds(),
-              ]);
-            }
-          } else if (index == 4) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ProfilePreferencesScreen(
-                  sharedDirectory: _directoryController,
+
+            if (_showSearchThisArea && !_isRefineOpen)
+              Positioned(
+                top: topInset + 196,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: Material(
+                    color: Colors.white,
+                    elevation: 4,
+                    shadowColor: Colors.black26,
+                    borderRadius: BorderRadius.circular(22),
+                    child: InkWell(
+                      onTap: _searchThisArea,
+                      borderRadius: BorderRadius.circular(22),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.restaurant_rounded,
+                              size: 17,
+                              color: AppTheme.brown,
+                            ),
+                            SizedBox(width: 7),
+                            Text(
+                              'Search this area',
+                              style: TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.darkText,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            );
-            if (mounted) await _refreshHomeAfterProfile();
-          }
-        },
+
+            if (_isLoadingSuggestions || _placeSuggestions.isNotEmpty)
+              Positioned(
+                top: topInset + 138,
+                left: 16,
+                right: 120,
+                child: _RestaurantSearchSuggestions(
+                  suggestions: _placeSuggestions,
+                  isLoading: _isLoadingSuggestions,
+                  onSelected: _selectRestaurantSuggestion,
+                ),
+              ),
+
+            if (_isRefineOpen)
+              Positioned(
+                top: topInset + 142,
+                left: 16,
+                right: 16,
+                child: _RefineBitesPanel(
+                  isLoading: _isLoadingRefinePreferences,
+                  hasActiveFilters:
+                      _cuisineConstraintActive ||
+                      _budgetConstraintActive ||
+                      _ratingConstraintActive ||
+                      _distanceConstraintActive ||
+                      _appliedHalal,
+                  savedCuisineSummary: _savedCuisineIds.length > 1
+                      ? _savedCuisineIds
+                            .map(
+                              (id) => _cuisineOptions
+                                  .firstWhere((option) => option.value == id)
+                                  .label,
+                            )
+                            .join(', ')
+                      : null,
+                  cuisineId: _cuisineId,
+                  budgetOption: _budgetOption,
+                  ratingOption: _ratingOption,
+                  distanceOption: _distanceOption,
+                  strictHalal: _strictHalal,
+                  cuisineOptions: [
+                    ..._cuisineOptions,
+                    if (_activeCuisineIds.length > 1)
+                      _RefineOption(
+                        'active_cuisines',
+                        _activeCuisineIds
+                            .map(
+                              (id) => _cuisineOptions
+                                  .firstWhere((option) => option.value == id)
+                                  .label,
+                            )
+                            .join(', '),
+                        '🍽️',
+                      ),
+                    if (_savedCuisineIds.length > 1)
+                      _RefineOption(
+                        'saved_cuisines',
+                        _savedCuisineIds
+                            .map(
+                              (id) => _cuisineOptions
+                                  .firstWhere((option) => option.value == id)
+                                  .label,
+                            )
+                            .join(', '),
+                        '🍽️',
+                      ),
+                  ],
+                  budgetOptions: _budgetOptions,
+                  distanceOptions: _distanceOptions,
+                  onCuisineChanged: (value) => setState(() {
+                    _cuisineId = value;
+                  }),
+                  onBudgetChanged: (value) => setState(() {
+                    _budgetOption = value;
+                  }),
+                  onRatingChanged: (value) => setState(() {
+                    _ratingOption = value;
+                  }),
+                  onDistanceChanged: (value) => setState(() {
+                    _distanceOption = value;
+                  }),
+                  onStrictHalalChanged: (value) => setState(() {
+                    if (_profileHalalRequired && !value) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Halal is required by your saved profile preferences.',
+                          ),
+                        ),
+                      );
+                    } else {
+                      _strictHalal = value;
+                    }
+                  }),
+                  onReset: _resetRefineFilters,
+                  onApply: _applyRefineFilters,
+                ),
+              ),
+
+            if (_selectedRestaurant == null)
+              Positioned(
+                right: 20,
+                bottom: 20,
+                child: _RoundActionButton(
+                  icon: Icons.my_location_rounded,
+                  size: 56,
+                  onTap: () => _moveToCurrentLocation(
+                    force: true,
+                    saveAsPreference: true,
+                  ),
+                ),
+              ),
+
+            if (!_isLoadingRestaurants &&
+                _selectedRestaurant == null &&
+                (_restaurantLoadError != null || _lastRestaurantSearchWasEmpty))
+              Positioned(
+                left: 20,
+                right: 20,
+                bottom: 88,
+                child: _MapSearchStatusCard(
+                  message: _restaurantLoadError != null
+                      ? (_restaurants.isEmpty
+                            ? 'Could not load restaurants in this area.'
+                            : 'Could not refresh this area. Showing previous results.')
+                      : 'No restaurants match these filters in this area.',
+                  isError: _restaurantLoadError != null,
+                  onRetry: _retryRestaurantSearch,
+                ),
+              ),
+
+            if (_isLoadingRestaurants)
+              const Positioned(
+                right: 38,
+                bottom: 88,
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    color: AppTheme.brown,
+                    strokeWidth: 2.5,
+                  ),
+                ),
+              ),
+
+            if (_selectedRestaurant != null)
+              Positioned(
+                left: 16,
+                right: 16,
+                bottom: 16,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {},
+                  child: _RestaurantPreviewCard(
+                    restaurant: _selectedRestaurant!,
+                    halalStatus: _halalStatusFor(_selectedRestaurant!),
+                    distanceKm: _distanceFromSearchCenter(_selectedRestaurant!),
+                    isFavourite: _favouriteIds.contains(
+                      _selectedRestaurant!.id,
+                    ),
+                    isUpdatingFavourite: _updatingFavouriteIds.contains(
+                      _selectedRestaurant!.id,
+                    ),
+                    onFavourite: () => _toggleFavourite(_selectedRestaurant!),
+                    onViewDetails: () =>
+                        _openRestaurantDetails(_selectedRestaurant!),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

@@ -32,8 +32,9 @@ String groupError(Object error) {
 }
 
 class GroupDiningScreen extends StatefulWidget {
-  const GroupDiningScreen({super.key, this.service});
+  const GroupDiningScreen({super.key, this.service, this.embedded = false});
   final GroupDiningService? service;
+  final bool embedded;
   @override
   State<GroupDiningScreen> createState() => _GroupDiningScreenState();
 }
@@ -84,7 +85,11 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   Future<void> _openRoom(String id) async {
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => GroupRoomScreen(service: service, groupId: id),
+        builder: (_) => GroupRoomScreen(
+          service: service,
+          groupId: id,
+          embedded: widget.embedded,
+        ),
       ),
     );
   }
@@ -104,6 +109,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
       error = null;
     });
     try {
+      final account = service.uid;
       final id = await service.call(
         host
             ? {
@@ -117,8 +123,9 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
               }
             : {'action': 'join', 'code': code.text.trim()},
       );
+      if (!mounted || service.uid != account) return;
       await service.remember(id);
-      if (mounted) await _openRoom(id);
+      if (mounted && service.uid == account) await _openRoom(id);
     } catch (e) {
       if (mounted) setState(() => error = groupError(e));
     } finally {
@@ -444,32 +451,41 @@ class GroupRoomScreen extends StatefulWidget {
     super.key,
     required this.service,
     required this.groupId,
+    this.embedded = false,
   });
   final GroupDiningService service;
   final String groupId;
+  final bool embedded;
   @override
   State<GroupRoomScreen> createState() => _GroupRoomScreenState();
 }
 
 class _GroupRoomScreenState extends State<GroupRoomScreen> {
   bool busy = false;
+  bool navigatingToEntry = false;
   bool matching = false;
   bool checkingMatch = false;
   String matchState = 'loading';
-  String? staleReason;
   String? matchError;
   Timer? matchTimer;
+  bool? _destinationVisible;
   late final groupStream = widget.service.group(widget.groupId);
   late final memberStream = widget.service.members(widget.groupId);
 
   @override
-  void initState() {
-    super.initState();
-    refreshMatch();
-    matchTimer = Timer.periodic(
-      const Duration(seconds: 5),
-      (_) => refreshMatch(),
-    );
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_destinationVisible == visible) return;
+    _destinationVisible = visible;
+    matchTimer?.cancel();
+    if (visible) {
+      unawaited(refreshMatch());
+      matchTimer = Timer.periodic(
+        const Duration(seconds: 5),
+        (_) => refreshMatch(),
+      );
+    }
   }
 
   Future<void> refreshMatch() async {
@@ -484,9 +500,6 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
         setState(() {
           if (matchState == 'error') matchError = null;
           matchState = result['state'] as String? ?? 'idle';
-          staleReason = matchState == 'stale'
-              ? result['reason'] as String?
-              : null;
         });
       }
     } catch (_) {
@@ -560,13 +573,53 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
     super.dispose();
   }
 
+  void _returnToEntry() {
+    if (!mounted || navigatingToEntry) return;
+    navigatingToEntry = true;
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) =>
+            GroupDiningScreen(service: widget.service, embedded: true),
+      ),
+    );
+  }
+
+  Widget _unavailableRoom(String message, {bool automatic = true}) {
+    if (automatic && !busy && !navigatingToEntry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          _returnToEntry();
+        }
+      });
+    }
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(message),
+          TextButton(
+            onPressed: busy ? null : _returnToEntry,
+            child: const Text('Return to Group Dining'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> action(String action) async {
     setState(() => busy = true);
     try {
+      final account = widget.service.uid;
       await widget.service.call({'action': action, 'groupId': widget.groupId});
+      if (!mounted || widget.service.uid != account) return;
       if (action == 'leave') {
         await widget.service.remember(null);
-        if (mounted) Navigator.pop(context);
+        if (!mounted || widget.service.uid != account) return;
+        if (widget.embedded) {
+          _returnToEntry();
+        } else {
+          Navigator.pop(context);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -622,6 +675,15 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
       stream: groupStream,
       builder: (context, groupSnap) {
         if (groupSnap.hasError) {
+          final error = groupSnap.error;
+          if (widget.embedded &&
+              error is FirebaseException &&
+              error.code == 'permission-denied') {
+            return _unavailableRoom(
+              'Group unavailable. Check your connection or membership.',
+              automatic: false,
+            );
+          }
           return const Center(
             child: Text(
               'Group unavailable. Check your connection or membership.',
@@ -633,9 +695,19 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
         }
         final group = groupSnap.data!.data();
         if (group == null) {
+          if (widget.embedded && groupSnap.data!.metadata.isFromCache) {
+            return const Center(child: Text('Checking group status...'));
+          }
+          if (widget.embedded) return _unavailableRoom('Group unavailable.');
           return const Center(child: Text('Group unavailable.'));
         }
         final active = group['status'] == 'open';
+        if (!active && widget.embedded) {
+          if (groupSnap.data!.metadata.isFromCache) {
+            return const Center(child: Text('Checking group status...'));
+          }
+          return _unavailableRoom('This group is closed.');
+        }
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: memberStream,
           builder: (context, memberSnap) {
@@ -1056,11 +1128,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                                   ),
                                   const SizedBox(height: 5),
                                   Text(
-                                    staleReason == 'membership'
-                                        ? "Group membership has changed. Generate new recommendations based on your group's current members."
-                                        : staleReason == 'preferences'
-                                        ? "Group dining preferences have changed. Generate new recommendations based on your group's latest preferences."
-                                        : "Group preferences or membership have changed. Generate new recommendations for your group.",
+                                    isHost
+                                        ? 'Group preferences or membership have changed. Generate new recommendations for your group.'
+                                        : 'Group preferences or membership have changed. The host will need to generate new recommendations.',
                                     style: const TextStyle(
                                       fontFamily: AppTheme.poppinsFont,
                                       fontSize: 12,
@@ -1077,10 +1147,14 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                                 ? 'Syncing group status...'
                                 : members.length < 2
                                 ? 'At least 2 members are required to generate group recommendations.'
-                                : ready
-                                ? 'All members are ready for matching'
-                                : 'Waiting for all members to be ready',
-                                textAlign: TextAlign.center,
+                                : !ready
+                                ? 'Waiting for all members to be ready'
+                                : !isHost && matchState == 'stale'
+                                ? 'Waiting for the host to regenerate recommendations'
+                                : !isHost && matchState == 'idle'
+                                ? 'Waiting for the host to generate recommendations'
+                                : 'All members are ready for matching',
+                            textAlign: TextAlign.center,
                             style: const TextStyle(
                               fontFamily: AppTheme.poppinsFont,
                               fontSize: 12,

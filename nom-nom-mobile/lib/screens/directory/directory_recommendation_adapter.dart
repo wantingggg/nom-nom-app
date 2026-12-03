@@ -5,6 +5,14 @@ import '../../models/restaurant.dart';
 class DirectoryRecommendationAdapter {
   const DirectoryRecommendationAdapter._();
 
+  /// Clears the quick-filter constraint when All Bites is selected. A
+  /// separately saved Halal requirement is enforced by the profile flow.
+  static bool quickFilterHalal({
+    required bool allBitesSelected,
+    required bool existingExplicitHalal,
+    required bool halalChipSelected,
+  }) => !allBitesSelected && (existingExplicitHalal || halalChipSelected);
+
   static RecommendationRequest request({
     required RecommendationOrigin origin,
     required String selectedCuisineId,

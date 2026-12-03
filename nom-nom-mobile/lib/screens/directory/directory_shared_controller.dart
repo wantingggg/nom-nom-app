@@ -28,6 +28,7 @@ class DirectorySharedController extends ChangeNotifier {
   SharedDirectorySearch? search;
   Future<void> Function()? refreshPreferences;
   void Function()? showHome;
+  void Function()? showDirectory;
 
   bool updateSession(String? uid) {
     if (_uid == uid) return false;

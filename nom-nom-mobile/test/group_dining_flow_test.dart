@@ -12,6 +12,7 @@ import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
 import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
+import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
 
 const id = '12345678901234567890';
 
@@ -24,8 +25,10 @@ class RouteCapture extends NavigatorObserver {
 }
 
 class Meta implements SnapshotMetadata {
+  Meta({this.fromCache = false});
+  final bool fromCache;
   @override
-  bool get isFromCache => false;
+  bool get isFromCache => fromCache;
   @override
   bool get hasPendingWrites => false;
 }
@@ -44,12 +47,13 @@ class Doc implements QueryDocumentSnapshot<Map<String, dynamic>> {
 }
 
 class GroupDoc implements DocumentSnapshot<Map<String, dynamic>> {
-  GroupDoc(this.value);
+  GroupDoc(this.value, {this.fromCache = false});
   final Map<String, dynamic> value;
+  final bool fromCache;
   @override
   Map<String, dynamic> data() => value;
   @override
-  SnapshotMetadata get metadata => Meta();
+  SnapshotMetadata get metadata => Meta(fromCache: fromCache);
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
@@ -83,13 +87,18 @@ class FakeService implements GroupDiningService {
   String? remembered;
   String? activeId;
   Completer<String?>? activeLookup;
+  Completer<String>? callResult;
+  int activeCalls = 0;
   @override
   String get uid => currentUid;
   @override
   Future<String?> savedGroup() async => null;
   @override
-  Future<String?> activeGroup() async =>
-      activeLookup == null ? activeId : activeLookup!.future;
+  Future<String?> activeGroup() async {
+    activeCalls++;
+    return activeLookup == null ? activeId : activeLookup!.future;
+  }
+
   @override
   Future<void> remember(String? group) async {
     remembered = group;
@@ -108,6 +117,7 @@ class FakeService implements GroupDiningService {
   Future<String> call(Map<String, dynamic> data) async {
     requests.add(data);
     if (failure != null) throw failure!;
+    if (callResult != null) return callResult!.future;
     return id;
   }
 
@@ -146,7 +156,347 @@ Map<String, dynamic> group({
   'version': 1,
 };
 
+Widget groupShell(FakeService service, {Key? key}) => MaterialApp(
+  home: PersistentNavigationShell(
+    key: key,
+    directory: const Scaffold(body: Text('Directory test state')),
+    groupBuilder: (_) => GroupDiningScreen(service: service, embedded: true),
+    assistantBuilder: (_) => const Scaffold(body: Text('Assistant test state')),
+    favouritesBuilder: (_) =>
+        const Scaffold(body: Text('Favourites test state')),
+    profileBuilder: (_) => const Scaffold(body: Text('Profile test state')),
+    onDestinationChanged: (_, _) {},
+  ),
+);
+
 void main() {
+  testWidgets(
+    'group destination restores and retains its room, then host leaves to entry',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()..activeId = id;
+      await tester.pumpWidget(groupShell(service));
+      expect(find.text('Directory test state'), findsOneWidget);
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      service.groups.add(GroupDoc(group()));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': false}),
+        ]),
+      );
+      await tester.pump();
+      await tester.tap(find.text('AI Assistant'));
+      await tester.pump();
+      expect(find.text('Assistant test state'), findsOneWidget);
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      expect(service.activeCalls, 1);
+      service.activeId = null;
+      await tester.tap(find.text('Close & Leave Group'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(service.requests.single, {'action': 'leave', 'groupId': id});
+      expect(find.text('Host a Group'), findsOneWidget);
+      expect(find.text('Directory'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  testWidgets('group status polling pauses off-tab and resumes on return', (
+    tester,
+  ) async {
+    final service = FakeService()..activeId = id;
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      service.recommendationRequests.where((value) => value == 'status').length,
+      1,
+    );
+    await tester.tap(find.text('AI Assistant'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 12));
+    expect(
+      service.recommendationRequests.where((value) => value == 'status').length,
+      1,
+    );
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    expect(
+      service.recommendationRequests.where((value) => value == 'status').length,
+      2,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets(
+    'joining from the embedded entry opens the room without replacing the shell',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService();
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pumpAndSettle();
+      expect(find.text('Host a Group'), findsOneWidget);
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Enter 6-digit code'),
+        '001234',
+      );
+      await tester.tap(find.text('Join Group'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(service.requests.single, {'action': 'join', 'code': '001234'});
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      expect(find.byType(PersistentNavigationShell), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  testWidgets('creating from the embedded entry opens the room', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService();
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Enter group name'),
+      'Dinner',
+    );
+    await tester.tap(find.textContaining('Choose shared location'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bandar Sunway').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create Group'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.requests.single['action'], 'create');
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
+    expect(find.byType(PersistentNavigationShell), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('member leaves the embedded room and returns to entry', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 2600);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..currentUid = 'guest'
+      ..activeId = id;
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    service.groups.add(GroupDoc(group(count: 2)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': false}),
+        Doc('guest', {'name': 'Mei', 'ready': false}),
+      ]),
+    );
+    await tester.pump();
+    service.activeId = null;
+    await tester.tap(find.text('Leave Group'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(service.requests.single, {'action': 'leave', 'groupId': id});
+    expect(find.text('Host a Group'), findsOneWidget);
+    expect(find.byType(PersistentNavigationShell), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('a room closed by the host returns a member to the entry', (
+    tester,
+  ) async {
+    final service = FakeService()
+      ..currentUid = 'guest'
+      ..activeId = id;
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    service.groups.add(GroupDoc(group(count: 2)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': false}),
+        Doc('guest', {'name': 'Mei', 'ready': false}),
+      ]),
+    );
+    await tester.pump();
+    service.groups.add(
+      GroupDoc(group(count: 2, status: 'closed'), fromCache: true),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
+    expect(find.text('Checking group status...'), findsOneWidget);
+    service.activeId = null;
+    service.groups.add(GroupDoc(group(count: 2, status: 'closed')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Host a Group'), findsOneWidget);
+    expect(service.requests, isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets('new account starts with its own group entry state', (
+    tester,
+  ) async {
+    final service = FakeService()..activeId = id;
+    await tester.pumpWidget(
+      groupShell(service, key: const ValueKey('account-a')),
+    );
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
+    service.currentUid = 'other';
+    service.activeId = null;
+    await tester.pumpWidget(
+      groupShell(service, key: const ValueKey('account-b')),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Group Dining'));
+    await tester.pumpAndSettle();
+    expect(find.byType(GroupRoomScreen), findsNothing);
+    expect(find.text('Host a Group'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
+
+  testWidgets(
+    'account switch during a join cannot open or remember the old room',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()..callResult = Completer<String>();
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Enter 6-digit code'),
+        '001234',
+      );
+      await tester.tap(find.text('Join Group'));
+      await tester.pump();
+      service.currentUid = 'other';
+      service.callResult!.complete(id);
+      await tester.pumpAndSettle();
+      expect(find.byType(GroupRoomScreen), findsNothing);
+      expect(service.remembered, isNull);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  testWidgets(
+    'system back from group preferences returns to room and then Directory',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()..activeId = id;
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      service.groups.add(GroupDoc(group()));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': false}),
+        ]),
+      );
+      await tester.pump();
+      await tester.tap(find.text('Set Preferences'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      service.personal.add(GroupDoc(const {}));
+      await tester.pump();
+      expect(find.byType(GroupPreferencesScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text('Directory test state'), findsOneWidget);
+      expect(service.requests, isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+      await service.personal.close();
+    },
+  );
+  testWidgets(
+    'group recommendations open within the destination and back returns to room',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 2600);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()
+        ..activeId = id
+        ..recommendationStatus = {'state': 'ready'}
+        ..recommendationResults = {
+          'status': 'no_eligible_candidates',
+          'mainResults': <dynamic>[],
+          'alternatives': <dynamic>[],
+        };
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+          Doc('guest', {'name': 'Mei', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      await tester.ensureVisible(find.text('View Recommendations'));
+      await tester.tap(find.text('View Recommendations'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GroupRecommendationsScreen), findsOneWidget);
+      expect(find.byType(PersistentNavigationShell), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
   testWidgets('members see outdated feedback but cannot regenerate', (
     tester,
   ) async {
@@ -172,14 +522,73 @@ void main() {
     await tester.pump();
     expect(find.text('Recommendations Outdated'), findsOneWidget);
     expect(
-      find.textContaining('Group dining preferences have changed.'),
+      find.text(
+        'Group preferences or membership have changed. The host will need to generate new recommendations.',
+      ),
       findsOneWidget,
     );
+    expect(
+      find.text('Waiting for the host to regenerate recommendations'),
+      findsOneWidget,
+    );
+    expect(find.text('Generate Recommendations'), findsNothing);
     expect(find.text('Regenerate Recommendations'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
   });
+
+  testWidgets(
+    'member readiness and matching status use host-specific guidance',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 4000);
+      addTearDown(tester.view.resetPhysicalSize);
+      final service = FakeService()..currentUid = 'guest';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRoomScreen(service: service, groupId: id),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+          Doc('guest', {'name': 'Mei', 'ready': true}),
+        ]),
+      );
+      await tester.pump();
+      expect(
+        find.text('Waiting for the host to generate recommendations'),
+        findsOneWidget,
+      );
+      expect(find.text('Generate Recommendations'), findsNothing);
+      service.groups.add(GroupDoc(group(count: 2, ready: 1)));
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+          Doc('guest', {'name': 'Mei', 'ready': false}),
+        ]),
+      );
+      await tester.pump();
+      expect(find.text('Waiting for all members to be ready'), findsOneWidget);
+      service.recommendationStatus = {'state': 'ready'};
+      service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': true}),
+          Doc('guest', {'name': 'Mei', 'ready': true}),
+        ]),
+      );
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pump();
+      expect(find.text('View Recommendations'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
 
   testWidgets(
     'one member cannot generate; stale reasons and recovery are visible',
@@ -204,7 +613,7 @@ void main() {
       await tester.pump();
       expect(find.text('Recommendations Outdated'), findsNothing);
       expect(
-        find.textContaining('Group membership has changed.'),
+        find.textContaining('Group preferences or membership have changed.'),
         findsNothing,
       );
       expect(
@@ -231,7 +640,9 @@ void main() {
       await tester.pump();
       expect(find.text('Recommendations Outdated'), findsOneWidget);
       expect(
-        find.textContaining('Group membership has changed.'),
+        find.text(
+          'Group preferences or membership have changed. Generate new recommendations for your group.',
+        ),
         findsOneWidget,
       );
       expect(
@@ -249,7 +660,9 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       await tester.pump();
       expect(
-        find.textContaining('Group dining preferences have changed.'),
+        find.text(
+          'Group preferences or membership have changed. Generate new recommendations for your group.',
+        ),
         findsOneWidget,
       );
       service.recommendationStatus = {'state': 'ready'};

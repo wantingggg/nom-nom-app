@@ -12,8 +12,8 @@ class AppBottomNavigation extends StatelessWidget {
   final ValueChanged<int> onSelected;
 
   static const _items = [
-    _NavigationItem(Icons.location_on_outlined, 'Home'),
     _NavigationItem(Icons.restaurant_outlined, 'Directory'),
+    _NavigationItem(Icons.people_alt_outlined, 'Group Dining'),
     _NavigationItem(Icons.auto_awesome_outlined, 'AI Assistant'),
     _NavigationItem(Icons.favorite_border_rounded, 'Favourites'),
     _NavigationItem(Icons.person_outline_rounded, 'Profile'),
@@ -98,9 +98,7 @@ class _BottomNavigationItem extends StatelessWidget {
                 style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 10,
-                  fontWeight: isSelected
-                      ? FontWeight.w700
-                      : FontWeight.w500,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
                   color: color,
                 ),
               ),

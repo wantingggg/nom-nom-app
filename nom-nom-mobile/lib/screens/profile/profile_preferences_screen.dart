@@ -10,7 +10,7 @@ import '../../widgets/nom_nom_mascot.dart';
 import '../splash_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 import '../home/home_screen.dart';
-import '../directory/directory_screen.dart';
+import '../group_dining/group_dining_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../favourites/favourites_screen.dart';
 import '../assistant/assistant_screen.dart';
@@ -24,7 +24,16 @@ BoxDecoration _surfaceDecoration({double radius = 18}) {
 }
 
 class ProfileRecommendationsMenu extends StatelessWidget {
-  const ProfileRecommendationsMenu({super.key});
+  const ProfileRecommendationsMenu({super.key, this.onPreferencesChanged});
+
+  final VoidCallback? onPreferencesChanged;
+
+  Future<void> _open(BuildContext context, Widget screen) async {
+    final saved = await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => screen));
+    if (saved == true && context.mounted) onPreferencesChanged?.call();
+  }
 
   @override
   Widget build(BuildContext context) => _MenuGroup(
@@ -33,33 +42,34 @@ class ProfileRecommendationsMenu extends StatelessWidget {
         icon: Icons.restaurant_outlined,
         title: 'Food Preferences',
         subtitle: 'Cuisine and Halal preferences',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const FoodPreferencesScreen()),
-        ),
+        onTap: () => _open(context, const FoodPreferencesScreen()),
       ),
       _ProfileMenuItem(
         icon: Icons.tune_rounded,
         title: 'Budget & Distance',
         subtitle: 'Your discovery filters',
-        onTap: () => Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const BudgetDistanceScreen())),
+        onTap: () => _open(context, const BudgetDistanceScreen()),
       ),
       _ProfileMenuItem(
         icon: Icons.location_on_outlined,
         title: 'Location Settings',
         subtitle: 'Use your current location',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const LocationSettingsScreen()),
-        ),
+        onTap: () => _open(context, const LocationSettingsScreen()),
       ),
     ],
   );
 }
 
 class ProfilePreferencesScreen extends StatefulWidget {
-  const ProfilePreferencesScreen({super.key, this.sharedDirectory});
+  const ProfilePreferencesScreen({
+    super.key,
+    this.sharedDirectory,
+    this.embedded = false,
+    this.onPreferencesChanged,
+  });
   final DirectorySharedController? sharedDirectory;
+  final bool embedded;
+  final VoidCallback? onPreferencesChanged;
 
   @override
   State<ProfilePreferencesScreen> createState() =>
@@ -348,7 +358,9 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
                 },
               ),
               const _SectionLabel(title: 'Your recommendations'),
-              const ProfileRecommendationsMenu(),
+              ProfileRecommendationsMenu(
+                onPreferencesChanged: widget.onPreferencesChanged,
+              ),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,
@@ -392,45 +404,48 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
           ),
         ),
       ),
-      bottomNavigationBar: AppBottomNavigation(
-        selectedIndex: 4,
-        onSelected: (index) async {
-          if (index != 4 && widget.sharedDirectory != null) {
-            await widget.sharedDirectory!.refreshPreferences?.call();
-            if (!context.mounted) return;
-          }
-          if (index == 0) {
-            if (widget.sharedDirectory?.showHome != null) {
-              widget.sharedDirectory!.showHome!();
-              return;
-            }
-            Navigator.of(
-              context,
-            ).push(MaterialPageRoute(builder: (_) => const HomeScreen()));
-          } else if (index == 1) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) =>
-                    DirectoryScreen(sharedController: widget.sharedDirectory),
-              ),
-            );
-          } else if (index == 2) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) =>
-                    AssistantScreen(sharedDirectory: widget.sharedDirectory),
-              ),
-            );
-          } else if (index == 3) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) =>
-                    FavouritesScreen(sharedDirectory: widget.sharedDirectory),
-              ),
-            );
-          }
-        },
-      ),
+      bottomNavigationBar: widget.embedded
+          ? null
+          : AppBottomNavigation(
+              selectedIndex: 4,
+              onSelected: (index) async {
+                if (index != 4 && widget.sharedDirectory != null) {
+                  await widget.sharedDirectory!.refreshPreferences?.call();
+                  if (!context.mounted) return;
+                }
+                if (index == 0) {
+                  if (widget.sharedDirectory?.showDirectory != null) {
+                    widget.sharedDirectory!.showDirectory!();
+                    return;
+                  }
+                  Navigator.of(
+                    context,
+                  ).push(MaterialPageRoute(builder: (_) => const HomeScreen()));
+                } else if (index == 1) {
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => const GroupDiningScreen(),
+                    ),
+                  );
+                } else if (index == 2) {
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => AssistantScreen(
+                        sharedDirectory: widget.sharedDirectory,
+                      ),
+                    ),
+                  );
+                } else if (index == 3) {
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => FavouritesScreen(
+                        sharedDirectory: widget.sharedDirectory,
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
     );
   }
 }

@@ -39,14 +39,18 @@ class GroupDiningService {
       (_currentUserId != null ? _currentUserId() : auth.currentUser?.uid) ??
       (throw StateError('Please sign in first.'));
   String get _key => 'group_dining_active_$uid';
-  Future<String?> savedGroup() async =>
-      (await SharedPreferences.getInstance()).getString(_key);
+  Future<String?> savedGroup() async {
+    final key = _key;
+    return (await SharedPreferences.getInstance()).getString(key);
+  }
+
   Future<void> remember(String? id) async {
+    final key = _key;
     final prefs = await SharedPreferences.getInstance();
     if (id == null) {
-      await prefs.remove(_key);
+      await prefs.remove(key);
     } else {
-      await prefs.setString(_key, id);
+      await prefs.setString(key, id);
     }
   }
 

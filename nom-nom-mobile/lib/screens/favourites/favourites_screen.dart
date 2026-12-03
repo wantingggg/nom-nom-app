@@ -11,7 +11,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
-import '../directory/directory_screen.dart';
+import '../group_dining/group_dining_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
@@ -24,11 +24,15 @@ class FavouritesScreen extends StatefulWidget {
     this.loadProfile,
     this.loadFavourites,
     this.sharedDirectory,
+    this.embedded = false,
+    this.refreshSignal,
   });
 
   final Future<Map<String, dynamic>> Function()? loadProfile;
   final Future<List<FavouriteLookup>> Function()? loadFavourites;
   final DirectorySharedController? sharedDirectory;
+  final bool embedded;
+  final Listenable? refreshSignal;
 
   @override
   State<FavouritesScreen> createState() => _FavouritesScreenState();
@@ -47,14 +51,32 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
   bool _strictHalal = false;
   bool _isLoading = true;
   String? _errorMessage;
+  int _loadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
+    widget.refreshSignal?.addListener(_loadFavourites);
     _loadFavourites();
   }
 
+  @override
+  void didUpdateWidget(covariant FavouritesScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshSignal != widget.refreshSignal) {
+      oldWidget.refreshSignal?.removeListener(_loadFavourites);
+      widget.refreshSignal?.addListener(_loadFavourites);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.refreshSignal?.removeListener(_loadFavourites);
+    super.dispose();
+  }
+
   Future<void> _loadFavourites() async {
+    final generation = ++_loadGeneration;
     if (mounted) {
       setState(() {
         _isLoading = true;
@@ -88,7 +110,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         }
       }
 
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _favourites = favourites
             .map((item) => item.restaurant)
@@ -106,7 +128,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         _isLoading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _isLoading = false;
         _errorMessage = 'Unable to load your favourite restaurants.';
@@ -361,42 +383,44 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: AppBottomNavigation(
-        selectedIndex: 3,
-        onSelected: (index) {
-          if (index == 0) {
-            if (widget.sharedDirectory?.showHome != null) {
-              widget.sharedDirectory!.showHome!();
-              return;
-            }
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(builder: (_) => const HomeScreen()),
-            );
-          } else if (index == 1) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) =>
-                    DirectoryScreen(sharedController: widget.sharedDirectory),
-              ),
-            );
-          } else if (index == 2) {
-            Navigator.of(context).pushReplacement(
-              MaterialPageRoute(
-                builder: (_) =>
-                    AssistantScreen(sharedDirectory: widget.sharedDirectory),
-              ),
-            );
-          } else if (index == 4) {
-            Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ProfilePreferencesScreen(
-                  sharedDirectory: widget.sharedDirectory,
-                ),
-              ),
-            );
-          }
-        },
-      ),
+      bottomNavigationBar: widget.embedded
+          ? null
+          : AppBottomNavigation(
+              selectedIndex: 3,
+              onSelected: (index) {
+                if (index == 0) {
+                  if (widget.sharedDirectory?.showDirectory != null) {
+                    widget.sharedDirectory!.showDirectory!();
+                    return;
+                  }
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(builder: (_) => const HomeScreen()),
+                  );
+                } else if (index == 1) {
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => const GroupDiningScreen(),
+                    ),
+                  );
+                } else if (index == 2) {
+                  Navigator.of(context).pushReplacement(
+                    MaterialPageRoute(
+                      builder: (_) => AssistantScreen(
+                        sharedDirectory: widget.sharedDirectory,
+                      ),
+                    ),
+                  );
+                } else if (index == 4) {
+                  Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ProfilePreferencesScreen(
+                        sharedDirectory: widget.sharedDirectory,
+                      ),
+                    ),
+                  );
+                }
+              },
+            ),
     );
   }
 }

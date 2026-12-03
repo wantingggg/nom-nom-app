@@ -199,7 +199,7 @@ void main() {
     expect(find.textContaining("Hi there! I'm Nom Nom"), findsOneWidget);
     expect(find.textContaining('Halal Japanese under RM40'), findsOneWidget);
     expect(find.text('AI Assistant'), findsOneWidget);
-    expect(find.text('Home'), findsOneWidget);
+    expect(find.text('Group Dining'), findsOneWidget);
     expect(find.text('Directory'), findsOneWidget);
     expect(find.text('Favourites'), findsOneWidget);
     expect(find.text('Profile'), findsOneWidget);

@@ -26,8 +26,85 @@ import 'directory_recommendation_adapter.dart';
 import 'directory_launch_context.dart';
 import 'directory_shared_controller.dart';
 import '../home/home_preference_policy.dart';
+import '../group_dining/group_dining_screen.dart';
 
 enum _DirectorySort { bestMatch, topRated, nearest }
+
+/// Keeps both views mounted when changing the visible presentation.
+class DirectoryViewStack extends StatelessWidget {
+  const DirectoryViewStack({
+    super.key,
+    required this.showingMap,
+    required this.list,
+    required this.map,
+  });
+
+  final bool showingMap;
+  final Widget list;
+  final Widget map;
+
+  @override
+  Widget build(BuildContext context) =>
+      IndexedStack(index: showingMap ? 1 : 0, children: [list, map]);
+}
+
+class DirectoryViewSwitch extends StatelessWidget {
+  const DirectoryViewSwitch({
+    super.key,
+    required this.showingMap,
+    required this.onPressed,
+  });
+
+  final bool showingMap;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = showingMap ? 'Show list view' : 'Show map view';
+    return Material(
+      color: Colors.white,
+      shape: const CircleBorder(side: BorderSide(color: Color(0xFFF4D998))),
+      child: IconButton(
+        tooltip: label,
+        onPressed: onPressed,
+        icon: Icon(
+          showingMap ? Icons.list_rounded : Icons.map_outlined,
+          color: AppTheme.brown,
+        ),
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+      ),
+    );
+  }
+}
+
+class DirectoryFilterButton extends StatelessWidget {
+  const DirectoryFilterButton({
+    super.key,
+    required this.open,
+    required this.onPressed,
+  });
+  final bool open;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: open ? AppTheme.brown : Colors.white,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: const BorderSide(color: Color(0xFFF4D998)),
+    ),
+    child: IconButton(
+      tooltip: 'Refine your bites',
+      onPressed: onPressed,
+      constraints: const BoxConstraints.tightFor(width: 44, height: 44),
+      icon: Icon(
+        Icons.tune_rounded,
+        size: 18,
+        color: open ? Colors.white : AppTheme.brown,
+      ),
+    ),
+  );
+}
 
 const double _directoryRefineFieldHeight = 44;
 
@@ -44,10 +121,16 @@ class DirectoryScreen extends StatefulWidget {
     super.key,
     this.initialContext,
     this.sharedController,
+    this.embedded = false,
+    this.onShowMap,
+    this.refreshFavourites,
   });
 
   final DirectoryLaunchContext? initialContext;
   final DirectorySharedController? sharedController;
+  final bool embedded;
+  final VoidCallback? onShowMap;
+  final Listenable? refreshFavourites;
 
   @override
   State<DirectoryScreen> createState() => _DirectoryScreenState();
@@ -94,6 +177,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshFavourites?.addListener(_reloadFavouriteIds);
     if (widget.sharedController != null) {
       widget.sharedController!.addListener(_syncShared);
       _syncShared();
@@ -104,6 +188,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
   @override
   void dispose() {
+    widget.refreshFavourites?.removeListener(_reloadFavouriteIds);
     widget.sharedController?.removeListener(_syncShared);
     _searchController.dispose();
     super.dispose();
@@ -362,8 +447,11 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               : shared.filters.minimumRating,
           halalRequired: _applyDisplayedPreferences
               ? (_strictHalal || _selectedCuisineId == _halalFilterId)
-              : (shared.filters.halalRequired ||
-                    _selectedCuisineId == _halalFilterId),
+              : DirectoryRecommendationAdapter.quickFilterHalal(
+                  allBitesSelected: _cuisineNeutralChosen,
+                  existingExplicitHalal: shared.filters.halalRequired,
+                  halalChipSelected: _selectedCuisineId == _halalFilterId,
+                ),
         ),
         _searchQuery,
         FirebaseAuth.instance.currentUser?.uid,
@@ -699,29 +787,14 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _DirectoryHeader(
-                      filtersOpen: _filtersOpen,
-                      onFilterTap: () =>
-                          setState(() => _filtersOpen = !_filtersOpen),
+                    DirectoryHeader(
+                      onShowMap: widget.onShowMap,
+                      locationLabel:
+                          widget.sharedController != null &&
+                              widget.sharedController!.confirmedOrigin == null
+                          ? null
+                          : _originLabel,
                     ),
-                    if (_filtersOpen) ...[
-                      const SizedBox(height: 16),
-                      _RecommendationFilters(
-                        budgetOption: _budgetOption,
-                        ratingOption: _ratingOption,
-                        strictHalal: _strictHalal,
-                        onBudgetChanged: (value) =>
-                            setState(() => _budgetOption = value),
-                        onRatingChanged: (value) =>
-                            setState(() => _ratingOption = value),
-                        onStrictHalalChanged: (value) {
-                          if (_profileHalalRequired && !value) return;
-                          setState(() => _strictHalal = value);
-                        },
-                        onReset: _resetFilters,
-                        onApply: _applyFilters,
-                      ),
-                    ],
                     const SizedBox(height: 20),
                     Row(
                       children: [
@@ -742,17 +815,47 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    _DirectorySearchField(
-                      controller: _searchController,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: _submitSearch,
-                      onClear: () async {
-                        _searchController.clear();
-                        if (_searchQuery.isEmpty) return;
-                        _searchQuery = '';
-                        await _loadRestaurants();
-                      },
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _DirectorySearchField(
+                            controller: _searchController,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: _submitSearch,
+                            onClear: () async {
+                              _searchController.clear();
+                              if (_searchQuery.isEmpty) return;
+                              _searchQuery = '';
+                              await _loadRestaurants();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        DirectoryFilterButton(
+                          open: _filtersOpen,
+                          onPressed: () =>
+                              setState(() => _filtersOpen = !_filtersOpen),
+                        ),
+                      ],
                     ),
+                    if (_filtersOpen) ...[
+                      const SizedBox(height: 16),
+                      _RecommendationFilters(
+                        budgetOption: _budgetOption,
+                        ratingOption: _ratingOption,
+                        strictHalal: _strictHalal,
+                        onBudgetChanged: (value) =>
+                            setState(() => _budgetOption = value),
+                        onRatingChanged: (value) =>
+                            setState(() => _ratingOption = value),
+                        onStrictHalalChanged: (value) {
+                          if (_profileHalalRequired && !value) return;
+                          setState(() => _strictHalal = value);
+                        },
+                        onReset: _resetFilters,
+                        onApply: _applyFilters,
+                      ),
+                    ],
                     const SizedBox(height: 14),
                   ],
                 ),
@@ -772,22 +875,6 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                   child: Text(
                     'Multiple cuisine filters are active.',
                     style: TextStyle(
-                      fontFamily: AppTheme.poppinsFont,
-                      fontSize: 12,
-                      color: AppTheme.mutedText,
-                    ),
-                  ),
-                ),
-              ),
-            if (widget.sharedController != null &&
-                (_explicitCuisineIds?.isEmpty ?? true) &&
-                _profileCuisineIds.isNotEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                  child: Text(
-                    'Saved cuisine preferences: ${_profileCuisineIds.map((id) => RestaurantCuisineClassifier.preferenceCuisines.where((item) => item.id == id).map((item) => item.label).firstOrNull ?? id).join(', ')} (soft)',
-                    style: const TextStyle(
                       fontFamily: AppTheme.poppinsFont,
                       fontSize: 12,
                       color: AppTheme.mutedText,
@@ -855,56 +942,63 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: AppBottomNavigation(
-        selectedIndex: 1,
-        onSelected: (index) async {
-          if (index == 0) {
-            if (widget.sharedController?.showHome != null) {
-              widget.sharedController!.showHome!();
-              return;
-            }
-            Navigator.of(context).pop();
-          } else if (index == 2) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    AssistantScreen(sharedDirectory: widget.sharedController),
-              ),
-            );
-          } else if (index == 4) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => ProfilePreferencesScreen(
-                  sharedDirectory: widget.sharedController,
-                ),
-              ),
-            );
-            if (mounted) {
-              await widget.sharedController?.refreshPreferences?.call();
-            }
-          } else if (index == 3) {
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) =>
-                    FavouritesScreen(sharedDirectory: widget.sharedController),
-              ),
-            );
-            if (mounted) await _reloadFavouriteIds();
-          }
-        },
-      ),
+      bottomNavigationBar: widget.embedded
+          ? null
+          : AppBottomNavigation(
+              selectedIndex: 0,
+              onSelected: (index) async {
+                if (index == 0) {
+                  return;
+                } else if (index == 1) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => const GroupDiningScreen(),
+                    ),
+                  );
+                } else if (index == 2) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => AssistantScreen(
+                        sharedDirectory: widget.sharedController,
+                      ),
+                    ),
+                  );
+                } else if (index == 4) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => ProfilePreferencesScreen(
+                        sharedDirectory: widget.sharedController,
+                      ),
+                    ),
+                  );
+                  if (mounted) {
+                    await widget.sharedController?.refreshPreferences?.call();
+                  }
+                } else if (index == 3) {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => FavouritesScreen(
+                        sharedDirectory: widget.sharedController,
+                      ),
+                    ),
+                  );
+                  if (mounted) await _reloadFavouriteIds();
+                }
+              },
+            ),
     );
   }
 }
 
-class _DirectoryHeader extends StatelessWidget {
-  const _DirectoryHeader({
-    required this.filtersOpen,
-    required this.onFilterTap,
+class DirectoryHeader extends StatelessWidget {
+  const DirectoryHeader({
+    super.key,
+    required this.locationLabel,
+    this.onShowMap,
   });
 
-  final bool filtersOpen;
-  final VoidCallback onFilterTap;
+  final String? locationLabel;
+  final VoidCallback? onShowMap;
 
   @override
   Widget build(BuildContext context) {
@@ -917,11 +1011,15 @@ class _DirectoryHeader extends StatelessWidget {
             children: [
               Row(
                 children: [
-                  Text(
-                    'Bite Directory',
-                    style: AppTheme.brandName.copyWith(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w400,
+                  Flexible(
+                    child: Text(
+                      'Bite Directory',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.brandName.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w400,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 7),
@@ -937,27 +1035,32 @@ class _DirectoryHeader extends StatelessWidget {
                   color: AppTheme.mutedText,
                 ),
               ),
+              if (locationLabel != null) ...[
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    const Text('📍', style: TextStyle(fontSize: 15)),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        locationLabel!,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
-        const SizedBox(width: 12),
-        Material(
-          color: filtersOpen ? AppTheme.brown : Colors.white,
-          shape: const CircleBorder(side: BorderSide(color: Color(0xFFF4D998))),
-          child: InkWell(
-            onTap: onFilterTap,
-            customBorder: const CircleBorder(),
-            child: SizedBox(
-              width: 48,
-              height: 48,
-              child: Icon(
-                Icons.filter_alt_outlined,
-                size: 22,
-                color: filtersOpen ? Colors.white : AppTheme.brown,
-              ),
-            ),
-          ),
-        ),
+        if (onShowMap != null) ...[
+          const SizedBox(width: 12),
+          DirectoryViewSwitch(showingMap: false, onPressed: onShowMap!),
+        ],
       ],
     );
   }

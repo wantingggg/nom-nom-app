@@ -6,6 +6,7 @@ import 'package:nom_nom_mobile/models/restaurant.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_launch_context.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_recommendation_adapter.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
+import 'package:nom_nom_mobile/screens/home/home_preference_policy.dart';
 
 RecommendationResultItem item({
   required String id,
@@ -99,6 +100,27 @@ const legacyRestaurant = Restaurant(
 );
 
 void main() {
+  test(
+    'All Bites clears the explicit Halal chip, not the profile requirement',
+    () {
+      final selected = DirectoryRecommendationAdapter.quickFilterHalal(
+        allBitesSelected: false,
+        existingExplicitHalal: false,
+        halalChipSelected: true,
+      );
+      expect(selected, isTrue);
+      final cleared = DirectoryRecommendationAdapter.quickFilterHalal(
+        allBitesSelected: true,
+        existingExplicitHalal: selected,
+        halalChipSelected: false,
+      );
+      expect(cleared, isFalse);
+      expect(
+        HomeExplicitFilters(halalRequired: cleared).effectiveLegacyHalal(true),
+        isTrue,
+      );
+    },
+  );
   testWidgets('single candidate is recommended; missing legacy score is not', (
     tester,
   ) async {

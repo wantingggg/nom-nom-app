@@ -13,7 +13,7 @@ import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
-import '../directory/directory_screen.dart';
+import '../group_dining/group_dining_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/home_screen.dart';
@@ -22,9 +22,15 @@ import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
 
 class AssistantScreen extends StatefulWidget {
-  const AssistantScreen({super.key, this.service, this.sharedDirectory});
+  const AssistantScreen({
+    super.key,
+    this.service,
+    this.sharedDirectory,
+    this.embedded = false,
+  });
   final AssistantService? service;
   final DirectorySharedController? sharedDirectory;
+  final bool embedded;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -229,10 +235,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
           ],
         ),
       ),
-      bottomNavigationBar: AppBottomNavigation(
-        selectedIndex: 2,
-        onSelected: _navigate,
-      ),
+      bottomNavigationBar: widget.embedded
+          ? null
+          : AppBottomNavigation(selectedIndex: 2, onSelected: _navigate),
     );
   }
 
@@ -285,13 +290,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   void _navigate(int index) {
     if (index == 2) return;
-    if (index == 0 && widget.sharedDirectory?.showHome != null) {
-      widget.sharedDirectory!.showHome!();
+    if (index == 0 && widget.sharedDirectory?.showDirectory != null) {
+      widget.sharedDirectory!.showDirectory!();
       return;
     }
     final page = switch (index) {
       0 => const HomeScreen(),
-      1 => DirectoryScreen(sharedController: widget.sharedDirectory),
+      1 => const GroupDiningScreen(),
       3 => FavouritesScreen(sharedDirectory: widget.sharedDirectory),
       4 => ProfilePreferencesScreen(sharedDirectory: widget.sharedDirectory),
       _ => null,

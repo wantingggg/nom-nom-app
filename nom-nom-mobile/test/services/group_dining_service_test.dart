@@ -1,8 +1,31 @@
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('remembered group operations keep the initiating account key', () async {
+    SharedPreferences.setMockInitialValues({
+      'group_dining_active_a': 'old-a',
+      'group_dining_active_b': 'keep-b',
+    });
+    var uid = 'a';
+    final service = GroupDiningService(currentUserId: () => uid);
+    final removal = service.remember(null);
+    uid = 'b';
+    await removal;
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('group_dining_active_a'), isNull);
+    expect(prefs.getString('group_dining_active_b'), 'keep-b');
+
+    uid = 'a';
+    await service.remember('new-a');
+    final read = service.savedGroup();
+    uid = 'b';
+    expect(await read, 'new-a');
+  });
   test(
     'adapter sends exact action payloads to the regional callable',
     () async {
@@ -47,7 +70,10 @@ void main() {
       final service = GroupDiningService(
         currentUserId: () => 'member',
         recommendationTransport: (_, _, _) async =>
-            throw FirebaseFunctionsException(code: 'permission-denied', message: 'test'),
+            throw FirebaseFunctionsException(
+              code: 'permission-denied',
+              message: 'test',
+            ),
       );
       await expectLater(
         service.recommendations('read', 'group-id'),

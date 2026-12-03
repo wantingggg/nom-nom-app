@@ -22,6 +22,42 @@ const restaurant = Restaurant(
 
 void main() {
   test(
+    'confirmed result location changes only after the new search succeeds',
+    () {
+      final controller = DirectorySharedController('a');
+      const nextOrigin = RecommendationOrigin(
+        source: RecommendationOriginSource.mapPosition,
+        latitude: 3.2,
+        longitude: 101.7,
+        label: 'Selected map position',
+      );
+      final first = controller.begin('a', const HomeExplicitFilters())!;
+      controller.complete(
+        uid: 'a',
+        token: first,
+        origin: origin,
+        sourceRequest: null,
+        sourceResponse: null,
+        results: [restaurant],
+      );
+      final next = controller.begin('a', const HomeExplicitFilters())!;
+      expect(controller.confirmedOrigin, same(origin));
+      controller.fail('a', next, 'network failure');
+      expect(controller.confirmedOrigin, same(origin));
+      final retry = controller.begin('a', const HomeExplicitFilters())!;
+      controller.complete(
+        uid: 'a',
+        token: retry,
+        origin: nextOrigin,
+        sourceRequest: null,
+        sourceResponse: null,
+        results: [restaurant],
+      );
+      expect(controller.confirmedOrigin, same(nextOrigin));
+      controller.dispose();
+    },
+  );
+  test(
     'attaching a second view reuses state without requesting again',
     () async {
       final controller = DirectorySharedController('a');
