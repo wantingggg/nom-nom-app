@@ -973,46 +973,64 @@ class _GroupResultCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 12),
-            if (onSelect != null) ...[
-              const SizedBox(height: 10),
-              FilledButton(
-                onPressed: selecting ? null : onSelect,
-                child: Text(selecting ? 'Selecting...' : 'Select for Group'),
-              ),
-            ],
-            if (distance != null)
-              SizedBox(
-                width: 130,
-                height: 40,
-                child: FilledButton(
-                  onPressed: () => Navigator.push(
-                    context,
-                    MaterialPageRoute(
-                      builder: (_) => RestaurantDetailsScreen(
-                        restaurant: restaurant,
-                        distanceKm: distance,
-                        halalStatus: halal as String?,
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => RestaurantDetailsScreen(
+                            restaurant: restaurant,
+                            distanceKm: distance,
+                            halalStatus: halal as String?,
+                          ),
+                        ),
+                      ),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppTheme.brown,
+                        side: const BorderSide(color: AppTheme.brown),
+                        shape: const StadiumBorder(),
+                        textStyle: AppTheme.primaryButtonLabel.copyWith(
+                          fontSize: 13,
+                        ),
+                      ),
+                      child: const FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text('View Details'),
                       ),
                     ),
                   ),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.brown,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    textStyle: const TextStyle(
-                      fontFamily: AppTheme.poppinsFont,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  child: Text(
-                    'View Details',
-                    style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-                  ),
                 ),
-              ),
+                if (onSelect != null) ...[
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: SizedBox(
+                      height: 40,
+                      child: FilledButton(
+                        onPressed: selecting ? null : onSelect,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.brown,
+                          foregroundColor: Colors.white,
+                          shape: const StadiumBorder(),
+                          textStyle: AppTheme.primaryButtonLabel.copyWith(
+                            fontSize: 13,
+                          ),
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            selecting ? 'Selecting...' : 'Select for Group',
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ],
         ),
       ),

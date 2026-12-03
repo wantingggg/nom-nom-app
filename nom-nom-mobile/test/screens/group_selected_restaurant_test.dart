@@ -37,10 +37,10 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('View Details'));
+    await tester.tap(find.text('Cafe'));
     final route = observer.last as MaterialPageRoute<dynamic>;
     final screen =
-        route.builder(tester.element(find.text('View Details')))
+        route.builder(tester.element(find.text('Cafe')))
             as RestaurantDetailsScreen;
     expect(screen.restaurant.id, 'exact-id');
     expect(screen.distanceKm, isNull);
@@ -122,6 +122,6 @@ void main() {
     expect(find.text('Confirmed Restaurant'), findsOneWidget);
     expect(find.text('Test Cafe'), findsOneWidget);
     expect(find.text('Group Match: 76%'), findsOneWidget);
-    expect(find.text('View Details'), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
   });
 }

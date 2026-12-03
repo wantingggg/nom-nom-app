@@ -799,3 +799,69 @@ test("vote identity is authenticated and cannot be redirected by payload", {skip
   await groupVoteOperation(db, "identity-host", {action: "vote", groupId: ref.id, selectionId: selection.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: "identity-vote-request1", uid: "identity-guest"});
   assert.deepEqual((await ref.collection("voting").doc("current").get()).get("votes"), {"identity-host": "yes"});
 });
+
+test("reopening preserves votes, fences previous rounds and permits reconfirmation", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "reopen-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["reopen-host", "reopen-guest"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const sel = await selectGroupRestaurant(db, "reopen-host", {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: "reopen-select-request1"});
+  const vote = (value: string, revision: number, round: number, requestId: string) => ({action: "vote", groupId: ref.id, selectionId: sel.selectionId, vote: value, expectedVoteRevision: revision, expectedVotingRound: round, requestId});
+  for (const uid of ["reopen-host", "reopen-guest"]) await groupVoteOperation(db, uid, vote("yes", 0, 0, `reopen-initial-${uid}`));
+  await groupVoteOperation(db, "reopen-host", {action: "confirm", groupId: ref.id, selectionId: sel.selectionId, expectedVotingRound: 0});
+  const reopen = {action: "reopen", groupId: ref.id, selectionId: sel.selectionId, expectedVotingRound: 0, requestId: "reopen-action-request1"};
+  await assert.rejects(groupVoteOperation(db, null, reopen));
+  await assert.rejects(groupVoteOperation(db, "reopen-guest", reopen), (e: {code?: string}) => e.code === "permission-denied");
+  await assert.rejects(groupVoteOperation(db, "outsider", reopen));
+  const result = await groupVoteOperation(db, "reopen-host", reopen);
+  assert.equal(result.votingRound, 1);
+  assert.equal((await groupVoteOperation(db, "reopen-host", reopen)).votingRound, 1);
+  let current = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(current?.state, "voting"); assert.equal(current?.confirmedAt, null);
+  assert.deepEqual(current?.votes, {"reopen-host": "yes", "reopen-guest": "yes"});
+  await assert.rejects(groupVoteOperation(db, "reopen-guest", vote("no", 1, 0, "stale-vote-request01")));
+  await assert.rejects(groupVoteOperation(db, "reopen-host", {action: "confirm", groupId: ref.id, selectionId: sel.selectionId, expectedVotingRound: 0}));
+  await groupVoteOperation(db, "reopen-guest", vote("no", 1, 1, "new-vote-request001"));
+  await assert.rejects(groupVoteOperation(db, "reopen-host", {action: "confirm", groupId: ref.id, selectionId: sel.selectionId, expectedVotingRound: 1}));
+  await groupVoteOperation(db, "reopen-guest", vote("yes", 2, 1, "new-vote-request002"));
+  await groupVoteOperation(db, "reopen-host", {action: "confirm", groupId: ref.id, selectionId: sel.selectionId, expectedVotingRound: 1});
+  await assert.rejects(groupVoteOperation(db, "reopen-host", reopen));
+  current = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(current?.state, "confirmed");
+});
+
+test("concurrent reopen and replacement cannot apply old round operations to new selection", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "round-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["round-host", "round-guest"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA", "placeB"], alternativePlaceIds: []});
+  const base = {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: "round-selection-00001"};
+  const selected = await selectGroupRestaurant(db, "round-host", base);
+  for (const uid of ["round-host", "round-guest"]) await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `round-vote-${uid}-0001`});
+  await groupVoteOperation(db, "round-host", {action: "confirm", groupId: ref.id, selectionId: selected.selectionId});
+  const reopen = {action: "reopen", groupId: ref.id, selectionId: selected.selectionId, expectedVotingRound: 0, requestId: "round-reopen-request01"};
+  const replacement = {...base, placeId: "placeB", expectedSelectionId: selected.selectionId, requestId: "round-replacement-0001"};
+  const results = await Promise.allSettled([groupVoteOperation(db, "round-host", reopen), selectGroupRestaurant(db, "round-host", replacement), groupVoteOperation(db, "round-guest", {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "no", expectedVoteRevision: 1, requestId: "late-old-round-vote01"})]);
+  assert.equal(results[1].status, "fulfilled");
+  const current = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(current?.placeId, "placeB"); assert.equal(current?.votingRound, 0); assert.deepEqual(current?.votes, {});
+  await assert.rejects(groupVoteOperation(db, "round-host", reopen));
+  await assert.rejects(groupVoteOperation(db, "round-host", {action: "confirm", groupId: ref.id, selectionId: selected.selectionId, expectedVotingRound: 0}));
+});
+
+test("concurrent reopen and old confirmation cannot reconfirm the new round", {skip: !emulatorEnabled}, async () => {
+  const ref = db.collection("groups").doc();
+  await ref.set({status: "open", hostUid: "confirm-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
+  for (const uid of ["confirm-host", "confirm-guest"]) await ref.collection("members").doc(uid).set({ready: true});
+  await ref.collection("recommendations").doc("current").set({state: "ready", generationId: "gen", groupVersion: 1, mainPlaceIds: ["placeA"], alternativePlaceIds: []});
+  const selected = await selectGroupRestaurant(db, "confirm-host", {action: "select", groupId: ref.id, placeId: "placeA", generationId: "gen", groupVersion: 1, expectedSelectionId: null, requestId: "confirm-race-select01"});
+  for (const uid of ["confirm-host", "confirm-guest"]) await groupVoteOperation(db, uid, {action: "vote", groupId: ref.id, selectionId: selected.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `confirm-race-${uid}`});
+  const confirmation = {action: "confirm", groupId: ref.id, selectionId: selected.selectionId, expectedVotingRound: 0};
+  await groupVoteOperation(db, "confirm-host", confirmation);
+  const reopen = {action: "reopen", groupId: ref.id, selectionId: selected.selectionId, expectedVotingRound: 0, requestId: "confirm-race-reopen01"};
+  const results = await Promise.allSettled([groupVoteOperation(db, "confirm-host", reopen), groupVoteOperation(db, "confirm-host", confirmation)]);
+  assert.equal(results[0].status, "fulfilled");
+  const current = (await ref.collection("voting").doc("current").get()).data();
+  assert.equal(current?.state, "voting"); assert.equal(current?.votingRound, 1);
+  await assert.rejects(groupVoteOperation(db, "confirm-host", confirmation));
+});

@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 import '../../services/group_dining_service.dart';
 import '../../services/group_vote_request.dart';
@@ -30,6 +31,11 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
   bool busy = false;
   String? error;
   GroupVoteRequest? retry;
+  String? reopenRequestId;
+  int? reopenRound;
+  int get round => widget.selection['votingRound'] is int
+      ? widget.selection['votingRound'] as int
+      : 0;
   Future<void> vote(String value) async {
     if (busy) return;
     final uid = widget.service.uid;
@@ -42,13 +48,15 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
         previous != null &&
             previous.vote == value &&
             previous.expectedVoteRevision == revision &&
-            previous.selectionId == widget.selection['selectionId']
+            previous.selectionId == widget.selection['selectionId'] &&
+            previous.expectedVotingRound == round
         ? previous
         : GroupVoteRequest(
             groupId: widget.groupId,
             selectionId: widget.selection['selectionId'] as String,
             vote: value,
             expectedVoteRevision: revision,
+            expectedVotingRound: round,
           );
     retry = request;
     setState(() {
@@ -75,13 +83,74 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
       error = null;
     });
     try {
-      await widget.service.confirmRestaurant(
+      await widget.service.confirmVotingRound(
         widget.groupId,
         widget.selection['selectionId'] as String,
+        round,
       );
     } catch (_) {
       if (currentSession) {
         setState(() => error = 'Unable to confirm. Refresh and try again.');
+      }
+    } finally {
+      if (currentSession) setState(() => busy = false);
+    }
+  }
+
+  Future<void> reopen() async {
+    if (busy || !currentSession) return;
+    final requestedRound = round;
+    final selectionId = widget.selection['selectionId'];
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Reopen Voting?'),
+        content: const Text(
+          'This will reopen voting for the selected restaurant. All group members will be able to change their votes again.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Reopen Voting'),
+          ),
+        ],
+      ),
+    );
+    if (!currentSession ||
+        confirmed != true ||
+        round != requestedRound ||
+        widget.selection['selectionId'] != selectionId ||
+        widget.selection['state'] != 'confirmed') {
+      return;
+    }
+    if (reopenRound != requestedRound || reopenRequestId == null) {
+      final random = Random.secure();
+      reopenRequestId = List.generate(
+        32,
+        (_) => random.nextInt(16).toRadixString(16),
+      ).join();
+      reopenRound = requestedRound;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      await widget.service.reopenVoting(
+        widget.groupId,
+        selectionId as String,
+        requestedRound,
+        reopenRequestId!,
+      );
+    } catch (_) {
+      if (currentSession) {
+        setState(
+          () => error = 'Unable to reopen voting. Refresh and try again.',
+        );
       }
     } finally {
       if (currentSession) setState(() => busy = false);
@@ -103,7 +172,6 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
     final myVote = votes[widget.service.uid];
     Widget button(
       String value,
-      IconData icon,
       Color background,
       Color border,
       Color foreground,
@@ -123,17 +191,17 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             ),
             shape: const StadiumBorder(),
           ),
-          icon: Icon(icon, size: 18),
-          label: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(value == 'yes' ? 'Yes' : 'No'),
-              if (selected) ...[
-                const SizedBox(width: 5),
-                const Icon(Icons.check, size: 16),
-              ],
-            ],
+          icon: Icon(
+            value == 'yes' ? Icons.check_rounded : Icons.close_rounded,
+            size: 18,
+          ),
+          label: Text(
+            value == 'yes' ? 'Yes' : 'No',
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 13,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
       );
@@ -149,6 +217,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             style: TextStyle(
               fontFamily: AppTheme.poppinsFont,
               fontWeight: FontWeight.w700,
+              fontSize: 13,
             ),
           ),
           const SizedBox(height: 8),
@@ -156,7 +225,6 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             children: [
               button(
                 'yes',
-                Icons.thumb_up_outlined,
                 const Color(0xFFE7F1E8),
                 const Color(0xFF63966B),
                 const Color(0xFF397548),
@@ -164,7 +232,6 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
               const SizedBox(width: 8),
               button(
                 'no',
-                Icons.thumb_down_outlined,
                 const Color(0xFFF8E5E3),
                 const Color(0xFFC77D77),
                 const Color(0xFFB4534B),
@@ -172,6 +239,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             ],
           ),
         ],
+        const SizedBox(height: 12),
         Row(
           children: [
             const Expanded(
@@ -179,11 +247,20 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                 'Voting Results',
                 style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
                 ),
               ),
             ),
-            Text('${yes + no}/$total voted'),
+            Text(
+              '${yes + no}/$total voted',
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                color: Color(0xFF64748B),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 8),
@@ -193,64 +270,207 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             child: SizedBox(
               height: 8,
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (yes > 0)
                     Expanded(
                       flex: yes,
-                      child: const ColoredBox(color: Color(0xFF65A77B)),
+                      child: const ColoredBox(
+                        key: ValueKey('vote-bar-yes'),
+                        color: Color(0xFF65A77B),
+                      ),
                     ),
                   if (no > 0)
                     Expanded(
                       flex: no,
-                      child: const ColoredBox(color: Color(0xFFD99089)),
+                      child: const ColoredBox(
+                        key: ValueKey('vote-bar-no'),
+                        color: Color(0xFFD99089),
+                      ),
                     ),
                   if (pending > 0)
                     Expanded(
                       flex: pending,
-                      child: const ColoredBox(color: Color(0xFFE2E8F0)),
+                      child: const ColoredBox(
+                        key: ValueKey('vote-bar-pending'),
+                        color: Color(0xFFE2E8F0),
+                      ),
                     ),
                 ],
               ),
             ),
           ),
         const SizedBox(height: 8),
-        Text(
-          '$yes Yes  ·  $no No  ·  $pending Pending',
-          style: AppTheme.splashDescription,
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '$yes Yes',
+                style: const TextStyle(
+                  color: Color(0xFF397548),
+                  fontSize: 12,
+                  fontFamily: AppTheme.poppinsFont,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                '$no No',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Color(0xFFB42345),
+                  fontSize: 12,
+                  fontFamily: AppTheme.poppinsFont,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                '$pending Pending',
+                textAlign: TextAlign.end,
+                style: const TextStyle(
+                  color: Color(0xFFF29339),
+                  fontSize: 12,
+                  fontFamily: AppTheme.poppinsFont,
+                ),
+              ),
+            ),
+          ],
         ),
+        const SizedBox(height: 8),
         for (final member in widget.members)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            leading: const NomNomMascot(size: 28),
-            title: Text(member['name'] ?? 'Member'),
-            trailing: Text(
-              votes[member['id']] == 'yes'
-                  ? 'Yes'
-                  : votes[member['id']] == 'no'
-                  ? 'No'
-                  : 'Pending',
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              leading: Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3C9),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: const Color(0xFFFFBF00)),
+                ),
+                child: const NomNomProfileMascot(size: 28),
+              ),
+              title: Text(
+                '${member['name'] ?? 'Member'}${member['id'] == widget.service.uid ? ' (You)' : ''}',
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.darkText,
+                ),
+              ),
+              trailing: Builder(
+                builder: (context) {
+                  final value = votes[member['id']];
+                  final color = value == 'yes'
+                      ? const Color(0xFF397548)
+                      : value == 'no'
+                      ? const Color(0xFFB42345)
+                      : const Color(0xFFF29339);
+                  return Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        value == 'yes'
+                            ? Icons.check_circle_outline
+                            : value == 'no'
+                            ? Icons.highlight_off
+                            : Icons.access_time,
+                        size: 16,
+                        color: color,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        value == 'yes'
+                            ? 'Yes'
+                            : value == 'no'
+                            ? 'No'
+                            : 'Pending',
+                        style: TextStyle(
+                          color: color,
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         if (error != null)
           Text(error!, style: const TextStyle(color: Colors.red)),
         if (busy) const LinearProgressIndicator(),
-        Text(
-          confirmed
-              ? 'Restaurant confirmed by the host.'
-              : pending > 0
-              ? 'Waiting for all members to vote.'
-              : !eligible
-              ? 'Majority approval not reached. Please consider another restaurant.'
-              : widget.isHost
-              ? 'Majority approval reached.'
-              : 'Waiting for the host to confirm.',
-          style: AppTheme.splashDescription,
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: confirmed
+                ? const Color(0xFFE7F1E8)
+                : const Color(0xFFFFFAE8),
+            border: Border.all(
+              color: confirmed
+                  ? const Color(0xFF63966B)
+                  : const Color(0xFFFFD66B),
+            ),
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Text(
+            confirmed
+                ? 'Restaurant confirmed by the host.'
+                : pending > 0
+                ? 'Waiting for all members to vote.'
+                : !eligible
+                ? 'Majority approval not reached. Please consider another restaurant.'
+                : widget.isHost
+                ? 'Majority approval reached.'
+                : 'Waiting for the host to confirm.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: confirmed ? const Color(0xFF397548) : AppTheme.brown,
+            ),
+          ),
         ),
+        const SizedBox(height: 12),
+        if (confirmed && widget.isHost)
+          OutlinedButton(
+            onPressed: busy ? null : reopen,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.brown,
+              side: const BorderSide(color: AppTheme.brown),
+              shape: const StadiumBorder(),
+            ),
+            child: const Text('Reopen Voting'),
+          ),
         if (!confirmed && widget.isHost)
-          FilledButton(
-            onPressed: eligible && !busy ? confirm : null,
-            child: const Text('Confirm Restaurant'),
+          SizedBox(
+            height: 40,
+            child: FilledButton(
+              onPressed: eligible && !busy ? confirm : null,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppTheme.brown,
+                foregroundColor: Colors.white,
+                shape: const StadiumBorder(),
+                textStyle: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              child: Text(
+                'Confirm Restaurant',
+                style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+              ),
+            ),
           ),
       ],
     );

@@ -134,6 +134,30 @@ class GroupDiningService {
     'selectionId': selectionId,
   }, selectionId);
 
+  Future<Map<String, dynamic>> confirmVotingRound(
+    String groupId,
+    String selectionId,
+    int round,
+  ) => _votingCall({
+    'action': 'confirm',
+    'groupId': groupId,
+    'selectionId': selectionId,
+    'expectedVotingRound': round,
+  }, selectionId);
+
+  Future<Map<String, dynamic>> reopenVoting(
+    String groupId,
+    String selectionId,
+    int round,
+    String requestId,
+  ) => _votingCall({
+    'action': 'reopen',
+    'groupId': groupId,
+    'selectionId': selectionId,
+    'expectedVotingRound': round,
+    'requestId': requestId,
+  }, selectionId);
+
   Future<Map<String, dynamic>> _votingCall(
     Map<String, dynamic> data,
     String selectionId,
@@ -149,6 +173,12 @@ class GroupDiningService {
             result['voteRevision'] !=
                 (data['expectedVoteRevision'] as int) + 1)) {
       throw StateError('Invalid vote revision.');
+    }
+    if (data['action'] == 'reopen' &&
+        (result['state'] != 'voting' ||
+            result['votingRound'] !=
+                (data['expectedVotingRound'] as int) + 1)) {
+      throw StateError('Invalid reopen response.');
     }
     if (data['action'] == 'confirm' && result['state'] != 'confirmed') {
       throw StateError('Invalid confirmation response.');

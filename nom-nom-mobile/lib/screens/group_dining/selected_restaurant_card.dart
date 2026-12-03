@@ -13,7 +13,6 @@ import '../../widgets/google_photo_attribution.dart';
 import '../home/restaurant_details_screen.dart';
 import 'group_voting_panel.dart';
 
-/// Resolves only the exact selection from the same committed generation.
 Map<dynamic, dynamic>? selectedRecommendationCard(
   Map selection,
   Map read,
@@ -57,18 +56,24 @@ class SelectedRestaurantCard extends StatelessWidget {
         ? 'Confirmed Restaurant'
         : 'Selected Restaurant';
     if (details is! Map || details['placeId'] != selection['placeId']) {
-      return Card(
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(title),
-              const Text('Restaurant details unavailable.'),
-              ?voting,
-            ],
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: AppTheme.brandName.copyWith(fontSize: 18)),
+          const SizedBox(height: 10),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text('Restaurant details unavailable.'),
+                  ?voting,
+                ],
+              ),
+            ),
           ),
-        ),
+        ],
       );
     }
     final photos = details['photos'] is List
@@ -112,116 +117,157 @@ class SelectedRestaurantCard extends StatelessWidget {
         restaurant.photoName != null &&
         safePhotoSourceUri(restaurant.photoGoogleMapsUri) != null &&
         restaurant.photoAttributions.isNotEmpty;
-    return Card(
-      color: Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: const BorderSide(color: Color(0xFFE2E8F0)),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(title, style: AppTheme.brandName.copyWith(fontSize: 18)),
-            const SizedBox(height: 10),
-            Row(
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: AppTheme.brandName.copyWith(fontSize: 18)),
+        const SizedBox(height: 10),
+        Card(
+          elevation: 0,
+          color: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    width: 84,
-                    height: 84,
-                    child: safePhoto
-                        ? FutureBuilder<String?>(
-                            future: RestaurantService().getPhotoUrl(
-                              restaurant.photoName!,
-                            ),
-                            builder: (context, snapshot) =>
-                                snapshot.data == null
-                                ? const ColoredBox(color: Color(0xFFF1F5F9))
-                                : Image.network(
-                                    snapshot.data!,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => const ColoredBox(
-                                      color: Color(0xFFF1F5F9),
-                                    ),
-                                  ),
-                          )
-                        : const ColoredBox(color: Color(0xFFF1F5F9)),
+                InkWell(
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => RestaurantDetailsScreen(
+                        restaurant: restaurant,
+                        distanceKm: distance,
+                        halalStatus: details['halalStatus'] as String?,
+                      ),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
+                  child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        restaurant.name,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.darkText,
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: SizedBox(
+                          width: 84,
+                          height: 84,
+                          child: safePhoto
+                              ? FutureBuilder<String?>(
+                                  future: RestaurantService().getPhotoUrl(
+                                    restaurant.photoName!,
+                                  ),
+                                  builder: (context, snapshot) =>
+                                      snapshot.data == null
+                                      ? const ColoredBox(
+                                          color: Color(0xFFF1F5F9),
+                                        )
+                                      : Image.network(
+                                          snapshot.data!,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, _, _) =>
+                                              const ColoredBox(
+                                                color: Color(0xFFF1F5F9),
+                                              ),
+                                        ),
+                                )
+                              : const ColoredBox(color: Color(0xFFF1F5F9)),
                         ),
                       ),
-                      Text(
-                        RestaurantCuisineClassifier.classify(restaurant).label,
-                        style: AppTheme.splashDescription,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              restaurant.name,
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.darkText,
+                              ),
+                            ),
+                            Text(
+                              RestaurantCuisineClassifier.classify(
+                                restaurant,
+                              ).label,
+                              style: AppTheme.splashDescription,
+                            ),
+                            if (restaurant.priceRange?.label != null ||
+                                restaurant.priceLevel != null)
+                              Text(
+                                restaurant.priceLabel,
+                                style: AppTheme.splashDescription,
+                              ),
+                            if (details['rating'] is num || distance != null)
+                              Row(
+                                children: [
+                                  if (details['rating'] is num) ...[
+                                    const Icon(
+                                      Icons.star,
+                                      color: Color(0xFFFFA000),
+                                      size: 16,
+                                    ),
+                                    Text(
+                                      ' ${details['rating']}',
+                                      style: AppTheme.splashDescription,
+                                    ),
+                                  ],
+                                  if (details['rating'] is num &&
+                                      distance != null)
+                                    const Text(' · '),
+                                  if (distance != null)
+                                    Text(
+                                      '${distance.toStringAsFixed(1)} km',
+                                      style: AppTheme.splashDescription,
+                                    ),
+                                ],
+                              ),
+                            if (score is num &&
+                                score.isFinite &&
+                                score >= 0 &&
+                                score <= 100)
+                              Text(
+                                'Group Match: ${score.round()}%',
+                                style: AppTheme.splashDescription.copyWith(
+                                  color: const Color(0xFF397548),
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
-                      if (restaurant.priceRange?.label != null ||
-                          restaurant.priceLevel != null)
-                        Text(
-                          restaurant.priceLabel,
-                          style: AppTheme.splashDescription,
-                        ),
-                      if (details['rating'] is num)
-                        Text(
-                          '★ ${details['rating']}',
-                          style: AppTheme.splashDescription,
-                        ),
-                      if (distance != null)
-                        Text(
-                          '${distance.toStringAsFixed(1)} km',
-                          style: AppTheme.splashDescription,
-                        ),
-                      if (score is num &&
-                          score.isFinite &&
-                          score >= 0 &&
-                          score <= 100)
-                        Text(
-                          'Group Match: ${score.round()}%',
-                          style: AppTheme.splashDescription,
-                        ),
+                      const Icon(Icons.chevron_right, color: AppTheme.brown),
                     ],
                   ),
                 ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (safePhoto) ...[
+                            GooglePhotoAttributionLabel(
+                              attributions: restaurant.photoAttributions,
+                            ),
+                            GooglePhotoSourceLink(
+                              source: restaurant.photoGoogleMapsUri,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const GoogleMapsAttribution(),
+                  ],
+                ),
+                ?voting,
               ],
             ),
-            if (safePhoto) ...[
-              GooglePhotoAttributionLabel(
-                attributions: restaurant.photoAttributions,
-              ),
-              GooglePhotoSourceLink(source: restaurant.photoGoogleMapsUri),
-            ],
-            const GoogleMapsAttribution(),
-            TextButton(
-              onPressed: () => Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => RestaurantDetailsScreen(
-                    restaurant: restaurant,
-                    distanceKm: distance,
-                    halalStatus: details['halalStatus'] as String?,
-                  ),
-                ),
-              ),
-              child: const Text('View Details'),
-            ),
-            ?voting,
-          ],
+          ),
         ),
-      ),
+      ],
     );
   }
 }

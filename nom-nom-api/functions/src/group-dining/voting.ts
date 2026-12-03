@@ -43,7 +43,7 @@ export async function selectGroupRestaurant(db: Firestore, uid: string | null, i
     if (data.expectedSelectionId !== expected) throw new HttpsError("aborted", "Selection changed. Please refresh.");
     tx.set(selection, {selectionId, placeId: data.placeId, generationId: rec.generationId,
       groupVersion: g.version, state: "voting", votes: {}, selectedAt: FieldValue.serverTimestamp(),
-      confirmedAt: null, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
+      confirmedAt: null, votingRound: 0, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
     return {selectionId, generationId: rec.generationId, groupVersion: g.version};
   });
 }
@@ -53,13 +53,18 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
   if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid voting request.");
   const data = input as Record<string, unknown>;
-  if ((data.action !== "vote" && data.action !== "confirm") || typeof data.groupId !== "string" ||
+  if ((data.action !== "vote" && data.action !== "confirm" && data.action !== "reopen") || typeof data.groupId !== "string" ||
       !/^[A-Za-z0-9_-]{20}$/.test(data.groupId) || typeof data.selectionId !== "string" ||
       !/^[A-Za-z0-9_-]{1,100}$/.test(data.selectionId)) throw new HttpsError("invalid-argument", "Invalid voting request.");
   if (data.action === "vote" && ((data.vote !== "yes" && data.vote !== "no") ||
       !Number.isSafeInteger(data.expectedVoteRevision) || (data.expectedVoteRevision as number) < 0 ||
       typeof data.requestId !== "string" || !/^[A-Za-z0-9_-]{16,100}$/.test(data.requestId))) {
     throw new HttpsError("invalid-argument", "Invalid vote.");
+  }
+  const expectedRound = data.expectedVotingRound ?? 0;
+  if (!Number.isSafeInteger(expectedRound) || (expectedRound as number) < 0 ||
+      (data.action === "reopen" && (data.expectedVotingRound === undefined || typeof data.requestId !== "string" || !/^[A-Za-z0-9_-]{16,100}$/.test(data.requestId)))) {
+    throw new HttpsError("invalid-argument", "Invalid voting round.");
   }
   const group = db.collection("groups").doc(data.groupId);
   const selection = group.collection("voting").doc("current");
@@ -76,6 +81,18 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
         ![...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(current.placeId)) {
       throw new HttpsError("failed-precondition", "Selection is unavailable or out of date.");
     }
+    const round = current.votingRound ?? 0;
+    if (!Number.isSafeInteger(round) || round < 0) throw new HttpsError("failed-precondition", "Invalid voting round.");
+    if (data.action === "reopen") {
+      if (g.hostUid !== uid) throw new HttpsError("permission-denied", "Only the host can reopen voting.");
+      if (current.state === "voting" && current.reopenRequestId === data.requestId && current.reopenFromRound === expectedRound && round === (expectedRound as number) + 1) {
+        return {selectionId: current.selectionId, state: "voting", votingRound: round};
+      }
+      if (current.state !== "confirmed" || round !== expectedRound) throw new HttpsError("failed-precondition", "Voting round changed.");
+      tx.update(selection, {state: "voting", confirmedAt: null, votingRound: round + 1, reopenRequestId: data.requestId, reopenFromRound: round});
+      return {selectionId: current.selectionId, state: "voting", votingRound: round + 1};
+    }
+    if (round !== expectedRound) throw new HttpsError("aborted", "Voting round changed. Please refresh.");
     if (data.action === "vote") {
       if (current.state !== "voting") throw new HttpsError("failed-precondition", "Voting is closed.");
       const votes = {...(current.votes ?? {})};

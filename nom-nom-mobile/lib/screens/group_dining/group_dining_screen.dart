@@ -1086,7 +1086,8 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                     ),
                     if (ready &&
                         matchState == 'ready' &&
-                        group['version'] is int)
+                        group['version'] is int) ...[
+                      const SizedBox(height: 18),
                       GroupSelectedRestaurant(
                         key: ValueKey(
                           'selected-${group['version']}-${widget.groupId}',
@@ -1105,6 +1106,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         ],
                         isHost: isHost,
                       ),
+                    ],
                     const SizedBox(height: 12),
                     _card(
                       Column(

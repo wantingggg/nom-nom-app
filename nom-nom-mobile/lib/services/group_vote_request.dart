@@ -6,6 +6,7 @@ class GroupVoteRequest {
     required this.selectionId,
     required this.vote,
     required this.expectedVoteRevision,
+    this.expectedVotingRound = 0,
     String? requestId,
   }) : requestId =
            requestId ??
@@ -17,6 +18,7 @@ class GroupVoteRequest {
   final String selectionId;
   final String vote;
   final int expectedVoteRevision;
+  final int expectedVotingRound;
   final String requestId;
   Map<String, dynamic> toMap() => {
     'action': 'vote',
@@ -24,6 +26,7 @@ class GroupVoteRequest {
     'selectionId': selectionId,
     'vote': vote,
     'expectedVoteRevision': expectedVoteRevision,
+    'expectedVotingRound': expectedVotingRound,
     'requestId': requestId,
   };
 }

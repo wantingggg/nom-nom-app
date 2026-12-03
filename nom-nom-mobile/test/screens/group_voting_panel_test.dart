@@ -25,6 +25,33 @@ class VotingService implements GroupDiningService {
   }
 
   @override
+  Future<Map<String, dynamic>> confirmVotingRound(
+    String groupId,
+    String selectionId,
+    int round,
+  ) => confirmRestaurant(groupId, selectionId);
+  final reopened = <Map<String, dynamic>>[];
+  @override
+  Future<Map<String, dynamic>> reopenVoting(
+    String groupId,
+    String selectionId,
+    int round,
+    String requestId,
+  ) async {
+    reopened.add({
+      'groupId': groupId,
+      'selectionId': selectionId,
+      'round': round,
+      'requestId': requestId,
+    });
+    return {
+      'selectionId': selectionId,
+      'state': 'voting',
+      'votingRound': round + 1,
+    };
+  }
+
+  @override
   Future<Map<String, dynamic>> confirmRestaurant(
     String groupId,
     String selectionId,
@@ -64,7 +91,12 @@ void main() {
       panel(service, {'selectionId': 's', 'state': 'voting', 'votes': {}}),
     );
     expect(find.text('0/2 voted'), findsOneWidget);
-    expect(find.text('0 Yes  ·  0 No  ·  2 Pending'), findsOneWidget);
+    expect(find.text('0 Yes'), findsOneWidget);
+    expect(find.text('0 No'), findsOneWidget);
+    expect(find.text('2 Pending'), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+    expect(find.byIcon(Icons.check), findsNothing);
     await tester.tap(find.text('Yes'));
     await tester.pump();
     expect(service.requests, hasLength(1));
@@ -95,7 +127,9 @@ void main() {
           'votes': {'host': 'yes', 'guest': 'no'},
         }),
       );
-      expect(find.text('1 Yes  ·  1 No  ·  0 Pending'), findsOneWidget);
+      expect(find.text('1 Yes'), findsOneWidget);
+      expect(find.text('1 No'), findsOneWidget);
+      expect(find.text('0 Pending'), findsOneWidget);
       expect(
         find.text(
           'Majority approval not reached. Please consider another restaurant.',
@@ -205,7 +239,9 @@ void main() {
           'votes': {'host': 'yes', 'guest': 'no'},
         }),
       );
-      expect(find.text('1 Yes  ·  1 No  ·  0 Pending'), findsNWidgets(2));
+      expect(find.text('1 Yes'), findsNWidgets(2));
+      expect(find.text('1 No'), findsNWidgets(2));
+      expect(find.text('0 Pending'), findsNWidgets(2));
       await tester.pumpWidget(
         clients({
           'selectionId': 's',
@@ -213,7 +249,9 @@ void main() {
           'votes': {'host': 'yes', 'guest': 'yes'},
         }),
       );
-      expect(find.text('2 Yes  ·  0 No  ·  0 Pending'), findsNWidgets(2));
+      expect(find.text('2 Yes'), findsNWidgets(2));
+      expect(find.text('0 No'), findsNWidgets(2));
+      expect(find.text('0 Pending'), findsNWidgets(2));
       await tester.pumpWidget(
         clients({
           'selectionId': 's',
@@ -225,7 +263,9 @@ void main() {
       await tester.pumpWidget(
         clients({'selectionId': 'new', 'state': 'voting', 'votes': {}}),
       );
-      expect(find.text('0 Yes  ·  0 No  ·  2 Pending'), findsNWidgets(2));
+      expect(find.text('0 Yes'), findsNWidgets(2));
+      expect(find.text('0 No'), findsNWidgets(2));
+      expect(find.text('2 Pending'), findsNWidgets(2));
     },
   );
   testWidgets('pending vote cannot show errors after session invalidation', (
@@ -298,4 +338,96 @@ void main() {
       );
     },
   );
+  testWidgets('reopen dialog cancellation and confirmation', (tester) async {
+    final service = VotingService();
+    await tester.pumpWidget(
+      panel(service, {
+        'selectionId': 's',
+        'state': 'confirmed',
+        'votingRound': 2,
+        'votes': {'host': 'yes', 'guest': 'yes'},
+      }),
+    );
+    await tester.ensureVisible(find.text('Reopen Voting'));
+    await tester.tap(find.text('Reopen Voting'));
+    await tester.pumpAndSettle();
+    expect(find.text('Reopen Voting?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(service.reopened, isEmpty);
+    await tester.tap(find.text('Reopen Voting'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reopen Voting').last);
+    await tester.pumpAndSettle();
+    expect(service.reopened.single['round'], 2);
+  });
+  testWidgets('progress segments have visible proportional widths', (
+    tester,
+  ) async {
+    final service = VotingService();
+    await tester.pumpWidget(
+      panel(service, {
+        'selectionId': 's',
+        'state': 'voting',
+        'votes': {'host': 'yes'},
+      }),
+    );
+    final yes = tester.getSize(find.byKey(const ValueKey('vote-bar-yes')));
+    final pending = tester.getSize(
+      find.byKey(const ValueKey('vote-bar-pending')),
+    );
+    expect(yes.height, 8);
+    expect(pending.height, 8);
+    expect(yes.width, closeTo(pending.width, 0.1));
+    await tester.pumpWidget(
+      panel(service, {
+        'selectionId': 's',
+        'state': 'confirmed',
+        'votes': {'host': 'yes', 'guest': 'no'},
+      }),
+    );
+    expect(tester.getSize(find.byKey(const ValueKey('vote-bar-no'))).height, 8);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('vote-bar-yes'))).width,
+      closeTo(
+        tester.getSize(find.byKey(const ValueKey('vote-bar-no'))).width,
+        0.1,
+      ),
+    );
+  });
+  testWidgets('progress is visible for empty, all yes and all no votes', (
+    tester,
+  ) async {
+    final service = VotingService();
+    for (final votes in [
+      <String, String>{},
+      {'host': 'yes', 'guest': 'yes'},
+      {'host': 'no', 'guest': 'no'},
+    ]) {
+      await tester.pumpWidget(
+        panel(service, {'selectionId': 's', 'state': 'voting', 'votes': votes}),
+      );
+      final key = votes.isEmpty
+          ? 'vote-bar-pending'
+          : votes['host'] == 'yes'
+          ? 'vote-bar-yes'
+          : 'vote-bar-no';
+      final size = tester.getSize(find.byKey(ValueKey(key)));
+      expect(size.height, 8);
+      expect(size.width, greaterThan(0));
+    }
+  });
+  testWidgets('confirmed member cannot see reopen action', (tester) async {
+    final service = VotingService()..currentUid = 'guest';
+    await tester.pumpWidget(
+      panel(service, {
+        'selectionId': 's',
+        'state': 'confirmed',
+        'votingRound': 1,
+        'votes': {'host': 'yes', 'guest': 'yes'},
+      }, isHost: false),
+    );
+    expect(find.text('Reopen Voting'), findsNothing);
+    expect(find.text('Restaurant confirmed by the host.'), findsOneWidget);
+  });
 }

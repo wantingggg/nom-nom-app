@@ -162,6 +162,7 @@ void main() {
         'selectionId': 's',
         'vote': 'yes',
         'expectedVoteRevision': 2,
+        'expectedVotingRound': 0,
         'requestId': 'request-000000001',
       });
       expect(calls[2], {
@@ -207,6 +208,34 @@ void main() {
       await events.close();
     },
   );
+
+  test('reopen and confirmation include the current voting round', () async {
+    final calls = <Map<String, dynamic>>[];
+    final service = GroupDiningService(
+      currentUserId: () => 'host',
+      votingTransport: (_, _, data) async {
+        calls.add(Map.of(data));
+        return data['action'] == 'reopen'
+            ? {'selectionId': 's', 'state': 'voting', 'votingRound': 4}
+            : {'selectionId': 's', 'state': 'confirmed'};
+      },
+    );
+    await service.reopenVoting('group', 's', 3, 'reopen-request-123');
+    await service.confirmVotingRound('group', 's', 4);
+    expect(calls.first, {
+      'action': 'reopen',
+      'groupId': 'group',
+      'selectionId': 's',
+      'expectedVotingRound': 3,
+      'requestId': 'reopen-request-123',
+    });
+    expect(calls.last, {
+      'action': 'confirm',
+      'groupId': 'group',
+      'selectionId': 's',
+      'expectedVotingRound': 4,
+    });
+  });
 
   test('remembered group operations keep the initiating account key', () async {
     SharedPreferences.setMockInitialValues({

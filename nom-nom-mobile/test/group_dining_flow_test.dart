@@ -905,6 +905,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Group Match: 83%'), findsOneWidget);
+    expect(
+      tester.getSize(find.widgetWithText(OutlinedButton, 'View Details')).width,
+      closeTo(
+        tester
+            .getSize(find.widgetWithText(FilledButton, 'Select for Group'))
+            .width,
+        0.1,
+      ),
+    );
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
     expect(favouriteId, 'place1');
@@ -2700,7 +2709,8 @@ void main() {
         );
       }
       await tester.pumpAndSettle();
-      expect(find.text('1 Yes  ·  1 No  ·  0 Pending'), findsNWidgets(2));
+      expect(find.text('1 Yes'), findsNWidgets(2));
+      expect(find.text('1 No'), findsNWidgets(2));
       for (final service in [host, guest]) {
         service.selections.add(
           GroupDoc(snapshot('confirmed', {'host': 'yes', 'guest': 'yes'})),
