@@ -1,3 +1,4 @@
+import {publicExplanationContext} from "../explanation-context.js";
 /* eslint-disable valid-jsdoc, require-jsdoc */
 import {
   AhpCriterion,
@@ -105,6 +106,7 @@ export interface RecommendationOperationalDiagnostics {
 }
 
 export interface RecommendationOrchestrationSuccess {
+  explanationContext?: ReturnType<typeof publicExplanationContext>;
   status: "ranked" | "unranked" | "no_eligible_candidates";
   origin: SearchOrigin;
   mainResults: RecommendationResultItem[];
@@ -877,6 +879,7 @@ export async function orchestrateRecommendation(
     status: ranking.status === "empty" ? "no_eligible_candidates" :
       ranking.status,
     origin: input.origin,
+    explanationContext: publicExplanationContext(preferences),
     mainResults,
     alternatives,
     excluded: ranking.excluded,

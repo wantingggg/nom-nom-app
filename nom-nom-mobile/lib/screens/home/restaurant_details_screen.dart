@@ -1,3 +1,4 @@
+import '../../utils/recommendation_explanation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../models/restaurant.dart';
@@ -17,6 +18,7 @@ class RestaurantDetailsScreen extends StatefulWidget {
     this.maxBudget,
     this.halalPreferred = false,
     this.halalStatus,
+    this.recommendationContext,
     super.key,
   });
 
@@ -26,6 +28,7 @@ class RestaurantDetailsScreen extends StatefulWidget {
   final double? maxBudget;
   final bool halalPreferred;
   final String? halalStatus;
+  final RecommendationExplanationContext? recommendationContext;
 
   @override
   State<RestaurantDetailsScreen> createState() =>
@@ -120,17 +123,13 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
                       isGoogleListedHalal: isGoogleListedHalal,
                     ),
                     HalalEvidenceLabel(status: halalStatus),
-                    const SizedBox(height: 22),
-                    _RecommendationPanel(
-                      restaurant: restaurant,
-                      cuisineLabel: cuisine.label,
-                      distanceKm: widget.distanceKm,
-                      preferredCuisineId: widget.preferredCuisineId,
-                      maxBudget: widget.maxBudget,
-                      halalPreferred: widget.halalPreferred,
-                      isGoogleListedHalal: isGoogleListedHalal,
-                    ),
-                    const SizedBox(height: 18),
+                    if (widget.recommendationContext case final context?) ...[
+                      if (context.placeId == widget.restaurant.id) ...[
+                        const SizedBox(height: 22),
+                        _RecommendationPanel(context: context),
+                        const SizedBox(height: 18),
+                      ],
+                    ],
                     _SummaryPanel(
                       restaurant: restaurant,
                       cuisineLabel: cuisine.label,
@@ -155,7 +154,7 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
                         'Some live details could not be loaded. The available nearby information is still shown.',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          fontFamily: AppTheme.bodyFont,
+                          fontFamily: AppTheme.poppinsFont,
                           fontSize: 11,
                           color: AppTheme.mutedText,
                         ),
@@ -376,7 +375,7 @@ class _RestaurantHeroState extends State<_RestaurantHero> {
                     child: Text(
                       'View all',
                       style: TextStyle(
-                        fontFamily: AppTheme.bodyFont,
+                        fontFamily: AppTheme.poppinsFont,
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
                         color: Colors.white,
@@ -549,14 +548,16 @@ class _RestaurantHeading extends StatelessWidget {
               background: Color(0xFFFFFBEB),
               border: Color(0xFFF4D998),
             ),
-            const Spacer(),
+            const SizedBox(width: 12),
             Expanded(
               child: Text(
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 '${restaurant.priceLabel} · $cuisineLabel',
                 textAlign: TextAlign.right,
                 softWrap: true,
                 style: const TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                   color: AppTheme.mutedText,
@@ -575,7 +576,7 @@ class _RestaurantHeading extends StatelessWidget {
               restaurant.name,
               style: const TextStyle(
                 fontFamily: AppTheme.displayFont,
-                fontSize: 24,
+                fontSize: 20,
                 height: 1.05,
                 fontWeight: FontWeight.w700,
                 color: AppTheme.darkText,
@@ -587,12 +588,13 @@ class _RestaurantHeading extends StatelessWidget {
         Wrap(
           spacing: 14,
           runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               '⭐ ${restaurant.rating?.toStringAsFixed(1) ?? 'N/A'} '
               '(${restaurant.userRatingCount} reviews)',
               style: const TextStyle(
-                fontFamily: AppTheme.bodyFont,
+                fontFamily: AppTheme.poppinsFont,
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
                 color: Color(0xFFD97706),
@@ -602,7 +604,7 @@ class _RestaurantHeading extends StatelessWidget {
               Text(
                 '📍 ${distanceKm!.toStringAsFixed(1)} km away',
                 style: const TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
                   color: AppTheme.mutedText,
                 ),
@@ -611,7 +613,7 @@ class _RestaurantHeading extends StatelessWidget {
               Text(
                 openNow! ? 'Open Now' : 'Closed Now',
                 style: TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
                   color: openNow!
@@ -628,83 +630,51 @@ class _RestaurantHeading extends StatelessWidget {
 }
 
 class _RecommendationPanel extends StatelessWidget {
-  const _RecommendationPanel({
-    required this.restaurant,
-    required this.cuisineLabel,
-    required this.distanceKm,
-    required this.preferredCuisineId,
-    required this.maxBudget,
-    required this.halalPreferred,
-    required this.isGoogleListedHalal,
-  });
-
-  final Restaurant restaurant;
-  final String cuisineLabel;
-  final double? distanceKm;
-  final String? preferredCuisineId;
-  final double? maxBudget;
-  final bool halalPreferred;
-  final bool isGoogleListedHalal;
+  const _RecommendationPanel({required this.context});
+  final RecommendationExplanationContext context;
 
   @override
-  Widget build(BuildContext context) {
-    final reasons = <String>[
-      if (preferredCuisineId != null && preferredCuisineId != 'all')
-        'your $cuisineLabel preference',
-      if (halalPreferred && isGoogleListedHalal) 'Google’s Halal category',
-      if (maxBudget != null) 'your RM${maxBudget!.round()} budget',
-      if ((restaurant.rating ?? 0) >= 4) 'its strong Google rating',
-      if (distanceKm != null)
-        'its ${distanceKm!.toStringAsFixed(1)} km distance',
-    ];
-
-    return _OutlinedPanel(
-      borderColor: const Color(0xFFF4D998),
-      backgroundColor: const Color(0xFFFFFCF2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 2),
-            child: NomNomThinkingMascot(size: 48),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Nom Nom Recommendation Reason',
-                  style: TextStyle(
-                    fontFamily: AppTheme.bodyFont,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Color(0xFF54200A),
-                  ),
+  Widget build(BuildContext context) => _OutlinedPanel(
+    borderColor: const Color(0xFFF4D998),
+    backgroundColor: const Color(0xFFFFFCF2),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Padding(
+          padding: EdgeInsets.only(top: 2),
+          child: NomNomThinkingMascot(size: 48),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Nom Nom Recommendation Reason',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.3,
+                  color: Color(0xFF54200A),
                 ),
-                const SizedBox(height: 7),
-                Text(
-                  'This restaurant is suggested based on ${_joinReasons(reasons)}. '
-                  'Nom Nom uses available Google restaurant details to explain the match.',
-                  style: const TextStyle(
-                    fontFamily: AppTheme.bodyFont,
-                    fontSize: 12,
-                    height: 1.55,
-                    color: AppTheme.brown,
-                  ),
+              ),
+              const SizedBox(height: 7),
+              Text(
+                formatRecommendationReasons(this.context).detailed,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  height: 1.55,
+                  color: AppTheme.brown,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
-    );
-  }
-
-  static String _joinReasons(List<String> reasons) {
-    if (reasons.length == 1) return reasons.single;
-    return '${reasons.sublist(0, reasons.length - 1).join(', ')} and ${reasons.last}';
-  }
+        ),
+      ],
+    ),
+  );
 }
 
 class _SummaryPanel extends StatelessWidget {
@@ -730,10 +700,10 @@ class _SummaryPanel extends StatelessWidget {
             'Nom Nom summarises this as a nearby $cuisineLabel option with '
             '${restaurant.rating == null ? 'Google Places information' : 'a ${restaurant.rating!.toStringAsFixed(1)} Google rating'}.',
             style: const TextStyle(
-              fontFamily: AppTheme.bodyFont,
+              fontFamily: AppTheme.poppinsFont,
               fontSize: 12,
               height: 1.6,
-              fontStyle: FontStyle.italic,
+              fontWeight: FontWeight.w500,
               color: AppTheme.mutedText,
             ),
           ),
@@ -779,9 +749,10 @@ class _ReviewsPanel extends StatelessWidget {
                 child: Text(
                   'Ratings & Reviews',
                   style: TextStyle(
-                    fontFamily: AppTheme.bodyFont,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
                     color: AppTheme.darkText,
                   ),
                 ),
@@ -792,7 +763,7 @@ class _ReviewsPanel extends StatelessWidget {
                   child: const Text(
                     'See all ›',
                     style: TextStyle(
-                      fontFamily: AppTheme.bodyFont,
+                      fontFamily: AppTheme.poppinsFont,
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
                       color: Color(0xFFC2410C),
@@ -804,16 +775,12 @@ class _ReviewsPanel extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              const Icon(
-                Icons.star_rounded,
-                size: 26,
-                color: Color(0xFFF59E0B),
-              ),
+              const Text('⭐', style: TextStyle(fontSize: 16)),
               const SizedBox(width: 8),
               Text(
                 '${restaurant.rating?.toStringAsFixed(1) ?? 'N/A'} / 5',
                 style: const TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
                   color: AppTheme.darkText,
@@ -823,16 +790,22 @@ class _ReviewsPanel extends StatelessWidget {
               Text(
                 '${restaurant.userRatingCount} reviews',
                 style: const TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
                   color: AppTheme.mutedText,
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 4),
           if (reviews.isNotEmpty) ...[
             const Text(
               'Reviews are provided in the order returned by Google Maps.',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                color: AppTheme.mutedText,
+              ),
             ),
             const Padding(
               padding: EdgeInsets.symmetric(vertical: 16),
@@ -844,7 +817,7 @@ class _ReviewsPanel extends StatelessWidget {
             const Text(
               'No written review sample is available from Google Places.',
               style: TextStyle(
-                fontFamily: AppTheme.bodyFont,
+                fontFamily: AppTheme.poppinsFont,
                 fontSize: 12,
                 color: AppTheme.mutedText,
               ),
@@ -883,7 +856,7 @@ class _ReviewTile extends StatelessWidget {
                   : Text(
                       initial,
                       style: const TextStyle(
-                        fontFamily: AppTheme.bodyFont,
+                        fontFamily: AppTheme.poppinsFont,
                         fontSize: 15,
                         color: Color(0xFFC2410C),
                       ),
@@ -906,8 +879,8 @@ class _ReviewTile extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontFamily: AppTheme.bodyFont,
-                              fontSize: 13,
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
                               fontWeight: FontWeight.w700,
                               color: AppTheme.darkText,
                             ),
@@ -921,7 +894,7 @@ class _ReviewTile extends StatelessWidget {
                     Text(
                       review.relativeTime,
                       style: const TextStyle(
-                        fontFamily: AppTheme.bodyFont,
+                        fontFamily: AppTheme.poppinsFont,
                         fontSize: 11,
                         color: AppTheme.mutedText,
                       ),
@@ -939,7 +912,7 @@ class _ReviewTile extends StatelessWidget {
             maxLines: 4,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              fontFamily: AppTheme.bodyFont,
+              fontFamily: AppTheme.poppinsFont,
               fontSize: 12,
               height: 1.5,
               color: AppTheme.darkText,
@@ -962,8 +935,11 @@ class ReviewSourceButton extends StatelessWidget {
     if (uri == null) return const SizedBox.shrink();
     return IconButton(
       tooltip: 'View review on Google Maps',
-      icon: const Icon(Icons.open_in_new, size: 16, color: AppTheme.mutedText),
+      hoverColor: Colors.transparent,
+      icon: const Icon(Icons.open_in_new, size: 14, color: AppTheme.mutedText),
       visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
       onPressed: () => (openSource ?? _openExternal)(uri.toString()),
     );
   }
@@ -981,12 +957,9 @@ class _ReviewStars extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: List.generate(
         5,
-        (index) => Icon(
-          index < roundedRating
-              ? Icons.star_rounded
-              : Icons.star_border_rounded,
-          size: 16,
-          color: const Color(0xFFF59E0B),
+        (index) => Text(
+          index < roundedRating ? '⭐' : '☆',
+          style: const TextStyle(fontSize: 14, color: Color(0xFFF59E0B)),
         ),
       ),
     );
@@ -1025,7 +998,7 @@ Future<void> _showReviewsSheet(
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontFamily: AppTheme.bodyFont,
+                            fontFamily: AppTheme.poppinsFont,
                             fontSize: 16,
                             fontWeight: FontWeight.w700,
                             color: AppTheme.darkText,
@@ -1147,18 +1120,18 @@ class _DetailRow extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, size: 20, color: const Color(0xFFCA4A00)),
+            Icon(icon, size: 20, color: AppTheme.brown),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
                 text,
                 style: TextStyle(
-                  fontFamily: AppTheme.bodyFont,
+                  fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
                   height: 1.5,
-                  color: isLink ? const Color(0xFFB94700) : AppTheme.mutedText,
+                  color: isLink ? AppTheme.brown : AppTheme.mutedText,
                   decoration: isLink ? TextDecoration.underline : null,
-                  decorationColor: const Color(0xFFB94700),
+                  decorationColor: AppTheme.brown,
                 ),
               ),
             ),
@@ -1229,7 +1202,7 @@ class _Pill extends StatelessWidget {
           Text(
             text,
             style: TextStyle(
-              fontFamily: AppTheme.bodyFont,
+              fontFamily: AppTheme.poppinsFont,
               fontSize: 11,
               fontWeight: FontWeight.w700,
               color: foreground,

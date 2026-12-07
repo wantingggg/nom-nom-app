@@ -1,3 +1,5 @@
+import '../../utils/recommendation_explanation.dart';
+import '../../widgets/recommendation_tip.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
@@ -172,6 +174,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   int _requestId = 0;
   String? _sharedUid;
   RecommendationRequest? _lastSharedRequest;
+  RecommendationResponse? _explanationResponse;
   _DirectorySort _sort = _DirectorySort.bestMatch;
 
   @override
@@ -220,6 +223,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         _searchQuery = '';
         _searchController.clear();
         _lastSharedRequest = null;
+        _explanationResponse = null;
         _isLoading = false;
         _errorMessage = null;
       });
@@ -270,6 +274,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
           _searchController.text = _searchQuery;
         }
         _restaurants = shared.restaurants;
+        _explanationResponse = response;
         _recommendations = response == null
             ? const {}
             : {
@@ -360,6 +365,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
         setState(() {
           _restaurants = result.restaurants;
           _recommendations = result.recommendations;
+          _lastSharedRequest = initialContext.request;
+          _explanationResponse = initialContext.response;
           _isLoading = false;
           _errorMessage = _responseMessage(result.response);
         });
@@ -464,6 +471,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       _errorMessage = null;
     });
 
+    RecommendationRequest? issuedRequest;
     try {
       final result = await loadDirectoryRestaurants(
         recommendationEnabled: FeatureFlags.recommendationPipelineV1,
@@ -486,7 +494,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               _selectedCuisineId == _halalFilterId,
         ),
         loadRecommendations: () => _recommendationService.recommend(
-          DirectoryRecommendationAdapter.request(
+          issuedRequest = DirectoryRecommendationAdapter.request(
             origin: RecommendationOrigin(
               source: _originSource,
               latitude: _searchCenter.latitude,
@@ -510,6 +518,8 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
       setState(() {
         _restaurants = result.restaurants;
         _recommendations = result.recommendations;
+        _lastSharedRequest = issuedRequest;
+        _explanationResponse = result.response;
         _isLoading = false;
         _errorMessage = _responseMessage(result.response);
       });
@@ -710,7 +720,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
     }
   }
 
-  Future<void> _openDetails(Restaurant restaurant) async {
+  Future<void> _openDetails(
+    Restaurant restaurant, {
+    RecommendationExplanationContext? explanationContext,
+  }) async {
     final preferredCuisineId =
         _selectedCuisineId == 'all' || _selectedCuisineId == _halalFilterId
         ? (_profileCuisineIds.length == 1 ? _profileCuisineIds.single : null)
@@ -737,6 +750,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
               maxBudget: _optionAmount(_budgetOption) ?? _profileBudget,
               halalPreferred: _strictHalal,
               halalStatus: _recommendations[restaurant.id]?.halalStatus,
+              recommendationContext: explanationContext,
             ),
           ),
         ),
@@ -920,12 +934,21 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                   itemBuilder: (context, index) {
                     final restaurant = restaurants[index];
                     final recommendation = _recommendations[restaurant.id];
+                    final explanationContext = recommendation == null
+                        ? null
+                        : RecommendationExplanationContext(
+                            recommendation,
+                            request: _lastSharedRequest,
+                            effectiveContext:
+                                _explanationResponse?.explanationContext,
+                          );
                     return DirectoryRestaurantCard(
                       restaurant: restaurant,
                       distanceKm:
                           recommendation?.distanceKm ?? _distanceKm(restaurant),
                       matchScore: _matchScore(restaurant),
                       recommendation: recommendation,
+                      explanationContext: explanationContext,
                       singleCandidate:
                           _recommendations.length == 1 &&
                           recommendation?.topsisRank == 1,
@@ -934,7 +957,10 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                         restaurant.id,
                       ),
                       onFavourite: () => _toggleFavourite(restaurant),
-                      onTap: () => _openDetails(restaurant),
+                      onTap: () => _openDetails(
+                        restaurant,
+                        explanationContext: explanationContext,
+                      ),
                     );
                   },
                 ),
@@ -1699,6 +1725,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
     required this.distanceKm,
     required this.matchScore,
     required this.recommendation,
+    this.explanationContext,
     this.singleCandidate = false,
     required this.isFavourite,
     required this.isUpdatingFavourite,
@@ -1710,6 +1737,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
   final double distanceKm;
   final int matchScore;
   final RecommendationResultItem? recommendation;
+  final RecommendationExplanationContext? explanationContext;
   final bool singleCandidate;
   final bool isFavourite;
   final bool isUpdatingFavourite;
@@ -1740,18 +1768,12 @@ class DirectoryRestaurantCard extends StatelessWidget {
               ? 'Recommended'
               : 'Not ranked')
         : '$percentage% Match';
-    final explanations =
-        recommendation?.explanations
-            .where(
-              (e) =>
-                  e.code != 'officially_verified_halal' &&
-                  e.code != 'google_listed_halal',
-            )
-            .toList() ??
-        [];
-    final tip = explanations.isNotEmpty
-        ? explanations.first.text
-        : _tip(cuisine.label, distanceKm, matchScore);
+    final tip = recommendation == null
+        ? null
+        : formatRecommendationReasons(
+            explanationContext ??
+                RecommendationExplanationContext(recommendation!),
+          ).short;
 
     return Material(
       color: Colors.white,
@@ -1865,18 +1887,21 @@ class DirectoryRestaurantCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 12),
-                  SizedBox(
-                    width: 130,
-                    child: Text(
-                      restaurant.priceLabel,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.mutedText,
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: SizedBox(
+                      width: 130,
+                      child: Text(
+                        restaurant.priceLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.mutedText,
+                        ),
                       ),
                     ),
                   ),
@@ -1890,7 +1915,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
                 style: const TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 11,
-                  fontStyle: FontStyle.italic,
+                  // fontStyle: FontStyle.italic,
                   color: AppTheme.mutedText,
                 ),
               ),
@@ -1898,10 +1923,12 @@ class DirectoryRestaurantCard extends StatelessWidget {
               const SizedBox(height: 9),
               Row(
                 children: [
-                  const Icon(
-                    Icons.star_rounded,
-                    size: 20,
-                    color: Color(0xFFFFB000),
+                  const Text(
+                    '⭐',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFC45100),
+                    ),
                   ),
                   const SizedBox(width: 3),
                   Text(
@@ -1961,46 +1988,10 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   if (distanceKm <= 2) const _AttributeChip('Nearby'),
                 ],
               ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 11,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFFBEB),
-                  border: Border.all(color: const Color(0xFFF4D998)),
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                child: Row(
-                  children: [
-                    const NomNomThinkingMascot(size: 30),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          children: [
-                            const TextSpan(
-                              text: 'Nom Nom Tip: ',
-                              style: TextStyle(fontWeight: FontWeight.w700),
-                            ),
-                            TextSpan(text: tip),
-                          ],
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 11,
-                          height: 1.35,
-                          color: AppTheme.brown,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+              if (tip != null) ...[
+                const SizedBox(height: 12),
+                RecommendationTip(text: tip),
+              ],
             ],
           ),
         ),
@@ -2016,16 +2007,6 @@ class DirectoryRestaurantCard extends StatelessWidget {
         .toList();
     if (parts.length >= 2) return parts[parts.length - 2];
     return parts.isEmpty ? 'Nearby' : parts.first;
-  }
-
-  static String _tip(String cuisine, double distance, int matchScore) {
-    if (matchScore >= 80) {
-      return 'Strong match for your taste profile and nearby preferences.';
-    }
-    if (distance <= 1.5) {
-      return 'A nearby $cuisine option worth exploring.';
-    }
-    return 'A $cuisine option selected from restaurants around you.';
   }
 }
 

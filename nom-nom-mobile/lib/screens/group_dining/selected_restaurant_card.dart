@@ -135,6 +135,12 @@ class SelectedRestaurantCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 InkWell(
+                  mouseCursor: SystemMouseCursors.click,
+                  hoverColor: Colors.transparent,
+                  focusColor: const Color(0x1A8B4513),
+                  highlightColor: const Color(0x0D8B4513),
+                  splashColor: const Color(0x1A8B4513),
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => Navigator.push(
                     context,
                     MaterialPageRoute(
@@ -180,65 +186,131 @@ class SelectedRestaurantCard extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              restaurant.name,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.darkText,
-                              ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    restaurant.name,
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.darkText,
+                                    ),
+                                  ),
+                                ),
+                                if (score is num &&
+                                    score.isFinite &&
+                                    score >= 0 &&
+                                    score <= 100) ...[
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${score.round()}% Match',
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: AppTheme.brown,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
+                            const SizedBox(height: 4),
                             Text(
                               RestaurantCuisineClassifier.classify(
                                 restaurant,
                               ).label,
-                              style: AppTheme.splashDescription,
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 11,
+                                fontStyle: FontStyle.italic,
+                                color: AppTheme.mutedText,
+                              ),
                             ),
                             if (restaurant.priceRange?.label != null ||
                                 restaurant.priceLevel != null)
                               Text(
                                 restaurant.priceLabel,
-                                style: AppTheme.splashDescription,
-                              ),
-                            if (details['rating'] is num || distance != null)
-                              Row(
-                                children: [
-                                  if (details['rating'] is num) ...[
-                                    const Icon(
-                                      Icons.star,
-                                      color: Color(0xFFFFA000),
-                                      size: 16,
-                                    ),
-                                    Text(
-                                      ' ${details['rating']}',
-                                      style: AppTheme.splashDescription,
-                                    ),
-                                  ],
-                                  if (details['rating'] is num &&
-                                      distance != null)
-                                    const Text(' · '),
-                                  if (distance != null)
-                                    Text(
-                                      '${distance.toStringAsFixed(1)} km',
-                                      style: AppTheme.splashDescription,
-                                    ),
-                                ],
-                              ),
-                            if (score is num &&
-                                score.isFinite &&
-                                score >= 0 &&
-                                score <= 100)
-                              Text(
-                                'Group Match: ${score.round()}%',
-                                style: AppTheme.splashDescription.copyWith(
-                                  color: const Color(0xFF397548),
-                                  fontWeight: FontWeight.w700,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.poppinsFont,
+                                  fontSize: 11,
+                                  color: const Color(0xFF475569),
                                 ),
                               ),
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                const Icon(
+                                  Icons.star_rounded,
+                                  size: 20,
+                                  color: Color(0xFFFFB000),
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  details['rating'] is num
+                                      ? (details['rating'] as num)
+                                            .toStringAsFixed(1)
+                                      : 'No Google rating',
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFFC45100),
+                                  ),
+                                ),
+                                if (details['userRatingCount'] is num) ...[
+                                  const SizedBox(width: 7),
+                                  Flexible(
+                                    child: Text(
+                                      '(${details['userRatingCount']} reviews)',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 11,
+                                        color: AppTheme.mutedText,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (distance != null) ...[
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: Text(
+                                      '·',
+                                      style: TextStyle(
+                                        color: AppTheme.mutedText,
+                                      ),
+                                    ),
+                                  ),
+                                  const Icon(
+                                    Icons.location_on_outlined,
+                                    size: 15,
+                                    color: AppTheme.mutedText,
+                                  ),
+                                  const SizedBox(width: 2),
+                                  Text(
+                                    '${distance.toStringAsFixed(1)} km',
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 11,
+                                      color: AppTheme.mutedText,
+                                    ),
+                                  ),
+                                ],
+                                const Spacer(),
+                                const Icon(
+                                  Icons.chevron_right,
+                                  size: 20,
+                                  color: AppTheme.mutedText,
+                                ),
+                              ],
+                            ),
                           ],
                         ),
                       ),
-                      const Icon(Icons.chevron_right, color: AppTheme.brown),
                     ],
                   ),
                 ),

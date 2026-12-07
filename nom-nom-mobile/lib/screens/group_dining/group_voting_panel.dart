@@ -191,10 +191,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             ),
             shape: const StadiumBorder(),
           ),
-          icon: Icon(
-            value == 'yes' ? Icons.check_rounded : Icons.close_rounded,
-            size: 18,
-          ),
+          icon: Icon(value == 'yes' ? Icons.check : Icons.close, size: 18),
           label: Text(
             value == 'yes' ? 'Yes' : 'No',
             style: const TextStyle(
@@ -277,7 +274,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                       flex: yes,
                       child: const ColoredBox(
                         key: ValueKey('vote-bar-yes'),
-                        color: Color(0xFF65A77B),
+                        color: Color(0xFF397548),
                       ),
                     ),
                   if (no > 0)
@@ -285,7 +282,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                       flex: no,
                       child: const ColoredBox(
                         key: ValueKey('vote-bar-no'),
-                        color: Color(0xFFD99089),
+                        color: Color(0xFFB42345),
                       ),
                     ),
                   if (pending > 0)

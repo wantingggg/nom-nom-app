@@ -664,6 +664,10 @@ test("named Sunway location replaces Sungai Buloh GPS for Japanese discovery", a
   if (response.status !== "recommendation") return;
   assert.equal(response.recommendation.origin.source, "selected_area");
   assert.equal(response.recommendation.origin.label, "Sunway University");
+  assert.deepEqual(response.recommendation.explanationContext?.soft.cuisineIds,
+    ["japanese"]);
+  assert.doesNotMatch(JSON.stringify(setup.sessions.commits),
+    /explanationContext/);
   const distance = response.recommendation.mainResults[0].distanceKm;
   assert.ok(distance !== null && distance < 1);
   const nearby = places.nearbyBodies[0] as {
@@ -1279,7 +1283,13 @@ test("accepted legacy snapshots never ground Gemini with restaurant data", async
   }, setup.dependencies);
   assert.equal(first.status, "recommendation");
   if (first.status !== "recommendation" || !setup.sessions.value) return;
+  assert.ok(first.recommendation.explanationContext);
+  assert.doesNotMatch(
+    JSON.stringify(setup.sessions.commits), /explanationContext/,
+  );
   const legacy = structuredClone(first.recommendation);
+  assert.ok(legacy.explanationContext);
+  delete legacy.explanationContext; // Legacy snapshots predate this transient field.
   assert.equal(safeStoredRecommendation(legacy).recommendation, null);
   for (const result of [...legacy.mainResults, ...legacy.alternatives]) {
     // The legacy schema predates photo-source metadata.

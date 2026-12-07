@@ -1,3 +1,9 @@
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_core_platform_interface/test.dart';
+import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
+import 'package:nom_nom_mobile/widgets/recommendation_tip.dart';
+import 'package:nom_nom_mobile/widgets/google_photo_attribution.dart';
+import 'package:nom_nom_mobile/utils/recommendation_explanation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/models/recommendation_request.dart';
@@ -99,7 +105,124 @@ const legacyRestaurant = Restaurant(
   types: ['restaurant'],
 );
 
+class _DirectoryRouteCapture extends NavigatorObserver {
+  Route<dynamic>? last;
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      last = route;
+}
+
 void main() {
+  testWidgets('ordinary browsing card omits personalised tip', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: DirectoryRestaurantCard(
+              restaurant: legacyRestaurant,
+              distanceKm: 1,
+              matchScore: 40,
+              recommendation: null,
+              isFavourite: false,
+              isUpdatingFavourite: false,
+              onFavourite: () {},
+              onTap: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(RecommendationTip), findsNothing);
+  });
+
+  testWidgets('directory routes same recommendation context to Details', (
+    tester,
+  ) async {
+    setupFirebaseCoreMocks();
+    await Firebase.initializeApp();
+    await tester.binding.setSurfaceSize(const Size(500, 1500));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final recommendation = item(
+      id: 'directory-place',
+      photoAttributions: const [
+        RecommendationPhotoAttribution(
+          displayName: 'Photo Author',
+          uri: 'https://example.com/author',
+        ),
+      ],
+      budgetGroup: 'main',
+      closeness: .8,
+      rank: 1,
+    );
+    final request = DirectoryRecommendationAdapter.request(
+      origin: const RecommendationOrigin(
+        source: RecommendationOriginSource.selectedArea,
+        latitude: 3.07,
+        longitude: 101.6,
+        label: 'Sunway',
+      ),
+      selectedCuisineId: 'japanese',
+      halalFilterId: 'halal',
+      budgetMyr: null,
+      maximumDistanceKm: 5,
+      minimumRating: null,
+      halalRequired: false,
+      searchQuery: '',
+    );
+    final initial = DirectoryLaunchContext.fromRequest(
+      request: request,
+      response: response(main: [recommendation]),
+    );
+    final observer = _DirectoryRouteCapture();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: DirectoryScreen(embedded: true, initialContext: initial),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byType(GooglePhotoAttributionLabel), findsOneWidget);
+    expect(find.byType(GoogleMapsAttribution), findsOneWidget);
+    final tip = tester.widget<RecommendationTip>(
+      find.byType(RecommendationTip),
+    );
+    final card = tester.widget<DirectoryRestaurantCard>(
+      find.byType(DirectoryRestaurantCard),
+    );
+    await tester.tap(
+      find.byKey(const ValueKey('directory-details-directory-place')),
+    );
+    final route = observer.last as ModalBottomSheetRoute<dynamic>;
+    final root =
+        route.builder(tester.element(find.byType(DirectoryScreen)))
+            as FractionallySizedBox;
+    final details =
+        ((root.child as ClipRRect).child as MediaQuery).child
+            as RestaurantDetailsScreen;
+    expect(details.restaurant.id, 'directory-place');
+    expect(
+      identical(details.recommendationContext, card.explanationContext),
+      isTrue,
+    );
+    expect(
+      details.restaurant.photoAttributions.single.displayName,
+      'Photo Author',
+    );
+    expect(
+      details.recommendationContext!.requestSnapshot,
+      contains('japanese'),
+    );
+    expect(
+      formatRecommendationReasons(details.recommendationContext!).short,
+      tip.text,
+    );
+    expect(
+      formatRecommendationReasons(details.recommendationContext!).detailed,
+      startsWith(tip.text),
+    );
+  });
+
   test(
     'All Bites clears the explicit Halal chip, not the profile requirement',
     () {
@@ -520,7 +643,7 @@ void main() {
     expect(find.byIcon(Icons.restaurant_rounded), findsOneWidget);
     expect(
       find.text(
-        'Nom Nom Tip: Matches Japanese cuisine from Google Places.',
+        'Nom Nom Tip: ${formatRecommendationReasons(RecommendationExplanationContext(recommendation)).short}',
         findRichText: true,
       ),
       findsOneWidget,

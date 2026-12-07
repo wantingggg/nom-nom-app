@@ -3,6 +3,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
 import 'package:nom_nom_mobile/widgets/nom_nom_mascot.dart';
+import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
+import 'package:nom_nom_mobile/utils/recommendation_explanation.dart';
+import 'package:nom_nom_mobile/widgets/recommendation_tip.dart';
 
 class _Auth implements AssistantAuthState {
   @override
@@ -29,7 +32,233 @@ class _Client implements AssistantCallableClient {
       responses.removeAt(0);
 }
 
+class _RouteCapture extends NavigatorObserver {
+  Route<dynamic>? last;
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      last = route;
+}
+
 void main() {
+  testWidgets(
+    'assistant recommendation passes same evidence and null distance to details',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1300));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final client = _Client();
+      final session = {
+        'sessionId': '123e4567-e89b-42d3-a456-426614174000',
+        'revision': 1,
+        'updatedAt': '2026-11-18T10:00:00.000Z',
+        'expiresAt': '2026-12-18T10:00:00.000Z',
+      };
+      client.responses
+        ..clear()
+        ..addAll([
+          {
+            'status': 'session_list',
+            'sessions': [session],
+          },
+          {
+            'status': 'session_loaded',
+            'session': session,
+            'messages': [
+              {
+                'role': 'assistant',
+                'text': 'Results',
+                'createdAt': '2026-11-18T10:00:00.000Z',
+                'responseKind': 'recommendation',
+              },
+            ],
+            'lastRecommendation': {
+              'status': 'ranked',
+              'origin': {'source': 'gps', 'latitude': 3.0, 'longitude': 101.0},
+              'explanationContext': {
+                'version': 1,
+                'soft': {
+                  'cuisineIds': ['japanese'],
+                  'preferredDistanceKm': 3,
+                },
+                'constraints': {'maximumDistanceKm': 5, 'budgets': []},
+                'criteriaPriorities': <Object>[],
+              },
+              'mainResults': [
+                {
+                  'restaurant': {
+                    'placeId': 'exact-place',
+                    'name': 'Example Cafe',
+                    'latitude': 3.0,
+                    'longitude': 101.0,
+                  },
+                  'cuisineEvidence': [
+                    {
+                      'cuisineId': 'japanese',
+                      'score': 10,
+                      'kind': 'structured_type',
+                    },
+                  ],
+                  'priceAssessments': <Object>[],
+                  'distanceKm': null,
+                  'halalStatus': 'halal_unknown',
+                  'budgetGroup': 'main',
+                  'topsisRank': 1,
+                  'displayPosition': 1,
+                  'relativeCloseness': 0.8,
+                  'explanations': <Object>[],
+                  'caveats': <Object>[],
+                },
+              ],
+              'alternatives': <Object>[],
+              'counts': {
+                'received': 1,
+                'eligible': 1,
+                'main': 1,
+                'alternatives': 0,
+                'excluded': 0,
+              },
+              'exclusionReasons': <String, int>{},
+              'retrievalWarnings': <Object>[],
+              'error': null,
+            },
+          },
+        ]);
+      final observer = _RouteCapture();
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [observer],
+          home: AssistantScreen(
+            service: AssistantService(
+              callableClient: client,
+              authState: _Auth(),
+              enabled: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Example Cafe'), findsOneWidget);
+      final tip = tester.widget<RecommendationTip>(
+        find.byType(RecommendationTip),
+      );
+      expect(tip.text, contains('Japanese food'));
+      await tester.tap(find.text('Example Cafe'));
+      final route = observer.last as MaterialPageRoute<dynamic>;
+      final details =
+          route.builder(tester.element(find.text('Example Cafe')))
+              as RestaurantDetailsScreen;
+      expect(details.restaurant.id, 'exact-place');
+      expect(details.distanceKm, isNull);
+      expect(details.recommendationContext!.maximumDistanceKm, isNull);
+      expect(
+        details.recommendationContext!.effectiveSnapshot,
+        contains('maximumDistanceKm'),
+      );
+      expect(
+        formatRecommendationReasons(details.recommendationContext!).short,
+        tip.text,
+      );
+      expect(
+        formatRecommendationReasons(details.recommendationContext!).detailed,
+        startsWith(tip.text),
+      );
+    },
+  );
+
+  testWidgets('immediate Assistant uses returned conversation context in tip', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(500, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _Client();
+    final session = {
+      'sessionId': '123e4567-e89b-42d3-a456-426614174000',
+      'revision': 1,
+      'updatedAt': '2026-11-18T10:00:00.000Z',
+      'expiresAt': '2026-12-18T10:00:00.000Z',
+    };
+    client.responses.add({
+      'status': 'recommendation',
+      'session': session,
+      'recommendation': {
+        'status': 'ranked',
+        'origin': {'source': 'gps', 'latitude': 3.0, 'longitude': 101.0},
+        'explanationContext': {
+          'version': 1,
+          'soft': {
+            'cuisineIds': ['japanese'],
+          },
+          'constraints': {'maximumDistanceKm': 5, 'budgets': []},
+          'criteriaPriorities': <Object>[],
+        },
+        'mainResults': [
+          {
+            'restaurant': {
+              'placeId': 'place-now',
+              'name': 'Current Cafe',
+              'latitude': 3.0,
+              'longitude': 101.0,
+            },
+            'cuisineEvidence': <Object>[],
+            'priceAssessments': <Object>[],
+            'distanceKm': 1.2,
+            'halalStatus': 'halal_unknown',
+            'budgetGroup': 'main',
+            'topsisRank': 1,
+            'displayPosition': 1,
+            'relativeCloseness': 0.8,
+            'explanations': <Object>[],
+            'caveats': <Object>[],
+          },
+        ],
+        'alternatives': <Object>[],
+        'counts': {
+          'received': 1,
+          'eligible': 1,
+          'main': 1,
+          'alternatives': 0,
+          'excluded': 0,
+        },
+        'exclusionReasons': <String, int>{},
+        'retrievalWarnings': <Object>[],
+        'error': null,
+      },
+    });
+    final observer = _RouteCapture();
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: AssistantScreen(
+          service: AssistantService(
+            callableClient: client,
+            authState: _Auth(),
+            enabled: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(find.byType(TextField), 'within five kilometres');
+    await tester.tap(find.byTooltip('Send message'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    final tip = tester.widget<RecommendationTip>(
+      find.byType(RecommendationTip),
+    );
+    expect(tip.text, contains('within your 5 km limit'));
+    await tester.tap(find.text('Current Cafe'));
+    final route = observer.last as MaterialPageRoute<dynamic>;
+    final details =
+        route.builder(tester.element(find.text('Current Cafe')))
+            as RestaurantDetailsScreen;
+    expect(details.restaurant.id, 'place-now');
+    expect(
+      formatRecommendationReasons(details.recommendationContext!).short,
+      tip.text,
+    );
+  });
+
   test('assistant single candidate label does not invent a score', () {
     expect(
       assistantRecommendationMatchLabel(score: null, singleCandidate: true),

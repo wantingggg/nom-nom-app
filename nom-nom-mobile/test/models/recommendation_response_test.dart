@@ -90,6 +90,27 @@ Map<String, dynamic> responseFixture({
 }
 
 void main() {
+  test(
+    'accepts optional versioned explanation context and older responses',
+    () {
+      final old = RecommendationResponse.fromJson(responseFixture());
+      expect(old.explanationContext, isNull);
+      final map = responseFixture()
+        ..['explanationContext'] = {
+          'version': 1,
+          'soft': {
+            'cuisineIds': ['japanese'],
+            'budgetMyr': 30,
+          },
+          'constraints': {'maximumDistanceKm': 5},
+          'criteriaPriorities': <Object>[],
+        };
+      final current = RecommendationResponse.fromJson(map);
+      expect(current.explanationContext?['version'], 1);
+      expect(current.mainResults.single.restaurant.placeId, 'place-a');
+    },
+  );
+
   test('deserializes main results, alternatives, and nullable evidence', () {
     final response = RecommendationResponse.fromJson(responseFixture());
 

@@ -1,3 +1,4 @@
+import {publicExplanationContext} from "../explanation-context.js";
 /* eslint-disable valid-jsdoc, require-jsdoc */
 import {
   BudgetEvidence,
@@ -98,6 +99,7 @@ export interface PublicRecommendationError {
 }
 
 export interface PublicRecommendationResponse {
+  explanationContext?: ReturnType<typeof publicExplanationContext>;
   status: PublicRecommendationStatus;
   origin: SearchOrigin;
   mainResults: PublicRecommendationItem[];
@@ -188,6 +190,7 @@ function publicResult(
 /** Converts the auditable internal result into the callable's public DTO. */
 export function toPublicRecommendationResponse(
   internal: RecommendationOrchestrationResponse,
+  includeExplanationContext = false,
 ): PublicRecommendationResponse {
   if (!("diagnostics" in internal)) {
     return {
@@ -210,6 +213,8 @@ export function toPublicRecommendationResponse(
   return {
     status: internal.status,
     origin: internal.origin,
+    ...(includeExplanationContext && internal.explanationContext ?
+      {explanationContext: internal.explanationContext} : {}),
     mainResults: internal.mainResults.map(publicResult),
     alternatives: internal.alternatives.map(publicResult),
     counts: {

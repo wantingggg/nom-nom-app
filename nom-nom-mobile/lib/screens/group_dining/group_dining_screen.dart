@@ -156,6 +156,8 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
               Flexible(
                 child: Text(
                   'Cozy Group Dining Room',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppTheme.brandName.copyWith(
                     fontSize: 20,
                     fontWeight: FontWeight.w400,
@@ -166,7 +168,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
               const NomNomGroupDiningMascot(size: 28),
             ],
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: 10),
           const Text(
             'Create a dining room or join friends.',
             style: TextStyle(
@@ -639,36 +641,39 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
     appBar: AppBar(
       toolbarHeight: 76,
       centerTitle: false,
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Flexible(
-                child: Text(
-                  'Cozy Group Dining Room',
-                  style: AppTheme.brandName.copyWith(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w400,
+      title: Transform.translate(
+        offset: const Offset(0, 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Flexible(
+                  child: Text(
+                    'Cozy Group Dining Room',
+                    style: AppTheme.brandName.copyWith(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w400,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 7),
-              const NomNomGroupDiningMascot(size: 28),
-            ],
-          ),
-          const SizedBox(height: 3),
-          const Text(
-            'Create a dining room or join friends.',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 12,
-              fontWeight: FontWeight.w400,
-              color: AppTheme.mutedText,
+                const SizedBox(width: 7),
+                const NomNomGroupDiningMascot(size: 28),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 8),
+            const Text(
+              'Create a dining room or join friends.',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                fontWeight: FontWeight.w400,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ],
+        ),
       ),
       backgroundColor: AppTheme.background,
     ),

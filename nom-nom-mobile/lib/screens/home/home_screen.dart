@@ -1408,7 +1408,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
 
             Positioned(
-              top: topInset + 90,
+              top: topInset + 102,
               left: 16,
               right: 16,
               child: Row(
@@ -1488,7 +1488,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             if (!_isRefineOpen)
               Positioned(
-                top: topInset + 142,
+                top: topInset + 154,
                 left: 16,
                 right: 0,
                 child: SizedBox(
@@ -1544,7 +1544,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             if (_showSearchThisArea && !_isRefineOpen)
               Positioned(
-                top: topInset + 196,
+                top: topInset + 198,
                 left: 0,
                 right: 0,
                 child: Center(
@@ -1589,7 +1589,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             if (_isLoadingSuggestions || _placeSuggestions.isNotEmpty)
               Positioned(
-                top: topInset + 138,
+                top: topInset + 150,
                 left: 16,
                 right: 120,
                 child: _RestaurantSearchSuggestions(
@@ -1601,7 +1601,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
             if (_isRefineOpen)
               Positioned(
-                top: topInset + 142,
+                top: topInset + 154,
                 left: 16,
                 right: 16,
                 child: _RefineBitesPanel(

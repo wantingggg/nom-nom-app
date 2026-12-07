@@ -153,7 +153,7 @@ class AssistantController {
       ),
       AssistantResponseStatus.recommendation => AssistantChatEntry(
         role: 'assistant',
-        text: 'I found these grounded recommendations for you.',
+        text: 'Here are some restaurants based on your dining preferences.',
         recommendation: response.recommendation,
       ),
       AssistantResponseStatus.noResults => AssistantChatEntry(

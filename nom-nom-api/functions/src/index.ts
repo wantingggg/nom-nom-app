@@ -352,7 +352,7 @@ export const recommendRestaurantsV1 = onCall(
           halalVerificationRepository: halalVerifications,
         },
       );
-      return toPublicRecommendationResponse(internal);
+      return toPublicRecommendationResponse(internal, true);
     } catch (error) {
       if (error instanceof RecommendationValidationError) {
         throw new HttpsError("invalid-argument", error.message);

@@ -383,10 +383,12 @@ class RecommendationResponse {
     required this.exclusionReasons,
     required this.retrievalWarnings,
     this.error,
+    this.explanationContext,
   });
 
   final RecommendationResponseStatus status;
   final RecommendationOrigin origin;
+  final Map<String, dynamic>? explanationContext;
   final List<RecommendationResultItem> mainResults;
   final List<RecommendationResultItem> alternatives;
   final RecommendationResultCounts counts;
@@ -408,6 +410,11 @@ class RecommendationResponse {
     final rawReasons = _map(map['exclusionReasons'], 'exclusionReasons');
     return RecommendationResponse(
       status: RecommendationResponseStatus.parse(map['status']),
+      explanationContext:
+          map['explanationContext'] is Map &&
+              (map['explanationContext'] as Map)['version'] == 1
+          ? Map<String, dynamic>.from(map['explanationContext'] as Map)
+          : null,
       origin: RecommendationOrigin(
         source: source,
         latitude: latitude,

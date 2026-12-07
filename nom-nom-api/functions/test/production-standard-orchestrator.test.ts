@@ -490,3 +490,44 @@ test("malformed saved preferences fail without defaults", async () => {
     RecommendationProfileError,
   );
 });
+
+test("effective explanation context is optional", async () => {
+  const internal = await orchestrateRecommendation("user-1", {
+    mode: "directory", origin,
+    directory: {budget: {kind: "up_to", amountMyr: 50, mode: "strict"},
+      distance: {kind: "within", maxKm: 5}, halalRequired: false},
+  }, dependencies([place("one"), place("two")], {
+    cuisinePreferences: ["japanese"], budgetPerPerson: 30,
+    preferredDistanceKm: 3,
+  }));
+  const old = toPublicRecommendationResponse(internal);
+  const withContext = toPublicRecommendationResponse(internal, true);
+  assert.equal(old.explanationContext, undefined);
+  assert.deepEqual(withContext.mainResults, old.mainResults);
+  assert.deepEqual(withContext.alternatives, old.alternatives);
+  assert.deepEqual(withContext.explanationContext?.soft.cuisineIds,
+    ["japanese"]);
+  assert.equal(withContext.explanationContext?.soft.budgetMyr, 30);
+  assert.equal(withContext.explanationContext?.soft.preferredDistanceKm, 3);
+  assert.equal(withContext.explanationContext?.constraints.budgets[0].mode,
+    "strict");
+  assert.equal(withContext.explanationContext?.constraints.maximumDistanceKm,
+    5);
+});
+
+test("context preserves flexible budget and AI priorities", async () => {
+  const internal = await orchestrateRecommendation("user-1", {
+    mode: "ai", origin,
+    chatbot: {
+      soft: {cuisineIds: ["japanese"], preferredDistanceKm: 3},
+      hard: {budget: {amountMyr: 50, mode: "flexible"}, maxDistanceKm: 5},
+      ahpPriorities: [{kind: "most_important", criteria: ["distance"]}],
+    },
+  }, dependencies([place("one"), place("two")]));
+  const context = toPublicRecommendationResponse(internal, true)
+    .explanationContext;
+  assert.equal(context?.constraints.budgets[0].mode, "flexible");
+  assert.equal(context?.constraints.maximumDistanceKm, 5);
+  assert.equal(context?.soft.preferredDistanceKm, 3);
+  assert.equal(context?.criteriaPriorities[0].kind, "most_important");
+});

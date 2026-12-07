@@ -1,3 +1,5 @@
+import '../../utils/recommendation_explanation.dart';
+import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../config/feature_flags.dart';
@@ -308,7 +310,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
   }
 
-  Future<void> _openDetails(RecommendationResultItem item) async {
+  Future<void> _openDetails(
+    RecommendationResultItem item,
+    RecommendationExplanationContext explanationContext,
+  ) async {
     final source = item.restaurant;
     final restaurant = Restaurant(
       id: source.placeId,
@@ -337,7 +342,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
       MaterialPageRoute(
         builder: (_) => RestaurantDetailsScreen(
           restaurant: restaurant,
-          distanceKm: item.distanceKm ?? 0,
+          distanceKm: item.distanceKm,
+          recommendationContext: explanationContext,
           halalStatus: item.halalStatus,
         ),
       ),
@@ -355,11 +361,12 @@ class _AssistantHeader extends StatelessWidget {
     return SizedBox(
       width: double.infinity,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 22, 12, 20),
+        padding: const EdgeInsets.fromLTRB(20, 16, 12, 20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(
                   child: Row(
@@ -393,13 +400,15 @@ class _AssistantHeader extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 3),
-            const Text(
-              'Natural language food recommendation',
-              style: TextStyle(
-                fontFamily: AppTheme.poppinsFont,
-                fontSize: 12,
-                color: AppTheme.mutedText,
+            Transform.translate(
+              offset: const Offset(0, -8),
+              child: const Text(
+                'Natural language food recommendation',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
               ),
             ),
           ],
@@ -468,7 +477,11 @@ class _WelcomeBubble extends StatelessWidget {
 class _MessageGroup extends StatelessWidget {
   const _MessageGroup({required this.entry, required this.onRestaurantTap});
   final AssistantChatEntry entry;
-  final ValueChanged<RecommendationResultItem> onRestaurantTap;
+  final void Function(
+    RecommendationResultItem,
+    RecommendationExplanationContext,
+  )
+  onRestaurantTap;
 
   @override
   Widget build(BuildContext context) {
@@ -509,17 +522,17 @@ class _MessageGroup extends StatelessWidget {
               if (isUser) ...[
                 const SizedBox(width: 8),
                 Container(
-                  width: 36,
-                  height: 36,
+                  width: 44,
+                  height: 44,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     border: Border.all(
                       color: const Color(0xFFFACC15),
-                      width: 2,
+                      width: 1.5,
                     ),
                   ),
-                  child: const NomNomProfileMascot(size: 22),
+                  child: const NomNomProfileMascot(size: 36),
                 ),
               ],
             ],
@@ -541,21 +554,24 @@ class _MessageGroup extends StatelessWidget {
             ),
           if (results.isNotEmpty) ...[
             const SizedBox(height: 10),
-            ...results
-                .take(5)
-                .map(
-                  (item) => Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: _RecommendationCard(
-                      item: item,
-                      singleCandidate:
-                          results.length == 1 &&
-                          recommendation?.counts.eligible == 1 &&
-                          item.topsisRank == 1,
-                      onTap: () => onRestaurantTap(item),
-                    ),
-                  ),
+            ...results.take(5).map((item) {
+              final explanationContext = RecommendationExplanationContext(
+                item,
+                effectiveContext: recommendation?.explanationContext,
+              );
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _RecommendationCard(
+                  item: item,
+                  explanationContext: explanationContext,
+                  singleCandidate:
+                      results.length == 1 &&
+                      recommendation?.counts.eligible == 1 &&
+                      item.topsisRank == 1,
+                  onTap: () => onRestaurantTap(item, explanationContext),
                 ),
+              );
+            }),
           ],
         ],
       ),
@@ -597,7 +613,8 @@ class _Bubble extends StatelessWidget {
     child: Text(
       text,
       style: TextStyle(
-        fontSize: 14,
+        fontFamily: AppTheme.poppinsFont,
+        fontSize: 12,
         height: 1.55,
         color: isUser ? Colors.white : AppTheme.darkText,
       ),
@@ -650,6 +667,7 @@ class _ExplanationCard extends StatelessWidget {
             child: Text(
               '• ${point.startsWith('Listed in the official Halal directory when checked on ') ? halalEvidenceLabel('officially_verified') : point}',
               style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
                 fontSize: 12,
                 height: 1.45,
                 color: AppTheme.mutedText,
@@ -672,10 +690,12 @@ String assistantRecommendationMatchLabel({
 class _RecommendationCard extends StatelessWidget {
   const _RecommendationCard({
     required this.item,
+    required this.explanationContext,
     required this.onTap,
     required this.singleCandidate,
   });
   final RecommendationResultItem item;
+  final RecommendationExplanationContext explanationContext;
   final bool singleCandidate;
   final VoidCallback onTap;
 
@@ -711,6 +731,7 @@ class _RecommendationCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   _RestaurantThumbnail(
                     photoName:
@@ -724,29 +745,16 @@ class _RecommendationCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                restaurant.name ?? 'Unnamed restaurant',
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.darkText,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              match,
-                              style: const TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.brown,
-                              ),
-                            ),
-                          ],
+                        Text(
+                          restaurant.name ?? 'Unnamed restaurant',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.darkText,
+                          ),
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -759,55 +767,65 @@ class _RecommendationCard extends StatelessWidget {
                               'Alternative',
                           ].join('  ·  '),
                           style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
                             fontSize: 11,
                             color: AppTheme.mutedText,
                           ),
                         ),
+                        const SizedBox(height: 3),
                         HalalEvidenceLabel(status: item.halalStatus),
-                        if (item.explanations
-                            .where(
-                              (e) =>
-                                  e.code != 'officially_verified_halal' &&
-                                  e.code != 'google_listed_halal',
-                            )
-                            .isNotEmpty) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            item.explanations
-                                .firstWhere(
-                                  (e) =>
-                                      e.code != 'officially_verified_halal' &&
-                                      e.code != 'google_listed_halal',
-                                )
-                                .text,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: AppTheme.mutedText,
-                            ),
-                          ),
-                        ],
                       ],
                     ),
                   ),
-                  const Icon(
-                    Icons.chevron_right_rounded,
-                    color: AppTheme.mutedText,
+                  const SizedBox(width: 16),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        match,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.brown,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        color: AppTheme.mutedText,
+                      ),
+                    ],
                   ),
                 ],
               ),
-              if (attributions.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(left: 80, top: 3),
-                  child: GooglePhotoAttributionLabel(
-                    attributions: attributions,
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (attributions.isNotEmpty)
+                          GooglePhotoAttributionLabel(
+                            attributions: attributions,
+                          ),
+                        const SizedBox(height: 2),
+                        GooglePhotoSourceLink(
+                          source: restaurant.photoGoogleMapsUri,
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              GooglePhotoSourceLink(source: restaurant.photoGoogleMapsUri),
-              const Padding(
-                padding: EdgeInsets.only(top: 6),
-                child: GoogleMapsAttribution(),
+                  const SizedBox(width: 8),
+                  const GoogleMapsAttribution(),
+                ],
+              ),
+              const SizedBox(height: 8),
+              RecommendationTip(
+                text: formatRecommendationReasons(explanationContext).short,
               ),
             ],
           ),

@@ -20,7 +20,7 @@ class HalalEvidenceLabel extends StatelessWidget {
     if (label == null) return const SizedBox.shrink();
     return Text(
       label,
-      style: const TextStyle(fontSize: 11, color: AppTheme.mutedText),
+      style: const TextStyle(fontFamily: AppTheme.poppinsFont, fontSize: 11, color: AppTheme.mutedText),
     );
   }
 }

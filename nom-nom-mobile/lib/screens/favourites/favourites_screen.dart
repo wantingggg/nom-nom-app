@@ -248,7 +248,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
           slivers: [
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 22, 20, 0),
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -266,7 +266,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                           ),
                         ),
                         const SizedBox(width: 7),
-                        const NomNomFavouriteMascot(size: 34),
+                        const NomNomFavouriteMascot(size: 28),
                         const SizedBox(width: 8),
                         Container(
                           constraints: const BoxConstraints(minWidth: 30),
@@ -466,8 +466,11 @@ class _FavouriteCuisineFilters extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final options = <({String id, String label})>[
-      (id: 'all', label: 'All ($totalCount)'),
-      ...cuisines.map((cuisine) => (id: cuisine.id, label: cuisine.label)),
+      (id: 'all', label: '✨ All ($totalCount)'),
+      ...cuisines.map(
+        (cuisine) =>
+            (id: cuisine.id, label: '${cuisine.emoji} ${cuisine.label}'),
+      ),
     ];
 
     return SizedBox(
@@ -509,7 +512,7 @@ class _FavouriteCuisineFilters extends StatelessWidget {
   }
 }
 
-class _FavouriteRestaurantCard extends StatelessWidget {
+class _FavouriteRestaurantCard extends StatefulWidget {
   const _FavouriteRestaurantCard({
     required this.restaurant,
     required this.matchScore,
@@ -525,163 +528,242 @@ class _FavouriteRestaurantCard extends StatelessWidget {
   final VoidCallback onRemove;
 
   @override
+  State<_FavouriteRestaurantCard> createState() =>
+      _FavouriteRestaurantCardState();
+}
+
+class _FavouriteRestaurantCardState extends State<_FavouriteRestaurantCard> {
+  late Future<ResolvedRestaurantPhoto?> _photo;
+  Restaurant get restaurant => widget.restaurant;
+  int get matchScore => widget.matchScore;
+  double get distanceKm => widget.distanceKm;
+  VoidCallback get onTap => widget.onTap;
+  VoidCallback get onRemove => widget.onRemove;
+
+  Future<ResolvedRestaurantPhoto?> _loadPhoto() {
+    final service = RestaurantService();
+    return resolveRestaurantPhoto(
+      restaurant: restaurant,
+      loadUrl: service.getPhotoUrl,
+      loadDetails: service.getDetails,
+    );
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _photo = _loadPhoto();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FavouriteRestaurantCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.restaurant != widget.restaurant) _photo = _loadPhoto();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final cuisine = RestaurantCuisineClassifier.classify(restaurant);
     final isHalal = restaurant.types.contains('halal_restaurant');
 
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.035),
-                blurRadius: 8,
-                offset: const Offset(0, 3),
+    return FutureBuilder<ResolvedRestaurantPhoto?>(
+      key: ObjectKey(_photo),
+      future: _photo,
+      builder: (context, snapshot) {
+        final photo = snapshot.data;
+        return Material(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(24),
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(24),
+            child: Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.035),
+                    blurRadius: 8,
+                    offset: const Offset(0, 3),
+                  ),
+                ],
               ),
-            ],
-          ),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                width: 112,
-                child: _FavouritePhoto(restaurant: restaurant),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 9,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFFFFBEB),
-                            border: Border.all(color: const Color(0xFFF4D998)),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Text(
-                            '$matchScore% Match',
-                            style: const TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.brown,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 112,
+                        child: _FavouritePhoto(
+                          restaurant: restaurant,
+                          photo: photo,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFFBEB),
+                                    border: Border.all(
+                                      color: const Color(0xFFF4D998),
+                                    ),
+                                    borderRadius: BorderRadius.circular(14),
+                                  ),
+                                  child: Text(
+                                    '$matchScore% Match',
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.brown,
+                                      letterSpacing: 0.3,
+                                    ),
+                                  ),
+                                ),
+                                const Spacer(),
+                                IconButton(
+                                  onPressed: onRemove,
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints.tightFor(
+                                    width: 32,
+                                    height: 32,
+                                  ),
+                                  icon: const Icon(
+                                    Icons.favorite_rounded,
+                                    size: 20,
+                                    color: Color(0xFFFF2D6F),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ),
+                            const SizedBox(height: 5),
+                            Text(
+                              restaurant.name,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 14,
+                                height: 1.25,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.darkText,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${cuisine.label} · ${restaurant.priceLabel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 11,
+                                color: AppTheme.mutedText,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${isHalal ? 'Google-listed Halal · ' : ''}${_areaFromAddress(restaurant.address)}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 10,
+                                color: Color(0xFF8FA4C5),
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Row(
+                              children: [
+                                const Text('⭐', style: TextStyle(fontSize: 12)),
+                                const SizedBox(width: 3),
+                                Text(
+                                  restaurant.rating?.toStringAsFixed(1) ??
+                                      'New',
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFFC45100),
+                                  ),
+                                ),
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: 7),
+                                  child: Text(
+                                    '·',
+                                    style: TextStyle(color: AppTheme.mutedText),
+                                  ),
+                                ),
+                                const Icon(
+                                  Icons.location_on_outlined,
+                                  size: 15,
+                                  color: AppTheme.mutedText,
+                                ),
+                                const SizedBox(width: 3),
+                                Text(
+                                  '${distanceKm.toStringAsFixed(1)} km',
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 10,
+                                    color: AppTheme.mutedText,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
-                        const Spacer(),
-                        IconButton(
-                          onPressed: onRemove,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints.tightFor(
-                            width: 32,
-                            height: 32,
-                          ),
-                          icon: const Icon(
-                            Icons.favorite_rounded,
-                            size: 20,
-                            color: Color(0xFFFF2D6F),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Text(
-                      restaurant.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 15,
-                        height: 1.25,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.darkText,
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${cuisine.label} · ${restaurant.priceLabel}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 11,
-                        color: AppTheme.mutedText,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${isHalal ? 'Google-listed Halal · ' : ''}${_areaFromAddress(restaurant.address)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 10,
-                        color: Color(0xFF8FA4C5),
-                      ),
-                    ),
-                    const SizedBox(height: 5),
+                    ],
+                  ),
+                  if (photo != null && photo.url.isNotEmpty) ...[
+                    const SizedBox(height: 8),
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        const Icon(
-                          Icons.star_rounded,
-                          size: 18,
-                          color: Color(0xFFFFB000),
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          restaurant.rating?.toStringAsFixed(1) ?? 'New',
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFFC45100),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (photo.attributions.isNotEmpty)
+                                GooglePhotoAttributionLabel(
+                                  attributions: photo.attributions,
+                                ),
+                              const SizedBox(height: 2),
+                              GooglePhotoSourceLink(
+                                source: photo.googleMapsUri,
+                              ),
+                            ],
                           ),
                         ),
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 7),
-                          child: Text(
-                            '·',
-                            style: TextStyle(color: AppTheme.mutedText),
-                          ),
-                        ),
-                        const Icon(
-                          Icons.near_me_outlined,
-                          size: 14,
-                          color: AppTheme.mutedText,
-                        ),
-                        const SizedBox(width: 3),
-                        Text(
-                          '${distanceKm.toStringAsFixed(1)} km',
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 10,
-                            color: AppTheme.mutedText,
-                          ),
-                        ),
+                        const SizedBox(width: 8),
+                        const GoogleMapsAttribution(),
                       ],
                     ),
-                    const GoogleMapsAttribution(),
-                  ],
-                ),
+                  ] else
+                    const Align(
+                      alignment: Alignment.centerRight,
+                      child: GoogleMapsAttribution(),
+                    ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 
@@ -696,72 +778,29 @@ class _FavouriteRestaurantCard extends StatelessWidget {
   }
 }
 
-class _FavouritePhoto extends StatefulWidget {
-  const _FavouritePhoto({required this.restaurant});
-
+class _FavouritePhoto extends StatelessWidget {
+  const _FavouritePhoto({required this.restaurant, required this.photo});
   final Restaurant restaurant;
-
-  @override
-  State<_FavouritePhoto> createState() => _FavouritePhotoState();
-}
-
-class _FavouritePhotoState extends State<_FavouritePhoto> {
-  final RestaurantService _service = RestaurantService();
-  late Future<ResolvedRestaurantPhoto?> _photo;
-
-  @override
-  void initState() {
-    super.initState();
-    _photo = _loadPhoto();
-  }
-
-  Future<ResolvedRestaurantPhoto?> _loadPhoto() => resolveRestaurantPhoto(
-    restaurant: widget.restaurant,
-    loadUrl: _service.getPhotoUrl,
-    loadDetails: _service.getDetails,
-  );
+  final ResolvedRestaurantPhoto? photo;
 
   @override
   Widget build(BuildContext context) {
-    final cuisine = RestaurantCuisineClassifier.classify(widget.restaurant);
-    return FutureBuilder<ResolvedRestaurantPhoto?>(
-      future: _photo,
-      builder: (context, snapshot) {
-        final photo = snapshot.data;
-        if (photo == null || photo.url.isEmpty) {
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(15),
-            child: SizedBox(
-              height: 112,
-              child: _FavouritePhotoFallback(emoji: cuisine.emoji),
-            ),
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(15),
-              child: SizedBox(
-                height: 112,
-                child: Image.network(
-                  photo.url,
-                  width: double.infinity,
-                  height: double.infinity,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) =>
-                      _FavouritePhotoFallback(emoji: cuisine.emoji),
-                ),
+    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(15),
+      child: SizedBox(
+        height: 112,
+        child: photo == null || photo!.url.isEmpty
+            ? _FavouritePhotoFallback(emoji: cuisine.emoji)
+            : Image.network(
+                photo!.url,
+                width: double.infinity,
+                height: double.infinity,
+                fit: BoxFit.cover,
+                errorBuilder: (_, _, _) =>
+                    _FavouritePhotoFallback(emoji: cuisine.emoji),
               ),
-            ),
-            if (photo.attributions.isNotEmpty) ...[
-              const SizedBox(height: 3),
-              GooglePhotoAttributionLabel(attributions: photo.attributions),
-            ],
-            GooglePhotoSourceLink(source: photo.googleMapsUri),
-          ],
-        );
-      },
+      ),
     );
   }
 }

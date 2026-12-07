@@ -678,7 +678,7 @@ export async function orchestrateAssistantTurn(
           ...dependencies.recommendation,
           loadProfile: async () => loadedProfile,
         });
-        const recommendation = toPublicRecommendationResponse(internal);
+        const recommendation = toPublicRecommendationResponse(internal, true);
         lastRecommendation = createRecommendationReference(recommendation);
         if (recommendation.status === "priority_conflict") {
           responseWithoutSession = {
