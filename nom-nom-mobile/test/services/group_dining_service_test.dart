@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:nom_nom_mobile/services/group_selection_request.dart';
+import 'package:nom_nom_mobile/services/assistant_group_selection_request.dart';
 import 'package:nom_nom_mobile/services/group_vote_request.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
@@ -8,6 +9,98 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'assistant selection reuses request metadata and rejects wrong place details',
+    () async {
+      final calls = <Map<String, dynamic>>[];
+      final service = GroupDiningService(
+        currentUserId: () => 'host',
+        votingTransport: (_, _, data) async {
+          calls.add(Map.of(data));
+          if (data['action'] == 'selectAssistant') {
+            return {
+              'selectionId': 'selected',
+              'source': 'assistant',
+              'unchanged': false,
+            };
+          }
+          if (data['action'] == 'revalidateAssistant') {
+            return {'state': 'valid'};
+          }
+          return {
+            'selectionId': 'selected',
+            'placeId': 'wrong',
+            'source': 'assistant',
+            'detailsStatus': 'unavailable',
+            'details': null,
+          };
+        },
+      );
+      final request = AssistantGroupSelectionRequest(
+        groupId: 'group',
+        sessionId: 'session',
+        generationId: 'generation',
+        messageId: 'message',
+        placeId: 'place',
+        groupVersion: 3,
+        expectedSelectionId: null,
+      );
+      await service.selectAssistantRestaurant(request);
+      await service.selectAssistantRestaurant(request);
+      expect(calls[0], calls[1]);
+      expect(calls[0]['requestId'], hasLength(32));
+      expect(
+        (await service.revalidateAssistant('group', 'selected'))['state'],
+        'valid',
+      );
+      await expectLater(
+        service.readAssistantPlace('group', 'selected', 'place'),
+        throwsStateError,
+      );
+    },
+  );
+
+  test('pending selection is not treated as absent', () async {
+    final service = GroupDiningService(
+      currentUserId: () => 'host',
+      votingTransport: (_, _, _) async => {'state': 'pending'},
+    );
+    expect((await service.selectionStatus('group'))['state'], 'pending');
+    await expectLater(service.currentSelection('group'), throwsStateError);
+  });
+
+  test(
+    'assistant context sends the card session revision and exact place',
+    () async {
+      final service = GroupDiningService(
+        currentUserId: () => 'host',
+        votingTransport: (_, _, data) async {
+          expect(data, {
+            'action': 'assistantContext',
+            'groupId': 'group',
+            'sessionId': 'session',
+            'sessionRevision': 7,
+            'placeId': 'place',
+          });
+          return {
+            'generationId': 'generation',
+            'messageId': 'message',
+            'groupVersion': 2,
+            'hasUnknownDietaryRequirements': true,
+            'confirmed': false,
+          };
+        },
+      );
+      final context = await service.assistantSelectionContext(
+        groupId: 'group',
+        sessionId: 'session',
+        sessionRevision: 7,
+        placeId: 'place',
+      );
+      expect(context['hasUnknownDietaryRequirements'], isTrue);
+    },
+  );
 
   test(
     'selection sends stable request metadata and validates response',

@@ -76,6 +76,40 @@ class FakeService implements GroupDiningService {
   @override
   Stream<String?> get accountChanges => accounts.stream;
   Map<String, dynamic> selectionStatusResult = {'state': 'stale'};
+  int assistantRevalidations = 0;
+  final assistantPlaceRequests = <String>[];
+  @override
+  Future<Map<String, dynamic>> readAssistantPlace(
+    String groupId,
+    String selectionId,
+    String expectedPlaceId,
+  ) async {
+    assistantPlaceRequests.add(expectedPlaceId);
+    return {
+      'selectionId': selectionId,
+      'placeId': expectedPlaceId,
+      'source': 'assistant',
+      'detailsStatus': 'current',
+      'details': {
+        'placeId': expectedPlaceId,
+        'name': 'Fictional Cafe',
+        'address': '',
+        'latitude': 3.0,
+        'longitude': 101.0,
+        'types': <String>[],
+      },
+    };
+  }
+
+  @override
+  Future<Map<String, dynamic>> revalidateAssistant(
+    String groupId,
+    String selectionId,
+  ) async {
+    assistantRevalidations++;
+    return {'state': 'valid'};
+  }
+
   @override
   Future<Map<String, dynamic>> selectionStatus(String id) async =>
       selectionStatusResult;
@@ -1968,6 +2002,72 @@ void main() {
       await service.people.close();
     },
   );
+  testWidgets('group recommendation replacement respects an AI selection', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    final service = FakeService()
+      ..selectedRestaurant = {
+        'selectionId': 'old',
+        'placeId': 'old-place',
+        'source': 'assistant',
+        'state': 'voting',
+      }
+      ..recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [
+          {
+            'placeId': 'place1',
+            'details': {
+              'placeId': 'place1',
+              'name': 'Cafe',
+              'address': 'Road',
+              'latitude': 3.0,
+              'longitude': 101.0,
+              'types': <String>[],
+              'photos': <dynamic>[],
+            },
+          },
+        ],
+        'alternatives': <dynamic>[],
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          favouriteLoader: () async => [],
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(ready: 1, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Host', 'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Select for Group'), findsOneWidget);
+    await tester.ensureVisible(find.text('Select for Group'));
+    await tester.tap(find.text('Select for Group'));
+    await tester.pumpAndSettle();
+    expect(find.text('Change Restaurant?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(service.selectedRequests, isEmpty);
+    await tester.tap(find.text('Select for Group'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Change Restaurant'));
+    await tester.pumpAndSettle();
+    expect(service.selectedRequests.single.expectedSelectionId, 'old');
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
   testWidgets('member cannot select and same selection does not reset votes', (
     tester,
   ) async {
@@ -2163,6 +2263,109 @@ void main() {
     expect(service.selections.hasListener, isFalse);
     await service.selections.close();
   });
+  testWidgets('AI selection shows AI Suggested without a group percentage', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SelectedRestaurantCard(
+            selection: const {
+              'source': 'assistant',
+              'selectionId': 's',
+              'placeId': 'place-alpha',
+              'state': 'voting',
+            },
+            card: const {
+              'matchPercent': 90,
+              'details': {
+                'placeId': 'place-alpha',
+                'name': 'Fictional Cafe',
+                'address': '',
+                'latitude': 3.0,
+                'longitude': 101.0,
+                'types': <String>[],
+              },
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('AI Suggested'), findsOneWidget);
+    expect(find.text('90% Match'), findsNothing);
+  });
+
+  testWidgets(
+    'AI selection reads exact selected place after group version changes',
+    (tester) async {
+      final service = FakeService();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GroupSelectedRestaurant(
+              service: service,
+              groupId: id,
+              groupVersion: 7,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      service.selections.add(
+        GroupDoc({
+          'source': 'assistant',
+          'selectionId': 'selection-ai',
+          'placeId': 'place-alpha',
+          'groupVersion': 2,
+          'state': 'voting',
+        }),
+      );
+      await tester.pumpAndSettle();
+      expect(service.assistantPlaceRequests, ['place-alpha']);
+      expect(find.text('AI Suggested'), findsOneWidget);
+      expect(find.textContaining('% Match'), findsNothing);
+      await tester.pumpWidget(const SizedBox());
+      await service.selections.close();
+    },
+  );
+
+  testWidgets('pending AI selection offers an enabled validation retry', (
+    tester,
+  ) async {
+    final service = FakeService()
+      ..selectionStatusResult = {
+        'state': 'pending',
+        'selectionId': 'ai-selection',
+      };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GroupSelectedRestaurant(
+            service: service,
+            groupId: id,
+            groupVersion: 1,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    service.selections.addError(
+      FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Retry validation'), findsOneWidget);
+    await tester.tap(find.text('Retry validation'));
+    await tester.pump();
+    expect(service.assistantRevalidations, 1);
+    await tester.pumpWidget(const SizedBox());
+    await service.selections.close();
+  });
+
   testWidgets(
     'selection listener hides denied data and reconnects after recovery',
     (tester) async {

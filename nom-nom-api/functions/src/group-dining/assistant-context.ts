@@ -1,0 +1,39 @@
+/* eslint-disable max-len, require-jsdoc, valid-jsdoc */
+import {Firestore} from "firebase-admin/firestore";
+import {HttpsError} from "firebase-functions/v2/https";
+import {isRecommendationReference} from "../assistant/recommendation-reference.js";
+import {readAssistantSelectionContextInTransaction} from "./assistant-selection-context.js";
+
+/** Returns only the current host's reference, fenced to the displayed turn. */
+export async function assistantSelectionContext(db: Firestore, uid: string | null, input: unknown) {
+  if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid request.");
+  const data = input as Record<string, unknown>;
+  if (data.action !== "assistantContext" || typeof data.groupId !== "string" || !/^[A-Za-z0-9_-]{20}$/.test(data.groupId) ||
+      typeof data.sessionId !== "string" || !/^[A-Za-z0-9_-]{1,100}$/.test(data.sessionId) ||
+      typeof data.placeId !== "string" || !/^[A-Za-z0-9_-]{5,300}$/.test(data.placeId) ||
+      !Number.isSafeInteger(data.sessionRevision) || (data.sessionRevision as number) < 0) throw new HttpsError("invalid-argument", "Invalid request.");
+  const group = db.collection("groups").doc(data.groupId);
+  const session = db.collection("users").doc(uid).collection("assistantSessions").doc(data.sessionId);
+  return db.runTransaction(async (tx) => {
+    const [groupSnap, sessionSnap, selectedSnap, recommendationSnap] = await tx.getAll(group, session, group.collection("voting").doc("current"), group.collection("recommendations").doc("current"));
+    const g = groupSnap.data(); const sessionData = sessionSnap.data(); const reference = sessionData?.lastRecommendation;
+    if (sessionData?.revision !== data.sessionRevision || !isRecommendationReference(reference) ||
+        ![...reference.mainPlaceIds, ...reference.alternativePlaceIds].includes(data.placeId as string)) {
+      throw new HttpsError("failed-precondition", "Recommendation is unavailable or out of date.");
+    }
+    const context = await readAssistantSelectionContextInTransaction(db, tx, uid, {action: "selectAssistant", groupId: data.groupId,
+      sessionId: data.sessionId, generationId: reference.generationId, messageId: reference.messageId, placeId: data.placeId, groupVersion: g?.version});
+    const selected = selectedSnap.data();
+    const rec = recommendationSnap.data();
+    const validAssistant = selected?.source === "assistant" && selected.activationId === context.activationId &&
+      selected.validationState === "valid" && selected.membershipRevision === context.membershipRevision;
+    const validGroup = selected && selected.source !== "assistant" && g?.allReady === true && g.readyCount === g.memberCount &&
+      selected.groupVersion === g.version && rec?.state === "ready" && rec.groupVersion === g.version &&
+      selected.generationId === rec.generationId && Array.isArray(rec.mainPlaceIds) && Array.isArray(rec.alternativePlaceIds) &&
+      [...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(selected.placeId);
+    return {generationId: reference.generationId, messageId: reference.messageId, groupVersion: context.groupVersion,
+      hasUnknownDietaryRequirements: context.hasUnknownDietaryRequirements,
+      confirmed: selected?.state === "confirmed" && Boolean(validAssistant || validGroup)};
+  });
+}

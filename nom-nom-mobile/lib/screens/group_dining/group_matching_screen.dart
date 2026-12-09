@@ -354,14 +354,21 @@ class _GroupRecommendationsScreenState
       final selected = await widget.service.currentSelection(widget.groupId);
       if (!mounted || !currentSession) return;
       if (selected != null &&
-          (selected['generationId'] != generationId ||
-              selected['groupVersion'] != version ||
-              selected['selectionId'] is! String)) {
+          (selected['selectionId'] is! String ||
+              (selected['source'] != 'assistant' &&
+                  (selected['generationId'] != generationId ||
+                      selected['groupVersion'] != version)))) {
         throw StateError('Selection state is out of date.');
       }
       if (selected?['placeId'] == placeId) {
         Navigator.of(context).pop();
         return;
+      }
+      if (selected?['source'] == 'assistant' &&
+          selected?['state'] == 'confirmed') {
+        throw StateError(
+          'Reopen voting before changing the confirmed restaurant.',
+        );
       }
       if (selected != null) {
         final confirmed = await showDialog<bool>(

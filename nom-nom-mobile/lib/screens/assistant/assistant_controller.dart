@@ -10,12 +10,16 @@ class AssistantChatEntry {
     this.recommendation,
     this.explanation,
     this.isError = false,
+    this.recommendationSessionId,
+    this.recommendationSessionRevision,
   });
   final String role;
   final String text;
   final RecommendationResponse? recommendation;
   final AssistantExplanation? explanation;
   final bool isError;
+  final String? recommendationSessionId;
+  final int? recommendationSessionRevision;
 }
 
 class AssistantController {
@@ -155,6 +159,8 @@ class AssistantController {
         role: 'assistant',
         text: 'Here are some restaurants based on your dining preferences.',
         recommendation: response.recommendation,
+        recommendationSessionId: response.session?.sessionId,
+        recommendationSessionRevision: response.session?.revision,
       ),
       AssistantResponseStatus.noResults => AssistantChatEntry(
         role: 'assistant',

@@ -6,6 +6,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'group_selection_request.dart';
+import 'assistant_group_selection_request.dart';
 import 'group_vote_request.dart';
 
 class GroupDiningService {
@@ -91,6 +92,12 @@ class GroupDiningService {
     return data['groupId'] as String?;
   }
 
+  Future<String> groupName(String groupId) => _guardSession(() async {
+    final snapshot = await db.collection('groups').doc(groupId).get();
+    final value = snapshot.data()?['name'];
+    return value is String && value.trim().isNotEmpty ? value : 'your group';
+  });
+
   Future<Map<String, dynamic>> recommendations(
     String action,
     String id,
@@ -118,6 +125,80 @@ class GroupDiningService {
         result['generationId'] != request.generationId ||
         result['groupVersion'] != request.groupVersion) {
       throw StateError('Invalid selection response.');
+    }
+    return Map<String, dynamic>.from(result);
+  });
+
+  Future<Map<String, dynamic>> assistantSelectionContext({
+    required String groupId,
+    required String sessionId,
+    required int sessionRevision,
+    required String placeId,
+  }) => _assistantCall(
+    {
+      'action': 'assistantContext',
+      'groupId': groupId,
+      'sessionId': sessionId,
+      'sessionRevision': sessionRevision,
+      'placeId': placeId,
+    },
+    (result) =>
+        result['generationId'] is String &&
+        result['messageId'] is String &&
+        result['groupVersion'] is int &&
+        result['hasUnknownDietaryRequirements'] is bool &&
+        result['confirmed'] is bool,
+  );
+
+  Future<Map<String, dynamic>> selectAssistantRestaurant(
+    AssistantGroupSelectionRequest request,
+  ) => _assistantCall(
+    request.toMap(),
+    (result) =>
+        result['selectionId'] is String &&
+        ['assistant', 'group_recommendation'].contains(result['source']) &&
+        result['unchanged'] is bool,
+  );
+
+  Future<Map<String, dynamic>> revalidateAssistant(
+    String groupId,
+    String selectionId,
+  ) => _assistantCall({
+    'action': 'revalidateAssistant',
+    'groupId': groupId,
+    'selectionId': selectionId,
+  }, (result) => ['valid', 'invalidated'].contains(result['state']));
+
+  Future<Map<String, dynamic>> readAssistantPlace(
+    String groupId,
+    String selectionId,
+    String expectedPlaceId,
+  ) => _assistantCall(
+    {
+      'action': 'readAssistantPlace',
+      'groupId': groupId,
+      'selectionId': selectionId,
+    },
+    (result) =>
+        result['selectionId'] == selectionId &&
+        result['placeId'] == expectedPlaceId &&
+        result['source'] == 'assistant' &&
+        ['current', 'unavailable'].contains(result['detailsStatus']) &&
+        (result['detailsStatus'] == 'unavailable'
+            ? result['details'] == null
+            : result['details'] is Map &&
+                  (result['details'] as Map)['placeId'] == expectedPlaceId),
+  );
+
+  Future<Map<String, dynamic>> _assistantCall(
+    Map<String, dynamic> data,
+    bool Function(Map result) valid,
+  ) => _guardSession(() async {
+    final result = _votingTransport != null
+        ? await _votingTransport(region, 'groupVotingV1', data)
+        : (await functions.httpsCallable('groupVotingV1').call(data)).data;
+    if (result is! Map || !valid(result)) {
+      throw StateError('Invalid assistant selection response.');
     }
     return Map<String, dynamic>.from(result);
   });
@@ -216,7 +297,7 @@ class GroupDiningService {
             ? await _votingTransport(region, 'groupVotingV1', data)
             : (await functions.httpsCallable('groupVotingV1').call(data)).data;
         if (result is! Map ||
-            !['none', 'stale', 'valid'].contains(result['state'])) {
+            !['none', 'stale', 'pending', 'valid'].contains(result['state'])) {
           throw StateError('Invalid selection status.');
         }
         return Map<String, dynamic>.from(result);
@@ -225,6 +306,9 @@ class GroupDiningService {
   Future<Map<String, dynamic>?> currentSelection(String id) async {
     final status = await selectionStatus(id);
     if (status['state'] == 'none' || status['state'] == 'stale') return null;
+    if (status['state'] == 'pending') {
+      throw StateError('Selection validation is pending.');
+    }
     final selection = status['selection'];
     if (selection is! Map) throw StateError('Invalid selection status.');
     return Map<String, dynamic>.from(selection);

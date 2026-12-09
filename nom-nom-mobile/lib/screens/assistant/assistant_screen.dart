@@ -2,12 +2,15 @@ import '../../utils/recommendation_explanation.dart';
 import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:cloud_functions/cloud_functions.dart';
 import '../../config/feature_flags.dart';
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';
 import '../../models/assistant_models.dart';
 import '../../models/restaurant.dart';
 import '../../services/assistant_service.dart';
+import '../../services/group_dining_service.dart';
+import '../../services/assistant_group_selection_request.dart';
 import '../../services/location_service.dart';
 import '../../services/restaurant_service.dart';
 import '../../theme/app_theme.dart';
@@ -29,10 +32,16 @@ class AssistantScreen extends StatefulWidget {
     this.service,
     this.sharedDirectory,
     this.embedded = false,
+    this.groupService,
+    this.onOpenGroup,
+    this.refreshSignal,
   });
   final AssistantService? service;
   final DirectorySharedController? sharedDirectory;
   final bool embedded;
+  final GroupDiningService? groupService;
+  final VoidCallback? onOpenGroup;
+  final Listenable? refreshSignal;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -40,6 +49,8 @@ class AssistantScreen extends StatefulWidget {
 
 class _AssistantScreenState extends State<AssistantScreen> {
   late final AssistantController _controller;
+  late final GroupDiningService _groupService =
+      widget.groupService ?? GroupDiningService();
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
@@ -273,7 +284,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
       children: [
         const _WelcomeBubble(),
         ..._controller.entries.map(
-          (entry) => _MessageGroup(entry: entry, onRestaurantTap: _openDetails),
+          (entry) => _MessageGroup(
+            entry: entry,
+            onRestaurantTap: _openDetails,
+            groupService: _groupService,
+            onOpenGroup: widget.onOpenGroup,
+            refreshSignal: widget.refreshSignal,
+            currentSessionRevision: _controller.session?.revision,
+          ),
         ),
         if (_controller.recommendationRefreshRequired)
           const Padding(
@@ -475,7 +493,18 @@ class _WelcomeBubble extends StatelessWidget {
 }
 
 class _MessageGroup extends StatelessWidget {
-  const _MessageGroup({required this.entry, required this.onRestaurantTap});
+  const _MessageGroup({
+    required this.entry,
+    required this.onRestaurantTap,
+    required this.groupService,
+    required this.currentSessionRevision,
+    this.onOpenGroup,
+    this.refreshSignal,
+  });
+  final GroupDiningService groupService;
+  final int? currentSessionRevision;
+  final VoidCallback? onOpenGroup;
+  final Listenable? refreshSignal;
   final AssistantChatEntry entry;
   final void Function(
     RecommendationResultItem,
@@ -563,6 +592,23 @@ class _MessageGroup extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _RecommendationCard(
                   item: item,
+                  groupAction:
+                      onOpenGroup != null &&
+                          entry.recommendationSessionId != null &&
+                          entry.recommendationSessionRevision ==
+                              currentSessionRevision
+                      ? AssistantGroupAction(
+                          key: ValueKey(
+                            '${entry.recommendationSessionId}:${entry.recommendationSessionRevision}:${item.restaurant.placeId}',
+                          ),
+                          service: groupService,
+                          sessionId: entry.recommendationSessionId!,
+                          revision: entry.recommendationSessionRevision!,
+                          item: item,
+                          onOpenGroup: onOpenGroup,
+                          refreshSignal: refreshSignal,
+                        )
+                      : null,
                   explanationContext: explanationContext,
                   singleCandidate:
                       results.length == 1 &&
@@ -693,10 +739,12 @@ class _RecommendationCard extends StatelessWidget {
     required this.explanationContext,
     required this.onTap,
     required this.singleCandidate,
+    this.groupAction,
   });
   final RecommendationResultItem item;
   final RecommendationExplanationContext explanationContext;
   final bool singleCandidate;
+  final Widget? groupAction;
   final VoidCallback onTap;
 
   @override
@@ -777,6 +825,7 @@ class _RecommendationCard extends StatelessWidget {
                       ],
                     ),
                   ),
+                  ?groupAction,
                   const SizedBox(width: 16),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -1026,4 +1075,316 @@ class _CenteredState extends StatelessWidget {
       ],
     ),
   );
+}
+
+class AssistantGroupAction extends StatefulWidget {
+  const AssistantGroupAction({
+    super.key,
+    required this.service,
+    required this.sessionId,
+    required this.revision,
+    required this.item,
+    this.onOpenGroup,
+    this.refreshSignal,
+  });
+  final GroupDiningService service;
+  final String sessionId;
+  final int revision;
+  final RecommendationResultItem item;
+  final VoidCallback? onOpenGroup;
+  final Listenable? refreshSignal;
+  @override
+  State<AssistantGroupAction> createState() => _AssistantGroupActionState();
+}
+
+class _AssistantGroupActionState extends State<AssistantGroupAction>
+    with WidgetsBindingObserver {
+  String? groupId;
+  Map<String, dynamic>? contextData;
+  Stream<dynamic>? groupStream;
+  Stream<dynamic>? selectionStream;
+  bool busy = false;
+  bool validSession = true;
+  StreamSubscription<String?>? subscription;
+  AssistantGroupSelectionRequest? retryRequest;
+  bool staleSelection = false;
+  bool checkingStale = false;
+  int requestGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    widget.refreshSignal?.addListener(_refresh);
+    try {
+      final uid = widget.service.uid;
+      subscription = widget.service.accountChanges.listen(
+        (next) {
+          if (next != uid && mounted) setState(() => validSession = false);
+        },
+        onError: (_) {
+          if (mounted) setState(() => validSession = false);
+        },
+      );
+      _load();
+    } catch (_) {
+      validSession = false;
+    }
+  }
+
+  void _refresh() {
+    if (mounted && validSession) _load();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _refresh();
+  }
+
+  @override
+  void didUpdateWidget(covariant AssistantGroupAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshSignal != widget.refreshSignal) {
+      oldWidget.refreshSignal?.removeListener(_refresh);
+      widget.refreshSignal?.addListener(_refresh);
+    }
+  }
+
+  Future<void> _load() async {
+    final generation = ++requestGeneration;
+    if (mounted) {
+      setState(() {
+        groupId = null;
+        contextData = null;
+        staleSelection = false;
+      });
+    }
+    try {
+      final id = await widget.service.activeGroup();
+      if (id == null ||
+          !mounted ||
+          !validSession ||
+          generation != requestGeneration) {
+        return;
+      }
+      final data = await widget.service.assistantSelectionContext(
+        groupId: id,
+        sessionId: widget.sessionId,
+        sessionRevision: widget.revision,
+        placeId: widget.item.restaurant.placeId,
+      );
+      if (!mounted ||
+          !validSession ||
+          generation != requestGeneration ||
+          data['confirmed'] == true) {
+        return;
+      }
+      setState(() {
+        groupId = id;
+        contextData = data;
+        groupStream = widget.service.group(id);
+        selectionStream = widget.service.selection(id);
+      });
+    } catch (_) {
+      // Missing, disabled, stale and unauthorized contexts remain hidden.
+    }
+  }
+
+  Future<void> _select() async {
+    final id = groupId;
+    if (busy || id == null || !validSession) return;
+    setState(() => busy = true);
+    try {
+      final context = await widget.service.assistantSelectionContext(
+        groupId: id,
+        sessionId: widget.sessionId,
+        sessionRevision: widget.revision,
+        placeId: widget.item.restaurant.placeId,
+      );
+      if (context['confirmed'] == true) {
+        throw StateError(
+          'Reopen voting before changing the confirmed restaurant.',
+        );
+      }
+      final status = await widget.service.selectionStatus(id);
+      if (status['state'] == 'pending') {
+        throw StateError(
+          'The current restaurant needs dietary validation first.',
+        );
+      }
+      final selection = status['selection'];
+      final current = selection is Map ? selection : null;
+      final currentId = current?['selectionId'] as String?;
+      final replacing =
+          currentId != null &&
+          current?['placeId'] != widget.item.restaurant.placeId;
+      final groupName = await widget.service.groupName(id);
+      final activeId = await widget.service.activeGroup();
+      if (!mounted || !validSession || activeId != id) return;
+      final confirmed = await showDialog<bool>(
+        context: this.context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Select for Group?'),
+          content: Text(
+            [
+              'Restaurant: ${widget.item.restaurant.name ?? 'Restaurant'}',
+              'Group: $groupName',
+              if (replacing)
+                'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+              if (context['hasUnknownDietaryRequirements'] == true)
+                'Some group dietary requirements are unknown. Please check with your group before dining.',
+            ].join('\n\n'),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Select for Group'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted || !validSession) return;
+      final previous = retryRequest;
+      final request =
+          previous != null &&
+              previous.groupId == id &&
+              previous.generationId == context['generationId'] &&
+              previous.messageId == context['messageId'] &&
+              previous.groupVersion == context['groupVersion']
+          ? previous
+          : AssistantGroupSelectionRequest(
+              groupId: id,
+              sessionId: widget.sessionId,
+              generationId: context['generationId'] as String,
+              messageId: context['messageId'] as String,
+              placeId: widget.item.restaurant.placeId,
+              groupVersion: context['groupVersion'] as int,
+              expectedSelectionId: currentId,
+            );
+      retryRequest = request;
+      await widget.service.selectAssistantRestaurant(request);
+      if (!mounted || !validSession) return;
+      final activeAfterSelection = await widget.service.activeGroup();
+      if (!mounted || !validSession || activeAfterSelection != id) return;
+      widget.onOpenGroup?.call();
+    } catch (error) {
+      if (mounted && validSession) {
+        final message = error is StateError
+            ? error.message
+            : error is FirebaseFunctionsException &&
+                  (error.code == 'aborted' ||
+                      error.code == 'failed-precondition')
+            ? 'The group or recommendation changed. Refresh and try again.'
+            : error is FirebaseFunctionsException &&
+                  error.code == 'permission-denied'
+            ? 'You no longer have access to select for this group.'
+            : 'Could not select this restaurant. Please try again.';
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+      }
+    } finally {
+      if (mounted && validSession) setState(() => busy = false);
+    }
+  }
+
+  @override
+  void dispose() {
+    requestGeneration++;
+    WidgetsBinding.instance.removeObserver(this);
+    widget.refreshSignal?.removeListener(_refresh);
+    subscription?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (!validSession || groupId == null || contextData == null) {
+      return const SizedBox.shrink();
+    }
+    return StreamBuilder<dynamic>(
+      stream: groupStream,
+      builder: (context, groupSnapshot) {
+        if (!groupSnapshot.hasData ||
+            groupSnapshot.hasError ||
+            groupSnapshot.data.metadata.isFromCache) {
+          return const SizedBox.shrink();
+        }
+        final group = groupSnapshot.data.data();
+        if (group is! Map ||
+            group['status'] != 'open' ||
+            group['hostUid'] != widget.service.uid ||
+            (group['memberCount'] is! int || group['memberCount'] < 2)) {
+          return const SizedBox.shrink();
+        }
+        return StreamBuilder<dynamic>(
+          stream: selectionStream,
+          builder: (context, selectionSnapshot) {
+            if (selectionSnapshot.hasError) {
+              if (!checkingStale && !staleSelection) {
+                checkingStale = true;
+                final id = groupId!;
+                final generation = requestGeneration;
+                WidgetsBinding.instance.addPostFrameCallback((_) async {
+                  try {
+                    final status = await widget.service.selectionStatus(id);
+                    if (mounted &&
+                        validSession &&
+                        generation == requestGeneration &&
+                        status['state'] == 'stale') {
+                      setState(() => staleSelection = true);
+                    }
+                  } catch (_) {
+                    // Unauthorized and network errors never imply an absent selection.
+                  } finally {
+                    checkingStale = false;
+                  }
+                });
+              }
+              if (!staleSelection) return const SizedBox.shrink();
+            } else if (!selectionSnapshot.hasData ||
+                selectionSnapshot.data.metadata.isFromCache) {
+              return const SizedBox.shrink();
+            }
+            final selection = selectionSnapshot.hasError
+                ? null
+                : selectionSnapshot.data.data();
+            if (selection is Map && selection['state'] == 'confirmed') {
+              return const SizedBox.shrink();
+            }
+            return PopupMenuButton<String>(
+              enabled: !busy,
+              tooltip: 'More actions',
+              icon: const Icon(Icons.more_vert),
+              onOpened: () async {
+                try {
+                  await widget.service.assistantSelectionContext(
+                    groupId: groupId!,
+                    sessionId: widget.sessionId,
+                    sessionRevision: widget.revision,
+                    placeId: widget.item.restaurant.placeId,
+                  );
+                } catch (_) {
+                  if (mounted) {
+                    setState(() {
+                      groupId = null;
+                      contextData = null;
+                    });
+                  }
+                }
+              },
+              onSelected: (_) => _select(),
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'select', child: Text('Select for Group')),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
 }

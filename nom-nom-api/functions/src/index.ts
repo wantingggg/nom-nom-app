@@ -28,6 +28,7 @@ import {generateGroupRecommendations, readGroupRecommendationCards,
   readGroupRecommendationStatus}
   from "./group-dining/recommendations.js";
 import {currentGroupPlaces} from "./group-dining/current-places.js";
+import {assistantVotingOperation} from "./group-dining/assistant-operations.js";
 import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
@@ -75,15 +76,21 @@ export const groupDiningV1 = onCall({region: "asia-southeast1"}, async (
 });
 
 export const groupVotingV1 = onCall(
-  {region: "asia-southeast1"}, async (request) => {
+  {region: "asia-southeast1", secrets: [placesApiKey]}, async (request) => {
     const uid = request.auth?.uid ?? null;
+    if (["assistantContext", "selectAssistant", "revalidateAssistant",
+      "readAssistantPlace"].includes(request.data?.action)) {
+      return assistantVotingOperation(firestore, uid, request.data,
+        true,
+        currentGroupPlaces(placesApiKey.value(), halalVerifications));
+    }
     if (request.data?.action === "status") {
-      return readGroupSelectionStatus(firestore, uid, request.data);
+      return readGroupSelectionStatus(firestore, uid, request.data, true);
     }
     if (request.data?.action === "select") {
       return selectGroupRestaurant(firestore, uid, request.data);
     }
-    return groupVoteOperation(firestore, uid, request.data);
+    return groupVoteOperation(firestore, uid, request.data, true);
   },
 );
 

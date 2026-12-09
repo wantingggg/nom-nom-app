@@ -4,6 +4,12 @@ import {test} from "node:test";
 import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {groupOperation} from "../src/group-dining/operations.js";
 import {groupVoteOperation, readGroupSelectionStatus, selectGroupRestaurant} from "../src/group-dining/voting.js";
+import {readAssistantSelectionContext} from "../src/group-dining/assistant-selection-context.js";
+import {selectAssistantRestaurant} from "../src/group-dining/assistant-selection.js";
+import {revalidateAssistantSelection} from "../src/group-dining/assistant-revalidation.js";
+import {readAssistantSelectedPlace} from "../src/group-dining/assistant-selected-place.js";
+import {assistantVotingOperation} from "../src/group-dining/assistant-operations.js";
+import {setAssistantFeatureState} from "../src/group-dining/assistant-feature.js";
 import {cleanupClosedGroups} from "../src/group-dining/cleanup.js";
 import {readMatchingSnapshot} from "../src/group-dining/matching-snapshot.js";
 import {generateGroupRecommendations, readGroupRecommendationReferences, readGroupRecommendationCards, readGroupRecommendationStatus} from "../src/group-dining/recommendations.js";
@@ -17,6 +23,221 @@ if (emulatorEnabled && (process.env.FIRESTORE_EMULATOR_HOST !== host || process.
 const db = new Firestore({projectId});
 const now = Date.now();
 const prefs = {cuisineIds: ["japanese"], budgetPerPerson: 40, preferredDistanceKm: 5, halalRequired: true};
+const aiActivation = "test-activation-000001";
+const enableAssistant = () => db.collection("systemConfig").doc("groupAssistantSelection").set({schemaVersion: 1, enabled: true, activationId: aiActivation});
+
+test("assistant operations stay disabled and do not fetch places when disabled", async () => {
+  let calls = 0;
+  const details = async () => {
+    calls++;
+    return null;
+  };
+  await assert.rejects(assistantVotingOperation(db, "host", {action: "selectAssistant"}, false, details), {code: "unavailable"});
+  await assert.rejects(assistantVotingOperation(db, null, {action: "selectAssistant"}, false, details), {code: "unauthenticated"});
+  assert.equal(calls, 0);
+});
+
+test("authoritative feature setting closes reads and actions; a new activation fences old selections", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc(); const uid = "feature-switch-host";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, membershipRevision: 1});
+  for (const member of [uid, "feature-switch-guest"]) await group.collection("members").doc(member).set({ready: false});
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: 1, expectedSelectionId: null, requestId: "feature-switch-request1"};
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  const first = await assistantVotingOperation(db, uid, input, true, details);
+  assert.ok("selectionId" in first); const selectedId = first.selectionId as string;
+  const url = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${group.id}/voting/current`;
+  const read = () => fetch(url, {headers: {Authorization: `Bearer ${token(uid)}`}});
+  const configUrl = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/systemConfig/groupAssistantSelection`;
+  assert.equal((await fetch(configUrl, {headers: {Authorization: `Bearer ${token(uid)}`}})).status, 403);
+  assert.equal((await fetch(configUrl, {method: "PATCH", headers: {"Authorization": `Bearer ${token(uid)}`, "Content-Type": "application/json"}, body: JSON.stringify({fields: {enabled: {booleanValue: true}}})})).status, 403);
+  assert.equal((await read()).status, 200);
+  const disabledActivation = await setAssistantFeatureState(db, false);
+  assert.equal((await read()).status, 403);
+  await assert.rejects(assistantVotingOperation(db, uid, input, true, details), {code: "unavailable"});
+  await assert.rejects(readGroupSelectionStatus(db, uid, {action: "status", groupId: group.id}, true), {code: "unavailable"});
+  await assert.rejects(groupVoteOperation(db, uid, {action: "vote", groupId: group.id, selectionId: selectedId, vote: "yes", expectedVoteRevision: 0, requestId: "feature-switch-vote-01"}, true), {code: "unavailable"});
+  await assert.rejects(groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: selectedId}, true), {code: "unavailable"});
+  await assert.rejects(groupVoteOperation(db, uid, {action: "reopen", groupId: group.id, selectionId: selectedId, expectedVotingRound: 0, requestId: "feature-reopen-request1"}, true), {code: "unavailable"});
+  await assert.rejects(assistantVotingOperation(db, uid, {action: "revalidateAssistant", groupId: group.id, selectionId: selectedId}, true, details), {code: "unavailable"});
+  await assert.rejects(assistantVotingOperation(db, uid, {action: "readAssistantPlace", groupId: group.id, selectionId: selectedId}, true, details), {code: "unavailable"});
+  assert.equal((await group.collection("voting").doc("current").get()).get("selectionId"), selectedId);
+  const legacy = db.collection("groups").doc();
+  await legacy.set({status: "open", hostUid: uid, version: 1, memberCount: 2, readyCount: 2, allReady: true});
+  await legacy.collection("members").doc(uid).set({ready: true});
+  await legacy.collection("members").doc("feature-switch-guest").set({ready: true});
+  await legacy.collection("recommendations").doc("current").set({state: "ready", generationId: "legacy-gen", groupVersion: 1, mainPlaceIds: ["place-alpha"], alternativePlaceIds: []});
+  const legacySelection = await selectGroupRestaurant(db, uid, {action: "select", groupId: legacy.id, placeId: "place-alpha", generationId: "legacy-gen", groupVersion: 1, expectedSelectionId: null, requestId: "legacy-switch-request1"});
+  await groupVoteOperation(db, uid, {action: "vote", groupId: legacy.id, selectionId: legacySelection.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: "legacy-switch-vote-001"}, true);
+  assert.equal((await readGroupSelectionStatus(db, uid, {action: "status", groupId: legacy.id}, true)).state, "valid");
+  await db.collection("systemConfig").doc("groupAssistantSelection").set({schemaVersion: 1, enabled: true, activationId: "bad"});
+  assert.equal((await read()).status, 403);
+  await assert.rejects(readGroupSelectionStatus(db, uid, {action: "status", groupId: group.id}, true), {code: "unavailable"});
+  const newActivation = await setAssistantFeatureState(db, true);
+  assert.notEqual(newActivation, disabledActivation);
+  assert.notEqual(newActivation, aiActivation);
+  assert.equal((await read()).status, 403);
+  assert.deepEqual(await readGroupSelectionStatus(db, uid, {action: "status", groupId: group.id}, true), {state: "stale"});
+  const fresh = await assistantVotingOperation(db, uid, {...input, requestId: "feature-switch-request2"}, true, details);
+  assert.ok("selectionId" in fresh && fresh.selectionId !== selectedId);
+  assert.equal((await read()).status, 200);
+  const freshId = "selectionId" in fresh ? fresh.selectionId : "";
+  await assert.rejects(selectAssistantRestaurant(db, uid, {...input, expectedSelectionId: freshId, requestId: "feature-switch-request3"}, async (id) => {
+    await setAssistantFeatureState(db, false);
+    return details(id);
+  }), {code: "unavailable"});
+  assert.equal((await group.collection("voting").doc("current").get()).get("selectionId"), freshId);
+  assert.equal((await read()).status, 403);
+  await enableAssistant();
+});
+
+test("AI selection survives soft preferences and readiness but dietary changes mark it pending", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc();
+  const uid = "ai-lifecycle-host";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, readyCount: 1, allReady: false, membershipRevision: 1});
+  await group.collection("members").doc(uid).set({ready: true, version: 1});
+  await group.collection("members").doc("ai-lifecycle-guest").set({ready: false, version: 0});
+  await group.collection("privatePreferences").doc(uid).set(prefs);
+  const selection = group.collection("voting").doc("current");
+  await selection.set({source: "assistant", activationId: aiActivation, selectionId: "selection-ai", placeId: "place-alpha", state: "voting", validationState: "valid", membershipRevision: 1, votes: {[uid]: "yes"}});
+  const votingUrl = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${group.id}/voting/current`;
+  const request = (account: string, method = "GET") => fetch(votingUrl, {method, headers: {"Authorization": `Bearer ${token(account)}`, "Content-Type": "application/json"}, ...(method === "PATCH" ? {body: JSON.stringify({fields: {state: {stringValue: "confirmed"}}})} : {})});
+  assert.equal((await request(uid)).status, 200);
+  assert.equal((await request("ai-lifecycle-guest")).status, 200);
+  assert.equal((await request("ai-lifecycle-outsider")).status, 403);
+  assert.equal((await request(uid, "PATCH")).status, 403);
+  const selectedDetails = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  assert.equal((await readAssistantSelectedPlace(db, "ai-lifecycle-guest", group.id, "selection-ai", selectedDetails)).placeId, "place-alpha");
+  assert.equal((await readAssistantSelectedPlace(db, uid, group.id, "selection-ai", async () => null)).detailsStatus, "unavailable");
+  await assert.rejects(readAssistantSelectedPlace(db, "ai-lifecycle-outsider", group.id, "selection-ai", selectedDetails), {code: "permission-denied"});
+  await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: {...prefs, budgetPerPerson: 65, cuisineIds: ["indian"], preferredDistanceKm: 9}}, now);
+  assert.equal((await selection.get()).get("validationState"), "valid");
+  await groupOperation(db, uid, "Host", {action: "unready", groupId: group.id}, now);
+  assert.equal((await selection.get()).get("validationState"), "valid");
+  assert.deepEqual((await selection.get()).get("votes"), {[uid]: "yes"});
+  await assert.rejects(groupVoteOperation(db, "ai-lifecycle-guest", {action: "vote", groupId: group.id, selectionId: "selection-ai", vote: "yes", expectedVoteRevision: 0, requestId: "ai-lifecycle-vote-0001"}), {code: "failed-precondition"});
+  await groupVoteOperation(db, "ai-lifecycle-guest", {action: "vote", groupId: group.id, selectionId: "selection-ai", vote: "yes", expectedVoteRevision: 0, requestId: "ai-lifecycle-vote-0001"}, true);
+  assert.equal((await groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: "selection-ai"}, true)).state, "confirmed");
+  await groupVoteOperation(db, uid, {action: "reopen", groupId: group.id, selectionId: "selection-ai", expectedVotingRound: 0, requestId: "ai-reopen-request-0001"}, true);
+  await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: {...prefs, halalRequired: false}}, now);
+  assert.equal((await selection.get()).get("validationState"), "pending");
+  assert.deepEqual(await readGroupSelectionStatus(db, uid, {action: "status", groupId: group.id}, true), {state: "pending", selectionId: "selection-ai"});
+  assert.equal((await request(uid)).status, 403);
+  await assert.rejects(readAssistantSelectedPlace(db, uid, group.id, "selection-ai", selectedDetails), {code: "failed-precondition"});
+  assert.equal((await group.collection("internal").doc("assistantValidity").get()).get("dietaryRevision"), 1);
+  assert.equal((await group.get()).get("aiDietaryRevision"), undefined);
+  const privateUrl = `http://${host}/v1/projects/${projectId}/databases/(default)/documents/groups/${group.id}/internal/assistantValidity`;
+  for (const account of [uid, "ai-lifecycle-guest", "ai-lifecycle-outsider"]) {
+    assert.equal((await fetch(privateUrl, {headers: {Authorization: `Bearer ${token(account)}`}})).status, 403);
+  }
+  assert.deepEqual((await selection.get()).get("votes"), {[uid]: "yes", "ai-lifecycle-guest": "yes"});
+  await assert.rejects(groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: "selection-ai", expectedVotingRound: 1}, true), {code: "failed-precondition"});
+  await selection.update({placeId: "place-alpha"});
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  await assert.rejects(revalidateAssistantSelection(db, uid, group.id, "selection-ai", async () => null), {code: "unavailable"});
+  assert.equal((await selection.get()).get("validationState"), "pending");
+  assert.equal((await revalidateAssistantSelection(db, uid, group.id, "selection-ai", details)).state, "valid");
+  assert.deepEqual((await selection.get()).get("votes"), {[uid]: "yes", "ai-lifecycle-guest": "yes"});
+  await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: prefs}, now);
+  await assert.rejects(revalidateAssistantSelection(db, uid, group.id, "selection-ai", async (id) => {
+    await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: {...prefs, halalRequired: false}}, now);
+    return details(id);
+  }), {code: "aborted"});
+  assert.equal((await selection.get()).get("validationState"), "pending");
+  await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: prefs}, now);
+  assert.equal((await revalidateAssistantSelection(db, uid, group.id, "selection-ai", details)).state, "invalidated");
+  assert.equal((await selection.get()).exists, false);
+  await selection.set({source: "assistant", activationId: aiActivation, selectionId: "selection-ai-2", placeId: "place-alpha", state: "voting", validationState: "pending", membershipRevision: 1, votes: {}});
+  await assert.rejects(revalidateAssistantSelection(db, uid, group.id, "selection-ai-2", async (id) => {
+    await groupOperation(db, "ai-lifecycle-guest", "Guest", {action: "leave", groupId: group.id}, now);
+    return details(id);
+  }), {code: "failed-precondition"});
+  assert.equal((await selection.get()).exists, false);
+});
+
+test("internal assistant selection validates context, dietary evidence and replacement atomically", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc();
+  const uid = "assistant-select-host";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, membershipRevision: 1, allReady: false});
+  for (const member of [uid, "assistant-select-guest"]) await group.collection("members").doc(member).set({ready: false});
+  await group.collection("privatePreferences").doc(uid).set(prefs);
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha", "place-bravo"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: 1, expectedSelectionId: null, requestId: "assistant-request-0001"};
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: ["halal_restaurant"], rating: null, googleMapsUri: null, photos: [], halalStatus: "google_listed_halal" as const});
+  await assert.rejects(selectAssistantRestaurant(db, uid, input, async (id) => ({...await details(id), halalStatus: "halal_unknown"})), {code: "failed-precondition"});
+  await assert.rejects(selectAssistantRestaurant(db, uid, input, async () => null), {code: "unavailable"});
+  const first = await selectAssistantRestaurant(db, uid, input, details);
+  const doc = group.collection("voting").doc("current");
+  assert.equal(first.hasUnknownDietaryRequirements, true);
+  assert.equal((await doc.get()).get("source"), "assistant");
+  assert.deepEqual((await doc.get()).get("votes"), {});
+  assert.equal((await selectAssistantRestaurant(db, uid, input, details)).selectionId, first.selectionId);
+  const callableRetry = await assistantVotingOperation(db, uid, input, true, details);
+  assert.equal("selectionId" in callableRetry && callableRetry.selectionId, first.selectionId);
+  await doc.update({votes: {[uid]: "yes"}});
+  const same = await selectAssistantRestaurant(db, uid, {...input, expectedSelectionId: first.selectionId, requestId: "assistant-request-0002"}, details);
+  assert.equal(same.unchanged, true);
+  assert.deepEqual((await doc.get()).get("votes"), {[uid]: "yes"});
+  await doc.update({state: "confirmed"});
+  const replacement = {...input, placeId: "place-bravo", expectedSelectionId: first.selectionId, requestId: "assistant-request-0003"};
+  await assert.rejects(selectAssistantRestaurant(db, uid, replacement, details), {code: "failed-precondition"});
+  await doc.update({state: "voting"});
+  const next = await selectAssistantRestaurant(db, uid, replacement, details);
+  assert.notEqual(next.selectionId, first.selectionId);
+  assert.deepEqual((await doc.get()).get("votes"), {});
+  const raceInput = {...input, expectedSelectionId: next.selectionId};
+  const race = await Promise.allSettled([
+    selectAssistantRestaurant(db, uid, {...raceInput, requestId: "assistant-race-request-01"}, details),
+    selectAssistantRestaurant(db, uid, {...raceInput, requestId: "assistant-race-request-02"}, details),
+  ]);
+  assert.equal(race.filter((entry) => entry.status === "fulfilled").length, 1);
+  assert.equal(race.filter((entry) => entry.status === "rejected").length, 1);
+  const winnerId = (await doc.get()).get("selectionId");
+  await assert.rejects(selectAssistantRestaurant(db, uid, {...replacement, expectedSelectionId: winnerId}, async (id) => {
+    await group.update({version: 2});
+    return details(id);
+  }), {code: "failed-precondition"});
+  assert.equal((await doc.get()).get("selectionId"), winnerId);
+});
+
+test("assistant selection context requires host, current trusted reference and exact place", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc();
+  const host = "assistant-context-host";
+  const guest = "assistant-context-guest";
+  await group.set({status: "open", hostUid: host, version: 4, memberCount: 2, membershipRevision: 1, allReady: false});
+  await group.collection("members").doc(host).set({ready: false});
+  await group.collection("members").doc(guest).set({ready: false});
+  const session = db.collection("users").doc(host).collection("assistantSessions").doc("session-id");
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  await session.set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: session.id, generationId: ref.generationId, messageId: ref.messageId, placeId: "place-alpha", groupVersion: 4};
+  await group.collection("privatePreferences").doc(host).set({...prefs, halalRequired: true});
+  assert.deepEqual(await readAssistantSelectionContext(db, host, input), {groupVersion: 4, membershipRevision: 1, dietaryRevision: 0, generationRevision: 0, activationId: aiActivation, recommendationGenerationId: ref.generationId, recommendationMessageId: ref.messageId, halalRequired: true, hasUnknownDietaryRequirements: true});
+  await assert.rejects(readAssistantSelectionContext(db, null, input), {code: "unauthenticated"});
+  await assert.rejects(readAssistantSelectionContext(db, guest, input), {code: "permission-denied"});
+  await assert.rejects(readAssistantSelectionContext(db, "outsider", input), {code: "permission-denied"});
+  await assert.rejects(readAssistantSelectionContext(db, host, {...input, placeId: "place-other"}), {code: "failed-precondition"});
+  await assert.rejects(readAssistantSelectionContext(db, host, {...input, generationId: "old-generation"}), {code: "failed-precondition"});
+  await assert.rejects(readAssistantSelectionContext(db, host, {...input, groupVersion: 3}), {code: "failed-precondition"});
+  await group.collection("privatePreferences").doc(guest).set({...prefs, halalRequired: false});
+  assert.equal((await readAssistantSelectionContext(db, host, input)).hasUnknownDietaryRequirements, false);
+  const foreignSession = db.collection("users").doc(guest).collection("assistantSessions").doc("foreign-session");
+  await foreignSession.set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  await assert.rejects(readAssistantSelectionContext(db, host, {...input, sessionId: foreignSession.id}), {code: "failed-precondition"});
+  await group.update({memberCount: 1});
+  await assert.rejects(readAssistantSelectionContext(db, host, input), {code: "failed-precondition"});
+  await group.update({memberCount: 2, status: "closed"});
+  await assert.rejects(readAssistantSelectionContext(db, host, input), {code: "permission-denied"});
+  await group.update({status: "open"});
+  await session.update({expiresAt: Timestamp.fromMillis(Date.now() - 1)});
+  await assert.rejects(readAssistantSelectionContext(db, host, input), {code: "failed-precondition"});
+});
 
 test("selection enforces host, generation, idempotency and concurrent replacement", {skip: !emulatorEnabled}, async () => {
   const ref = db.collection("groups").doc();
@@ -790,6 +1011,47 @@ test("actual regeneration invalidates confirmed selection and allows a fresh sel
   assert.deepEqual((await ref.collection("voting").doc("current").get()).get("votes"), {});
 });
 
+test("only a successfully committed group generation removes an AI selection", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "ai-transition-host", "Host", {action: "create", name: "AI transition", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "ai-transition-guest", "Guest", {action: "join", code}, now);
+  for (const uid of ["ai-transition-host", "ai-transition-guest"]) await groupOperation(db, uid, "Member", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
+  const selected = ref.collection("voting").doc("current");
+  await selected.set({source: "assistant", selectionId: "ai-selection", state: "voting", votes: {"ai-transition-host": "yes"}});
+  const places = [{id: "placeA", displayName: {text: "Cafe"}, location: {latitude: 3, longitude: 101}, types: ["restaurant", "halal_restaurant"], primaryType: "restaurant", businessStatus: "OPERATIONAL", rating: 4, userRatingCount: 10}];
+  let changed = false;
+  const interrupted = {searchNearby: async () => {
+    if (!changed) {
+      changed = true;
+      await groupOperation(db, "ai-transition-host", "Host", {action: "preferences", groupId: ref.id, preferences: prefs}, now);
+    }
+    return {places};
+  }, searchText: async () => ({places: []})};
+  await assert.rejects(generateGroupRecommendations(db, ref.id, "ai-transition-host", {placesTransport: interrupted}));
+  assert.equal((await selected.get()).get("selectionId"), "ai-selection");
+  assert.deepEqual((await selected.get()).get("votes"), {"ai-transition-host": "yes"});
+  await generateGroupRecommendations(db, ref.id, "ai-transition-host", {placesTransport: {searchNearby: async () => ({places}), searchText: async () => ({places: []})}});
+  assert.equal((await selected.get()).exists, false);
+});
+
+test("membership changes atomically remove AI selections while idempotent joins preserve them", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "ai-member-host", "Host", {action: "create", name: "AI membership", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "ai-member-guest", "Guest", {action: "join", code}, now);
+  const voting = ref.collection("voting").doc("current");
+  const selection = {source: "assistant", selectionId: "ai-selection", votes: {"ai-member-host": "yes"}};
+  await voting.set(selection);
+  await groupOperation(db, "ai-member-guest", "Guest", {action: "join", code}, now);
+  assert.equal((await voting.get()).get("selectionId"), "ai-selection");
+  await groupOperation(db, "ai-member-third", "Third", {action: "join", code}, now);
+  assert.equal((await voting.get()).exists, false);
+  await voting.set(selection);
+  await groupOperation(db, "ai-member-third", "Third", {action: "leave", groupId: ref.id}, now);
+  assert.equal((await voting.get()).exists, false);
+});
+
 test("vote identity is authenticated and cannot be redirected by payload", {skip: !emulatorEnabled}, async () => {
   const ref = db.collection("groups").doc();
   await ref.set({status: "open", hostUid: "identity-host", version: 1, allReady: true, memberCount: 2, readyCount: 2});
@@ -864,4 +1126,240 @@ test("concurrent reopen and old confirmation cannot reconfirm the new round", {s
   const current = (await ref.collection("voting").doc("current").get()).data();
   assert.equal(current?.state, "voting"); assert.equal(current?.votingRound, 1);
   await assert.rejects(groupVoteOperation(db, "confirm-host", confirmation));
+});
+
+test("exported voting callable enforces feature configuration for AI status", {skip: !emulatorEnabled}, async () => {
+  const {groupVotingV1} = await import("../src/index.js");
+  const group = db.collection("groups").doc();
+  const uid = "callable-config-host";
+  await group.set({status: "open", hostUid: uid, memberCount: 2, membershipRevision: 1});
+  await group.collection("members").doc(uid).set({ready: false});
+  await group.collection("voting").doc("current").set({source: "assistant", activationId: aiActivation, selectionId: "selected-callable", placeId: "place-alpha", state: "voting", validationState: "valid", membershipRevision: 1, votes: {}});
+  const request = {auth: {uid, token: {}}, data: {action: "status", groupId: group.id}, rawRequest: {}};
+  const invoke = () => groupVotingV1.run(request as never);
+  await enableAssistant();
+  assert.deepEqual((await invoke()), {state: "valid", selection: {source: "assistant", selectionId: "selected-callable", placeId: "place-alpha", state: "voting", hasUnknownDietaryRequirements: false}});
+  await db.collection("systemConfig").doc("groupAssistantSelection").update({enabled: false});
+  await assert.rejects(invoke(), {code: "unavailable"});
+  await db.collection("systemConfig").doc("groupAssistantSelection").delete();
+  await assert.rejects(invoke(), {code: "unavailable"});
+  await db.collection("systemConfig").doc("groupAssistantSelection").set({schemaVersion: 1, enabled: true, activationId: "bad"});
+  await assert.rejects(invoke(), {code: "unavailable"});
+  await enableAssistant();
+});
+
+test("AI confirmation racing replacement never confirms the replacement", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc();
+  const uid = "ai-confirm-race-host"; const guest = "ai-confirm-race-guest";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, membershipRevision: 1});
+  for (const id of [uid, guest]) await group.collection("members").doc(id).set({ready: false});
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha", "place-bravo"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: 1, expectedSelectionId: null, requestId: "ai-confirm-race-select1"};
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  const first = await selectAssistantRestaurant(db, uid, input, details);
+  await group.collection("voting").doc("current").update({votes: {[uid]: "yes", [guest]: "yes"}});
+  const result = await Promise.allSettled([
+    groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: first.selectionId}, true),
+    selectAssistantRestaurant(db, uid, {...input, placeId: "place-bravo", expectedSelectionId: first.selectionId, requestId: "ai-confirm-race-select2"}, details),
+  ]);
+  assert.equal(result.filter((entry) => entry.status === "fulfilled").length, 1);
+  const current = (await group.collection("voting").doc("current").get()).data();
+  if (current?.selectionId === first.selectionId) {
+    assert.equal(current?.state, "confirmed");
+    assert.equal(current?.placeId, "place-alpha");
+  } else {
+    assert.equal(current?.state, "voting");
+    assert.equal(current?.placeId, "place-bravo");
+    assert.deepEqual(current?.votes, {});
+  }
+});
+
+test("AI vote racing replacement cannot carry votes to a different restaurant", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc(); const uid = "ai-vote-race-host"; const guest = "ai-vote-race-guest";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, membershipRevision: 1});
+  for (const id of [uid, guest]) await group.collection("members").doc(id).set({ready: false});
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha", "place-bravo"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: 1, expectedSelectionId: null, requestId: "ai-vote-race-select-01"};
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+  const first = await selectAssistantRestaurant(db, uid, input, details);
+  const results = await Promise.allSettled([
+    groupVoteOperation(db, guest, {action: "vote", groupId: group.id, selectionId: first.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: "ai-vote-race-request01"}, true),
+    selectAssistantRestaurant(db, uid, {...input, placeId: "place-bravo", expectedSelectionId: first.selectionId, requestId: "ai-vote-race-select-02"}, details),
+  ]);
+  assert.equal(results[1].status, "fulfilled");
+  const current = (await group.collection("voting").doc("current").get()).data();
+  assert.equal(current?.placeId, "place-bravo"); assert.notEqual(current?.selectionId, first.selectionId);
+  assert.deepEqual(current?.votes, {});
+});
+
+test("AI vote racing a halal requirement change cannot remain actionable without revalidation", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "ai-diet-race-host"; const guest = "ai-diet-race-guest";
+  const created = await groupOperation(db, uid, "Host", {action: "create", name: "Diet race", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const group = db.collection("groups").doc(created.groupId as string);
+  await groupOperation(db, guest, "Guest", {action: "join", code: (await group.get()).get("code")}, now);
+  await groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: {...prefs, halalRequired: false}}, now);
+  const g = (await group.get()).data();
+  assert.ok(g);
+  const selection = group.collection("voting").doc("current");
+  await selection.set({source: "assistant", activationId: aiActivation, selectionId: "ai-diet-race", placeId: "place-alpha", state: "voting", validationState: "valid", membershipRevision: g.membershipRevision ?? 0, votes: {}});
+  await Promise.allSettled([
+    groupVoteOperation(db, guest, {action: "vote", groupId: group.id, selectionId: "ai-diet-race", vote: "yes", expectedVoteRevision: 0, requestId: "ai-diet-vote-request01"}, true),
+    groupOperation(db, uid, "Host", {action: "preferences", groupId: group.id, preferences: prefs}, now),
+  ]);
+  assert.equal((await selection.get()).get("validationState"), "pending");
+  assert.equal((await readGroupSelectionStatus(db, uid, {action: "status", groupId: group.id}, true)).state, "pending");
+  await assert.rejects(groupVoteOperation(db, guest, {action: "vote", groupId: group.id, selectionId: "ai-diet-race", vote: "no", expectedVoteRevision: 0, requestId: "ai-diet-vote-request02"}, true), {code: "failed-precondition"});
+});
+
+test("AI selection cannot commit after membership changes during place validation", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "ai-joinrace-host"; const guest = "ai-joinrace-guest";
+  const created = await groupOperation(db, uid, "Host", {action: "create", name: "AI member race", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const group = db.collection("groups").doc(created.groupId as string);
+  await groupOperation(db, guest, "Guest", {action: "join", code: (await group.get()).get("code")}, now);
+  const version = (await group.get()).get("version");
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: version, expectedSelectionId: null, requestId: "ai-member-race-request01"};
+  await assert.rejects(selectAssistantRestaurant(db, uid, input, async (placeId) => {
+    await groupOperation(db, guest, "Guest", {action: "leave", groupId: group.id}, now);
+    return {placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: [], rating: null, googleMapsUri: null, photos: [], halalStatus: "halal_unknown"};
+  }), {code: "failed-precondition"});
+  assert.equal((await group.collection("voting").doc("current").get()).exists, false);
+});
+
+test("successful generation supersedes AI replacement, votes and confirmation performed while it runs", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "ai-genrace-host"; const guest = "ai-genrace-guest";
+  const created = await groupOperation(db, uid, "Host", {action: "create", name: "AI generation race", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const group = db.collection("groups").doc(created.groupId as string);
+  await groupOperation(db, guest, "Guest", {action: "join", code: (await group.get()).get("code")}, now);
+  for (const id of [uid, guest]) await groupOperation(db, id, "Member", {action: "preferences", groupId: group.id, preferences: prefs}, now);
+  const version = (await group.get()).get("version");
+  const reference = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha", "place-bravo"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: reference, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: version, expectedSelectionId: null, requestId: "ai-gen-race-select-001"};
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: ["halal_restaurant"], rating: null, googleMapsUri: null, photos: [], halalStatus: "google_listed_halal" as const});
+  const initial = await selectAssistantRestaurant(db, uid, input, details);
+  let started!: () => void; let release!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const places = [{id: "placeA", displayName: {text: "Cafe"}, location: {latitude: 3, longitude: 101}, types: ["restaurant", "halal_restaurant"], primaryType: "restaurant", businessStatus: "OPERATIONAL", rating: 4, userRatingCount: 10}];
+  let first = true;
+  const generation = generateGroupRecommendations(db, group.id, uid, {placesTransport: {searchNearby: async () => {
+    if (first) {
+      first = false; started(); await gate;
+    } return {places};
+  }, searchText: async () => ({places: []})}});
+  await entered;
+  const replacement = await selectAssistantRestaurant(db, uid, {...input, placeId: "place-bravo", expectedSelectionId: initial.selectionId, requestId: "ai-gen-race-select-002"}, details);
+  for (const id of [uid, guest]) await groupVoteOperation(db, id, {action: "vote", groupId: group.id, selectionId: replacement.selectionId, vote: "yes", expectedVoteRevision: 0, requestId: `ai-gen-vote-${id}`}, true);
+  await groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: replacement.selectionId}, true);
+  release();
+  await generation;
+  assert.equal((await group.collection("voting").doc("current").get()).exists, false);
+  await assert.rejects(groupVoteOperation(db, uid, {action: "confirm", groupId: group.id, selectionId: replacement.selectionId}, true), {code: "failed-precondition"});
+});
+
+for (const membershipAction of ["join", "leave"] as const) {
+  for (const votingAction of ["vote", "confirm"] as const) {
+    test(`AI ${votingAction} racing member ${membershipAction} never remains actionable`, {skip: !emulatorEnabled}, async () => {
+      await enableAssistant();
+      const uid = `ai-${membershipAction}-${votingAction}-host`; const guest = `ai-${membershipAction}-${votingAction}-guest`;
+      const third = `ai-${membershipAction}-${votingAction}-third`;
+      const created = await groupOperation(db, uid, "Host", {action: "create", name: "AI membership race", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+      const group = db.collection("groups").doc(created.groupId as string);
+      const code = (await group.get()).get("code");
+      await groupOperation(db, guest, "Guest", {action: "join", code}, now);
+      const revision = (await group.get()).get("membershipRevision") ?? 0;
+      await group.collection("voting").doc("current").set({source: "assistant", activationId: aiActivation, selectionId: "ai-member-race", placeId: "place-alpha", state: "voting", validationState: "valid", membershipRevision: revision, votes: {[uid]: "yes", [guest]: "yes"}});
+      const voting = votingAction === "vote" ? {action: "vote", groupId: group.id, selectionId: "ai-member-race", vote: "no", expectedVoteRevision: 0, requestId: "ai-member-vote-request1"} : {action: "confirm", groupId: group.id, selectionId: "ai-member-race"};
+      const membership = membershipAction === "join" ? groupOperation(db, third, "Third", {action: "join", code}, now) : groupOperation(db, guest, "Guest", {action: "leave", groupId: group.id}, now);
+      const results = await Promise.allSettled([groupVoteOperation(db, uid, voting, true), membership]);
+      assert.equal(results[1].status, "fulfilled");
+      assert.equal((await group.collection("voting").doc("current").get()).exists, false);
+      await assert.rejects(groupVoteOperation(db, uid, voting, true), {code: "failed-precondition"});
+    });
+  }
+}
+
+test("AI selection started before a successful group generation cannot commit afterward", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "ai-fence-host"; const guest = "ai-fence-guest";
+  const created = await groupOperation(db, uid, "Host", {action: "create", name: "Generation fence", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const group = db.collection("groups").doc(created.groupId as string);
+  await groupOperation(db, guest, "Guest", {action: "join", code: (await group.get()).get("code")}, now);
+  for (const id of [uid, guest]) await groupOperation(db, id, "Member", {action: "preferences", groupId: group.id, preferences: prefs}, now);
+  const version = (await group.get()).get("version");
+  const reference = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  await db.collection("users").doc(uid).collection("assistantSessions").doc("session-id").set({lastRecommendation: reference, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const input = {action: "selectAssistant", groupId: group.id, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: version, expectedSelectionId: null, requestId: "ai-genfence-request001"};
+  const places = [{id: "placeA", displayName: {text: "Cafe"}, location: {latitude: 3, longitude: 101}, types: ["restaurant", "halal_restaurant"], primaryType: "restaurant", businessStatus: "OPERATIONAL", rating: 4, userRatingCount: 10}];
+  await assert.rejects(selectAssistantRestaurant(db, uid, input, async (placeId) => {
+    await generateGroupRecommendations(db, group.id, uid, {placesTransport: {searchNearby: async () => ({places}), searchText: async () => ({places: []})}});
+    return {placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: ["halal_restaurant"], rating: null, googleMapsUri: null, photos: [], halalStatus: "google_listed_halal"};
+  }), {code: "aborted"});
+  assert.equal((await group.collection("voting").doc("current").get()).exists, false);
+  assert.equal((await group.collection("internal").doc("assistantValidity").get()).get("generationRevision"), 1);
+});
+
+test("group recommendations respect the current AI selection and its confirmation", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const group = db.collection("groups").doc(); const uid = "cross-source-host";
+  await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, readyCount: 2, allReady: true, membershipRevision: 1});
+  await group.collection("members").doc(uid).set({ready: true});
+  await group.collection("members").doc("cross-source-guest").set({ready: true});
+  await group.collection("recommendations").doc("current").set({state: "ready", groupVersion: 1, generationId: "group-gen", mainPlaceIds: ["place-alpha", "place-bravo"], alternativePlaceIds: []});
+  const selection = group.collection("voting").doc("current");
+  await selection.set({source: "assistant", activationId: aiActivation, selectionId: "ai-selected", placeId: "place-alpha", state: "voting", validationState: "valid", membershipRevision: 1, votes: {[uid]: "yes"}});
+  const request = {action: "select", groupId: group.id, placeId: "place-alpha", generationId: "group-gen", groupVersion: 1, expectedSelectionId: null, requestId: "cross-source-request-01"};
+  await assert.rejects(selectGroupRestaurant(db, uid, request), {code: "aborted"});
+  assert.equal((await selectGroupRestaurant(db, uid, {...request, expectedSelectionId: "ai-selected"})).selectionId, "ai-selected");
+  assert.equal((await selection.get()).get("source"), "assistant");
+  assert.deepEqual((await selection.get()).get("votes"), {[uid]: "yes"});
+  await selection.update({state: "confirmed"});
+  await assert.rejects(selectGroupRestaurant(db, uid, {...request, placeId: "place-bravo", expectedSelectionId: "ai-selected"}), {code: "failed-precondition"});
+  assert.equal((await selection.get()).get("selectionId"), "ai-selected");
+  await selection.update({state: "voting"});
+  const replaced = await selectGroupRestaurant(db, uid, {...request, placeId: "place-bravo", expectedSelectionId: "ai-selected"});
+  assert.notEqual(replaced.selectionId, "ai-selected");
+  assert.deepEqual((await selection.get()).get("votes"), {});
+});
+
+
+test("assistant context is host-only and tied to the current displayed turn", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "context-contract-host"; const guest = "context-contract-guest";
+  const group = db.collection("groups").doc();
+  await group.set({status: "open", hostUid: uid, version: 4, memberCount: 2, membershipRevision: 1});
+  for (const id of [uid, guest]) await group.collection("members").doc(id).set({ready: false});
+  await group.collection("privatePreferences").doc(uid).set({halalRequired: false});
+  const session = db.collection("users").doc(uid).collection("assistantSessions").doc("session-id");
+  const reference = {kind: "recommendation_reference", version: 1, generationId: "gen-id", messageId: "msg-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  await session.set({revision: 8, lastRecommendation: reference, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const request = {action: "assistantContext", groupId: group.id, sessionId: "session-id", sessionRevision: 8, placeId: "place-alpha"};
+  const details = async () => null;
+  assert.deepEqual(await assistantVotingOperation(db, uid, request, true, details), {generationId: "gen-id", messageId: "msg-id", groupVersion: 4, hasUnknownDietaryRequirements: true, confirmed: false});
+  const voting = group.collection("voting").doc("current");
+  await voting.set({source: "assistant", state: "confirmed", activationId: aiActivation, validationState: "valid", membershipRevision: 0});
+  assert.equal((await assistantVotingOperation(db, uid, request, true, details) as {confirmed: boolean}).confirmed, false);
+  await voting.update({membershipRevision: 1});
+  assert.equal((await assistantVotingOperation(db, uid, request, true, details) as {confirmed: boolean}).confirmed, true);
+  await assert.rejects(assistantVotingOperation(db, null, request, true, details), {code: "unauthenticated"});
+  await assert.rejects(assistantVotingOperation(db, guest, request, true, details));
+  await assert.rejects(assistantVotingOperation(db, uid, {...request, placeId: "place-other"}, true, details), {code: "failed-precondition"});
+  await session.update({revision: 9});
+  await assert.rejects(assistantVotingOperation(db, uid, request, true, details), {code: "failed-precondition"});
+  await db.collection("systemConfig").doc("groupAssistantSelection").update({enabled: false});
+  await assert.rejects(assistantVotingOperation(db, uid, {...request, sessionRevision: 9}, true, details), {code: "unavailable"});
+  await enableAssistant();
 });

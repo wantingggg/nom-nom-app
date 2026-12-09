@@ -68,6 +68,8 @@ class SelectedRestaurantCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const Text('Restaurant details unavailable.'),
+                  if (selection['source'] == 'assistant')
+                    const Text('AI Suggested'),
                   ?voting,
                 ],
               ),
@@ -113,6 +115,7 @@ class SelectedRestaurantCard extends StatelessWidget {
               1000
         : null;
     final score = card['matchPercent'];
+    final aiSuggested = selection['source'] == 'assistant';
     final safePhoto =
         restaurant.photoName != null &&
         safePhotoSourceUri(restaurant.photoGoogleMapsUri) != null &&
@@ -199,7 +202,18 @@ class SelectedRestaurantCard extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                if (score is num &&
+                                if (aiSuggested)
+                                  const Text(
+                                    'AI Suggested',
+                                    style: TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppTheme.brown,
+                                    ),
+                                  ),
+                                if (!aiSuggested &&
+                                    score is num &&
                                     score.isFinite &&
                                     score >= 0 &&
                                     score <= 100) ...[
@@ -375,6 +389,7 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
   Timer? retryTimer;
   bool retrying = false;
   bool sessionValid = true;
+  String? pendingSelectionId;
   String recoveryMessage = 'Unable to check the selection. Retrying...';
   String? detailsKey;
   Future<Map<String, dynamic>>? details;
@@ -403,7 +418,15 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
       retrying = true;
       try {
         final status = await widget.service.selectionStatus(widget.groupId);
-        if (mounted && sessionValid && status['state'] != 'stale') {
+        if (mounted && sessionValid && status['state'] == 'pending') {
+          retryTimer?.cancel();
+          retryTimer = null;
+          setState(() {
+            pendingSelectionId = status['selectionId'] as String?;
+            recoveryMessage =
+                'Dietary requirements changed. Validate this restaurant before voting.';
+          });
+        } else if (mounted && sessionValid && status['state'] != 'stale') {
           retryTimer?.cancel();
           retryTimer = null;
           setState(
@@ -429,7 +452,9 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
         }
         // Keep the selection hidden and retry; denial is never treated as absent.
       } finally {
-        retrying = false;
+        if (mounted && sessionValid) {
+          setState(() => retrying = false);
+        }
       }
     });
   }
@@ -440,18 +465,59 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
     return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: stream,
       builder: (context, snapshot) {
-        if (snapshot.hasError) scheduleRecovery();
+        if (snapshot.hasError && pendingSelectionId == null) scheduleRecovery();
         if (snapshot.hasError) {
-          return Text(recoveryMessage, style: AppTheme.splashDescription);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(recoveryMessage, style: AppTheme.splashDescription),
+              if (pendingSelectionId != null)
+                TextButton(
+                  onPressed: retrying
+                      ? null
+                      : () async {
+                          setState(() => retrying = true);
+                          try {
+                            await widget.service.revalidateAssistant(
+                              widget.groupId,
+                              pendingSelectionId!,
+                            );
+                            if (mounted && sessionValid) {
+                              setState(() {
+                                pendingSelectionId = null;
+                                stream = widget.service
+                                    .selection(widget.groupId)
+                                    .map((event) => event);
+                              });
+                            }
+                          } catch (_) {
+                            if (mounted && sessionValid) {
+                              setState(
+                                () => recoveryMessage =
+                                    'Unable to validate this restaurant. Please try again.',
+                              );
+                            }
+                          } finally {
+                            if (mounted && sessionValid) {
+                              setState(() => retrying = false);
+                            }
+                          }
+                        },
+                  child: const Text('Retry validation'),
+                ),
+            ],
+          );
         }
         if (!snapshot.hasData || snapshot.data!.metadata.isFromCache) {
           return const Text('Checking selected restaurant...');
         }
         final selection = snapshot.data!.data();
+        final isAssistant = selection?['source'] == 'assistant';
         if (selection == null ||
-            selection['groupVersion'] != widget.groupVersion ||
+            (!isAssistant &&
+                selection['groupVersion'] != widget.groupVersion) ||
             selection['selectionId'] is! String ||
-            selection['generationId'] is! String ||
+            (!isAssistant && selection['generationId'] is! String) ||
             selection['placeId'] is! String ||
             (selection['state'] != 'voting' &&
                 selection['state'] != 'confirmed')) {
@@ -461,7 +527,13 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
             '${selection['selectionId']}:${selection['generationId']}:${widget.groupVersion}';
         if (detailsKey != key) {
           detailsKey = key;
-          details = widget.service.recommendations('read', widget.groupId);
+          details = isAssistant
+              ? widget.service.readAssistantPlace(
+                  widget.groupId,
+                  selection['selectionId'] as String,
+                  selection['placeId'] as String,
+                )
+              : widget.service.recommendations('read', widget.groupId);
         }
         return FutureBuilder<Map<String, dynamic>>(
           key: ValueKey(key),
@@ -473,20 +545,25 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
             if (response.hasError) {
               return TextButton(
                 onPressed: () => setState(() {
-                  details = widget.service.recommendations(
-                    'read',
-                    widget.groupId,
-                  );
+                  details = isAssistant
+                      ? widget.service.readAssistantPlace(
+                          widget.groupId,
+                          selection['selectionId'] as String,
+                          selection['placeId'] as String,
+                        )
+                      : widget.service.recommendations('read', widget.groupId);
                 }),
                 child: const Text('Unable to load restaurant. Try again'),
               );
             }
             if (!response.hasData) return const Text('Loading restaurant...');
-            final card = selectedRecommendationCard(
-              selection,
-              response.data!,
-              widget.groupVersion,
-            );
+            final card = isAssistant
+                ? <String, dynamic>{'details': response.data!['details']}
+                : selectedRecommendationCard(
+                    selection,
+                    response.data!,
+                    widget.groupVersion,
+                  );
             if (card == null) return const SizedBox.shrink();
             return SelectedRestaurantCard(
               selection: selection,

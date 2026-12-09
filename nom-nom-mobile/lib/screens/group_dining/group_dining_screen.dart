@@ -1089,9 +1089,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
                         );
                       },
                     ),
-                    if (ready &&
-                        matchState == 'ready' &&
-                        group['version'] is int) ...[
+                    if (group['version'] is int) ...[
                       const SizedBox(height: 18),
                       GroupSelectedRestaurant(
                         key: ValueKey(

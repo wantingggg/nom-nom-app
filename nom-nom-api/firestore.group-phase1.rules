@@ -28,12 +28,23 @@ service cloud.firestore {
         allow get: if documentId == 'current' && member()
           && get(/databases/$(database)/documents/groups/$(groupId)).data.status == 'open'
           && (!exists(/databases/$(database)/documents/groups/$(groupId)/voting/current) || (
-          get(/databases/$(database)/documents/groups/$(groupId)).data.allReady == true
+          ((resource.data.get('source', 'group_recommendation') == 'assistant'
+          && exists(/databases/$(database)/documents/systemConfig/groupAssistantSelection)
+          && get(/databases/$(database)/documents/systemConfig/groupAssistantSelection).data.get('schemaVersion', 0) == 1
+          && get(/databases/$(database)/documents/systemConfig/groupAssistantSelection).data.get('enabled', false) == true
+          && get(/databases/$(database)/documents/systemConfig/groupAssistantSelection).data.get('activationId', '') is string
+          && get(/databases/$(database)/documents/systemConfig/groupAssistantSelection).data.get('activationId', '').matches('^[A-Za-z0-9_-]{16,100}$')
+          && resource.data.activationId == get(/databases/$(database)/documents/systemConfig/groupAssistantSelection).data.activationId
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.memberCount >= 2
+          && resource.data.validationState == 'valid'
+          && resource.data.membershipRevision == get(/databases/$(database)/documents/groups/$(groupId)).data.get('membershipRevision', 0))
+          || ((resource.data.get('source', 'group_recommendation') == 'group_recommendation')
+          && get(/databases/$(database)/documents/groups/$(groupId)).data.allReady == true
           && get(/databases/$(database)/documents/groups/$(groupId)).data.memberCount >= 2
           && resource.data.groupVersion == get(/databases/$(database)/documents/groups/$(groupId)).data.version
           && get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.state == 'ready'
           && resource.data.generationId == get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.generationId
-          && resource.data.groupVersion == get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.groupVersion));
+          && resource.data.groupVersion == get(/databases/$(database)/documents/groups/$(groupId)/recommendations/current).data.groupVersion))));
         allow list, write: if false;
       }
     }

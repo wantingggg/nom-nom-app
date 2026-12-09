@@ -2,6 +2,7 @@
 import {randomUUID} from "node:crypto";
 import {FieldValue, Firestore} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
+import {assistantFeatureEpoch} from "./assistant-feature.js";
 
 /** Select an entry from the current committed recommendation generation. */
 export async function selectGroupRestaurant(db: Firestore, uid: string | null, input: unknown) {
@@ -34,6 +35,27 @@ export async function selectGroupRestaurant(db: Firestore, uid: string | null, i
       throw new HttpsError("invalid-argument", "Restaurant is not in the current recommendations.");
     }
     const current = currentSnap.data();
+    if (current?.source === "assistant") {
+      const config = (await tx.get(db.collection("systemConfig").doc("groupAssistantSelection"))).data();
+      const activationId = config?.activationId;
+      const activeAssistant = config?.schemaVersion === 1 && config.enabled === true &&
+        typeof activationId === "string" && /^[A-Za-z0-9_-]{16,100}$/.test(activationId) &&
+        current.activationId === activationId && current.validationState === "valid" &&
+        current.membershipRevision === (g.membershipRevision ?? 0) && ["voting", "confirmed"].includes(current.state);
+      if (activeAssistant) {
+        if (data.expectedSelectionId !== current.selectionId) throw new HttpsError("aborted", "Selection changed. Please refresh.");
+        if (current.placeId === data.placeId) return {selectionId: current.selectionId, generationId: rec.generationId, groupVersion: g.version};
+        if (current.state === "confirmed") throw new HttpsError("failed-precondition", "Reopen voting before changing the confirmed restaurant.");
+      } else if (data.expectedSelectionId !== null) {
+        throw new HttpsError("aborted", "Selection changed. Please refresh.");
+      }
+      if (activeAssistant) {
+        tx.set(selection, {selectionId, placeId: data.placeId, generationId: rec.generationId,
+          groupVersion: g.version, state: "voting", votes: {}, selectedAt: FieldValue.serverTimestamp(),
+          confirmedAt: null, votingRound: 0, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
+        return {selectionId, generationId: rec.generationId, groupVersion: g.version};
+      }
+    }
     const sameContext = current?.groupVersion === g.version && current?.generationId === rec.generationId;
     if (sameContext && current && current.requestId === data.requestId) {
       if (current.placeId !== data.placeId || current.expectedSelectionId !== data.expectedSelectionId) throw new HttpsError("already-exists", "Request ID was already used.");
@@ -49,7 +71,7 @@ export async function selectGroupRestaurant(db: Firestore, uid: string | null, i
 }
 
 /** Apply an authenticated vote or confirm the current selection. */
-export async function groupVoteOperation(db: Firestore, uid: string | null, input: unknown) {
+export async function groupVoteOperation(db: Firestore, uid: string | null, input: unknown, assistantEnabled = false) {
   if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid voting request.");
   const data = input as Record<string, unknown>;
@@ -74,11 +96,18 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
     if (g?.status !== "open" || !memberSnap.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     const rec = recSnap.data();
     const current = selectionSnap.data();
-    if (!current || !Number.isSafeInteger(g.memberCount) || g.memberCount < 2 || g.readyCount !== g.memberCount || g.allReady !== true ||
-        rec?.state !== "ready" || rec.groupVersion !== g.version || current.groupVersion !== g.version ||
-        current.generationId !== rec.generationId || current.selectionId !== data.selectionId ||
-        !Array.isArray(rec.mainPlaceIds) || !Array.isArray(rec.alternativePlaceIds) ||
-        ![...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(current.placeId)) {
+    const activationId = current?.source === "assistant" && assistantEnabled ? await assistantFeatureEpoch(db, tx) : null;
+    const assistantValid = assistantEnabled && current?.source === "assistant" && current.validationState === "valid" &&
+      current.activationId === activationId && activationId !== null &&
+      Number.isSafeInteger(g.membershipRevision ?? 0) && (g.membershipRevision ?? 0) >= 0 &&
+      current.membershipRevision === (g.membershipRevision ?? 0) &&
+      typeof current.placeId === "string" && /^[A-Za-z0-9_-]{5,300}$/.test(current.placeId);
+    const groupValid = current && (current.source === undefined || current.source === "group_recommendation") && g.readyCount === g.memberCount && g.allReady === true &&
+      rec?.state === "ready" && rec.groupVersion === g.version && current.groupVersion === g.version &&
+      current.generationId === rec.generationId && Array.isArray(rec.mainPlaceIds) && Array.isArray(rec.alternativePlaceIds) &&
+      [...rec.mainPlaceIds, ...rec.alternativePlaceIds].includes(current.placeId);
+    if (!current || !Number.isSafeInteger(g.memberCount) || g.memberCount < 2 ||
+        current.selectionId !== data.selectionId || (!assistantValid && !groupValid)) {
       throw new HttpsError("failed-precondition", "Selection is unavailable or out of date.");
     }
     const round = current.votingRound ?? 0;
@@ -114,7 +143,7 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
     if (current.state === "confirmed") return {selectionId: current.selectionId, state: "confirmed"};
     if (current.state !== "voting") throw new HttpsError("failed-precondition", "Voting is closed.");
     const members = await tx.get(group.collection("members"));
-    if (members.size !== g.memberCount || members.docs.some((member) => member.data().ready !== true)) throw new HttpsError("failed-precondition", "Group membership or readiness changed.");
+    if (members.size !== g.memberCount || (!assistantValid && members.docs.some((member) => member.data().ready !== true))) throw new HttpsError("failed-precondition", "Group membership or readiness changed.");
     const votes = current.votes ?? {};
     const values = members.docs.map((member) => votes[member.id]);
     if (values.some((value) => value !== "yes" && value !== "no") || values.filter((value) => value === "yes").length <= members.size / 2) {
@@ -126,7 +155,7 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
 }
 
 /** Return only authorized current-selection status; stale contents remain private. */
-export async function readGroupSelectionStatus(db: Firestore, uid: string | null, input: unknown) {
+export async function readGroupSelectionStatus(db: Firestore, uid: string | null, input: unknown, assistantEnabled = false) {
   if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid request.");
   const data = input as Record<string, unknown>;
@@ -139,6 +168,20 @@ export async function readGroupSelectionStatus(db: Firestore, uid: string | null
     const rec = recSnap.data();
     const selected = selectedSnap.data();
     if (!selected) return {state: "none"};
+    if (selected.source === "assistant") {
+      if (!assistantEnabled) throw new HttpsError("unavailable", "Assistant group selection is unavailable.");
+      const activationId = await assistantFeatureEpoch(db, tx);
+      if (selected.activationId !== activationId) return {state: "stale"};
+      const membershipValid = Number.isSafeInteger(g.memberCount) && g.memberCount >= 2 &&
+        Number.isSafeInteger(g.membershipRevision ?? 0) && (g.membershipRevision ?? 0) >= 0 &&
+        selected.membershipRevision === (g.membershipRevision ?? 0);
+      if (membershipValid && selected.validationState === "pending" && typeof selected.selectionId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(selected.selectionId)) return {state: "pending", selectionId: selected.selectionId};
+      if (!membershipValid || selected.validationState !== "valid" ||
+          typeof selected.selectionId !== "string" || typeof selected.placeId !== "string" ||
+          !/^[A-Za-z0-9_-]{5,300}$/.test(selected.placeId) || !["voting", "confirmed"].includes(selected.state)) return {state: "stale"};
+      return {state: "valid", selection: {source: "assistant", selectionId: selected.selectionId, placeId: selected.placeId,
+        state: selected.state, hasUnknownDietaryRequirements: selected.hasUnknownDietaryRequirements === true}};
+    }
     if (g.allReady !== true || !Number.isSafeInteger(g.memberCount) || g.memberCount < 2 || g.readyCount !== g.memberCount ||
         rec?.state !== "ready" || rec.groupVersion !== g.version || selected.groupVersion !== g.version || selected.generationId !== rec.generationId ||
         !Array.isArray(rec.mainPlaceIds) || !Array.isArray(rec.alternativePlaceIds) ||

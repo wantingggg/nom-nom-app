@@ -73,6 +73,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _showMap = false;
   int _shellSession = 0;
   bool _profilePreferencesChanged = false;
+  final ValueNotifier<int?> _shellSelectionRequest = ValueNotifier(null);
+  final ValueNotifier<int> _assistantRefresh = ValueNotifier(0);
   final ValueNotifier<int> _favouritesRefresh = ValueNotifier(0);
   final ValueNotifier<int> _directoryFavouritesRefresh = ValueNotifier(0);
   static const double _textSearchMetroRadiusKm = 25;
@@ -278,6 +280,8 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _authSubscription?.cancel();
+    _shellSelectionRequest.dispose();
+    _assistantRefresh.dispose();
     _favouritesRefresh.dispose();
     _directoryFavouritesRefresh.dispose();
     _directoryController.dispose();
@@ -1266,8 +1270,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final topInset = MediaQuery.paddingOf(context).top;
 
     return PersistentNavigationShell(
+      selectionRequest: _shellSelectionRequest,
       key: ValueKey(_shellSession),
       onDestinationChanged: (previous, next) {
+        if (next == 2) _assistantRefresh.value++;
         if (next == 3) _favouritesRefresh.value++;
         if (next == 0) {
           _directoryFavouritesRefresh.value++;
@@ -1282,6 +1288,8 @@ class _HomeScreenState extends State<HomeScreen> {
       assistantBuilder: (_) => AssistantScreen(
         embedded: true,
         sharedDirectory: _directoryController,
+        onOpenGroup: () => _shellSelectionRequest.value = 1,
+        refreshSignal: _assistantRefresh,
       ),
       favouritesBuilder: (_) => FavouritesScreen(
         embedded: true,

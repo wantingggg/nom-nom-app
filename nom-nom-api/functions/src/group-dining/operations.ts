@@ -139,7 +139,8 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       }
       const ref = db.collection("groups").doc(id);
-      const [snapshot, member] = await tx.getAll(ref, ref.collection("members").doc(uid));
+      const votingRef = ref.collection("voting").doc("current");
+      const [snapshot, member, voting] = await tx.getAll(ref, ref.collection("members").doc(uid), votingRef);
       const group = snapshot.data();
       if (!active(group) || group?.code !== code) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
       if (existing && existing !== id) throw new HttpsError("failed-precondition", "Leave your active group first.");
@@ -148,6 +149,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         return {groupId: id};
       }
       if (group.memberCount >= maxMembers) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
+      if (voting.data()?.source === "assistant") tx.delete(votingRef);
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
       tx.set(membership, {groupId: id});
       tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1,
@@ -159,7 +161,9 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
   const ref = db.collection("groups").doc(id);
   const memberRef = ref.collection("members").doc(uid);
   return db.runTransaction(async (tx) => {
+    const votingRef = ref.collection("voting").doc("current");
     const [snapshot, member] = await tx.getAll(ref, memberRef);
+    const voting = action === "leave" ? await tx.get(votingRef) : null;
     const group = snapshot.data();
     if (!active(group) || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     if (action === "preferences") {
@@ -169,7 +173,18 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       } catch (_) {
         throw new HttpsError("invalid-argument", "Please check your dining preferences.");
       }
-      tx.set(ref.collection("privatePreferences").doc(uid), preferences);
+      const preferencesRef = ref.collection("privatePreferences").doc(uid);
+      const validityRef = ref.collection("internal").doc("assistantValidity");
+      const [previousPreferences, selection, validity] = await tx.getAll(preferencesRef, votingRef, validityRef);
+      const previousHalal = previousPreferences.data()?.halalRequired;
+      const halalChanged = previousHalal !== preferences.halalRequired;
+      const revision = validity.data()?.dietaryRevision ?? 0;
+      if (!Number.isSafeInteger(revision) || revision < 0) throw new HttpsError("failed-precondition", "Dietary context is unavailable.");
+      if (halalChanged && selection.data()?.source === "assistant") {
+        tx.update(votingRef, {validationState: "pending"});
+      }
+      if (halalChanged) tx.set(validityRef, {dietaryRevision: revision + 1}, {merge: true});
+      tx.set(preferencesRef, preferences);
       tx.update(memberRef, {ready: true, version: (member.data()?.version ?? 0) + 1});
       const readyCount = group.readyCount + (member.data()?.ready === true ? 0 : 1);
       tx.update(ref, {readyCount, allReady: readyCount === group.memberCount, version: group.version + 1});
@@ -193,6 +208,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         tx.delete(ref.collection("recommendations").doc("current"));
         tx.delete(ref.collection("voting").doc("current"));
       } else {
+        if (voting?.data()?.source === "assistant") tx.delete(votingRef);
         tx.delete(memberRef);
         tx.delete(ref.collection("privatePreferences").doc(uid));
         const memberCount = group.memberCount - 1;

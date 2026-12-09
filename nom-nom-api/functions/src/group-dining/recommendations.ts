@@ -40,12 +40,17 @@ export async function generateGroupRecommendations(
     }, {...dependencies, loadProfile: async () => ({exists: false, data: null})});
     const response = toPublicRecommendationResponse(internal);
     await db.runTransaction(async (tx) => {
-      const [group, result] = await tx.getAll(ref, resultRef);
+      const votingRef = ref.collection("voting").doc("current");
+      const [group, result, voting] = await tx.getAll(ref, resultRef, votingRef);
       const current = group.data();
       if (current?.status !== "open" || current.hostUid !== uid || current.version !== snapshot.version ||
           current.allReady !== true || current.memberCount < 2 || result.data()?.token !== token) {
         throw new HttpsError("aborted", "Group changed. Please try again.");
       }
+      // A successful new group generation supersedes an AI decision atomically.
+      // Do not remove it when generation merely starts or fails.
+      if (voting.data()?.source === "assistant") tx.delete(votingRef);
+      tx.set(ref.collection("internal").doc("assistantValidity"), {generationRevision: FieldValue.increment(1)}, {merge: true});
       tx.set(resultRef, {state: "ready", generationId: token, groupVersion: snapshot.version, membershipRevision: snapshot.membershipRevision, status: response.status,
         mainPlaceIds: response.mainResults.map((item) => item.restaurant.placeId),
         alternativePlaceIds: response.alternatives.map((item) => item.restaurant.placeId),
