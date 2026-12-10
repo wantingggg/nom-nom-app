@@ -416,6 +416,10 @@ class MemorySessions implements AssistantSessionRepository {
     return this.value === null ? [] : [structuredClone(this.value)];
   }
 
+  async listPage(_userId: string, current: Date): Promise<{sessions: AssistantSessionRecord[]; nextCursor: string | null}> {
+    return {sessions: this.value && this.value.expiresAt > current ? [structuredClone(this.value)] : [], nextCursor: null};
+  }
+
   async loadMessages(): Promise<Array<{
     role: "user" | "assistant";
     text: string;
@@ -465,6 +469,7 @@ class MemorySessions implements AssistantSessionRepository {
     this.commits.push(structuredClone(commit));
     this.value = {
       ...this.value,
+      ...(this.value.title ? {title: this.value.title} : this.value.revision === 0 ? {title: commit.userMessage.trim().replace(/\s+/g, " ").slice(0, 60)} : {}),
       revision: this.value.revision + 1,
       state: structuredClone(commit.state),
       lastRecommendation: structuredClone(commit.lastRecommendation),
@@ -474,10 +479,29 @@ class MemorySessions implements AssistantSessionRepository {
     return structuredClone(this.value);
   }
 
+  async rename(_uid: string, _id: string, title: string, current: Date): Promise<AssistantSessionRecord> {
+    if (!this.value || this.value.expiresAt <= current) throw new Error("missing");
+    this.value = {...this.value, title};
+    return structuredClone(this.value);
+  }
+
   async delete(): Promise<boolean> {
     if (this.value === null) return false;
     this.value = null;
     return true;
+  }
+
+  // Message paging is exercised against the real repository in the emulator tests.
+  async loadTurnRange(): Promise<never> {
+    throw new Error("loadTurnRange is not used by these tests.");
+  }
+
+  async loadLegacySegment(): Promise<never> {
+    throw new Error("loadLegacySegment is not used by these tests.");
+  }
+
+  async loadMessagesByIds(): Promise<never> {
+    throw new Error("loadMessagesByIds is not used by these tests.");
   }
 }
 
@@ -1420,4 +1444,26 @@ test("persisted chats can be listed and resumed after an app restart", async () 
     assert.equal(resumed.lastRecommendation, null);
     assert.equal(resumed.recommendationRefreshRequired, true);
   }
+});
+
+test("title derives from first message and rename preserves retention and later turns", async () => {
+  const setup = dependencies([interpretation(), interpretation()], new MockPlaces([place("outlet")]));
+  const created = await setup.sessions.create("user-1", now);
+  const first = await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: created.revision,
+    message: "  Recommend   something  ", origin,
+  }, setup.dependencies);
+  assert.ok("session" in first);
+  if ("session" in first) assert.equal(first.session.title, "Recommend something");
+  const originalExpiry = setup.sessions.value!.expiresAt.getTime();
+  const renamed = await orchestrateAssistantTurn("user-1", {
+    action: "rename_chat", sessionId, title: "  Favourite lunch  ",
+  }, setup.dependencies);
+  assert.equal(renamed.status, "session_renamed");
+  if (renamed.status === "session_renamed") assert.equal(renamed.session.title, "Favourite lunch");
+  assert.equal(setup.sessions.value!.expiresAt.getTime(), originalExpiry);
+  await orchestrateAssistantTurn("user-1", {
+    action: "turn", sessionId, expectedRevision: 1, message: "More", origin,
+  }, setup.dependencies);
+  assert.equal(setup.sessions.value!.title, "Favourite lunch");
 });

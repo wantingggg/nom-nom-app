@@ -50,9 +50,15 @@ test("Firestore writer associates a new reference once and preserves it across t
   userMessage: "hello", assistantMessage: "ready", responseKind: "recommendation", now};
   await repository.commit("user", "session", commit);
   assert.equal(writes[1].id, "message-1");
+  assert.equal(stored.messageSequenceStartRevision, 1);
+  assert.deepEqual([writes[0].value.turnRevision, writes[0].value.turnPart], [1, 0]);
+  assert.deepEqual([writes[1].value.turnRevision, writes[1].value.turnPart], [1, 1]);
   assert.deepEqual(stored.lastRecommendation, reference);
   await repository.commit("user", "session", {...commit, expectedRevision: 1});
   assert.notEqual(writes[3].id, "message-1");
+  assert.equal(stored.messageSequenceStartRevision, 1);
+  assert.deepEqual([writes[2].value.turnRevision, writes[2].value.turnPart], [2, 0]);
+  assert.deepEqual([writes[3].value.turnRevision, writes[3].value.turnPart], [2, 1]);
   assert.deepEqual(stored.lastRecommendation, reference);
   assert.equal(writes[1].value.recommendationGenerationId, "generation-1");
   const followupReference = {placeId: "place-one", generationId: "generation-1", recommendationMessageId: "message-1"};
@@ -61,6 +67,10 @@ test("Firestore writer associates a new reference once and preserves it across t
   assert.deepEqual(writes[5].value.followupReference, followupReference);
   await assert.rejects(repository.commit("user", "session", {...commit, expectedRevision: 3,
     responseKind: "explanation", followupReference: {...followupReference, placeId: "other-place"}}));
+  stored.messageSequenceStartRevision = 99;
+  const writesBeforeInvalidBoundary = writes.length;
+  await assert.rejects(repository.commit("user", "session", {...commit, expectedRevision: 3}));
+  assert.equal(writes.length, writesBeforeInvalidBoundary);
 });
 
 test("malformed or contaminated references are never accepted", () => {

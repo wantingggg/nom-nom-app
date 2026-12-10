@@ -3,6 +3,19 @@ import 'package:nom_nom_mobile/models/assistant_models.dart';
 import 'package:nom_nom_mobile/models/recommendation_request.dart';
 
 void main() {
+  test('session titles are optional for legacy chats', () {
+    final session = <String, dynamic>{
+      'sessionId': 'session',
+      'revision': 1,
+      'updatedAt': '2026-11-17T10:00:00Z',
+      'expiresAt': '2026-12-17T10:00:00Z',
+    };
+    expect(AssistantSessionSummary.fromJson(session).title, isNull);
+    expect(
+      AssistantSessionSummary.fromJson({...session, 'title': 'Lunch'}).title,
+      'Lunch',
+    );
+  });
   test('turn request serializes revision and explicit origin', () {
     const request = AssistantTurnRequest(
       sessionId: '123e4567-e89b-42d3-a456-426614174000',

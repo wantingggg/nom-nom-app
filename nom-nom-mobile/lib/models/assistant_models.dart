@@ -12,9 +12,11 @@ class AssistantSessionSummary {
     required this.revision,
     required this.updatedAt,
     required this.expiresAt,
+    this.title,
   });
 
   final String sessionId;
+  final String? title;
   final int revision;
   final DateTime updatedAt;
   final DateTime expiresAt;
@@ -33,12 +35,27 @@ class AssistantSessionSummary {
     }
     return AssistantSessionSummary(
       sessionId: sessionId,
+      title: map['title'] is String ? map['title'] as String : null,
       revision: revision.toInt(),
       updatedAt: updatedAt,
       expiresAt: expiresAt,
     );
   }
 }
+
+/// How a paged message's position was established by the server.
+enum AssistantMessageOrderSource {
+  sequenced('sequenced'),
+
+  /// Position recovered from legacy timestamps, not a verified commit order.
+  legacyTimestamp('legacy_timestamp');
+
+  const AssistantMessageOrderSource(this.wireValue);
+  final String wireValue;
+}
+
+/// Why older history cannot be shown in full.
+enum AssistantHistoryIncomplete { invalidRecords, legacyLimitExceeded }
 
 class AssistantSessionMessage {
   const AssistantSessionMessage({
@@ -47,6 +64,11 @@ class AssistantSessionMessage {
     required this.createdAt,
     this.responseKind,
     this.explanation,
+    this.messageId,
+    this.turn,
+    this.turnPart,
+    this.orderSource,
+    this.currentRecommendation = false,
   });
 
   final String role;
@@ -54,6 +76,20 @@ class AssistantSessionMessage {
   final DateTime createdAt;
   final String? responseKind;
   final AssistantExplanation? explanation;
+
+  /// Paged history only: stable server identity and position.
+  final String? messageId;
+  final int? turn;
+  final int? turnPart;
+  final AssistantMessageOrderSource? orderSource;
+
+  /// Paged history only: this exact message produced the session's current
+  /// recommendation reference.
+  final bool currentRecommendation;
+
+  bool get isRecommendationMessage =>
+      role == 'assistant' &&
+      (responseKind == 'recommendation' || responseKind == 'no_results');
 
   factory AssistantSessionMessage.fromJson(Object? value) {
     final map = _object(value, 'message');
@@ -65,6 +101,7 @@ class AssistantSessionMessage {
         createdAt == null) {
       throw const FormatException('Assistant message is invalid.');
     }
+    final orderSource = map['orderSource'];
     return AssistantSessionMessage(
       role: role as String,
       text: text,
@@ -73,7 +110,53 @@ class AssistantSessionMessage {
       explanation: map['explanation'] == null
           ? null
           : AssistantExplanation.fromJson(map['explanation']),
+      messageId: map['messageId'] is String ? map['messageId'] as String : null,
+      turn: map['turn'] is int ? map['turn'] as int : null,
+      turnPart: map['turnPart'] is int ? map['turnPart'] as int : null,
+      orderSource: AssistantMessageOrderSource.values
+          .where((value) => value.wireValue == orderSource)
+          .firstOrNull,
+      currentRecommendation: map['currentRecommendation'] == true,
     );
+  }
+
+  /// Validates one paged history page: complete user/Assistant turn pairs in
+  /// ascending, contiguous turn order with unique stable identities.
+  static void validatePage(
+    List<AssistantSessionMessage> messages,
+    int? olderCursor,
+  ) {
+    void fail() =>
+        throw const FormatException('Assistant message page is invalid.');
+    if (messages.length.isOdd) fail();
+    final ids = <String>{};
+    for (var index = 0; index < messages.length; index++) {
+      final message = messages[index];
+      final part = index.isEven ? 0 : 1;
+      final turn = message.turn;
+      final id = message.messageId;
+      if (id == null ||
+          id.isEmpty ||
+          !ids.add(id) ||
+          turn == null ||
+          turn < 1 ||
+          message.turnPart != part ||
+          message.role != (part == 0 ? 'user' : 'assistant') ||
+          message.orderSource == null ||
+          (message.currentRecommendation && !message.isRecommendationMessage)) {
+        fail();
+      }
+      if (index > 0) {
+        final previous = messages[index - 1].turn!;
+        if (part == 1 ? turn != previous : turn != previous + 1) fail();
+      }
+    }
+    if (olderCursor != null &&
+        (olderCursor < 2 ||
+            messages.isEmpty ||
+            olderCursor != messages.first.turn)) {
+      fail();
+    }
   }
 }
 
@@ -86,6 +169,28 @@ class AssistantNewChatRequest extends AssistantRequest {
   const AssistantNewChatRequest();
   @override
   Map<String, dynamic> toJson() => const {'action': 'new_chat'};
+}
+
+class AssistantRenameChatRequest extends AssistantRequest {
+  const AssistantRenameChatRequest(this.sessionId, this.title);
+  final String sessionId;
+  final String title;
+  @override
+  Map<String, dynamic> toJson() => {
+    'action': 'rename_chat',
+    'sessionId': sessionId,
+    'title': title,
+  };
+}
+
+class AssistantListChatsPageRequest extends AssistantRequest {
+  const AssistantListChatsPageRequest({this.cursor});
+  final String? cursor;
+  @override
+  Map<String, dynamic> toJson() => {
+    'action': 'list_chats_page',
+    if (cursor != null) 'cursor': cursor,
+  };
 }
 
 class AssistantListChatsRequest extends AssistantRequest {
@@ -101,6 +206,19 @@ class AssistantResumeChatRequest extends AssistantRequest {
   Map<String, dynamic> toJson() => {
     'action': 'resume_chat',
     'sessionId': sessionId,
+  };
+}
+
+/// Paged history: omit [beforeTurn] for the newest page.
+class AssistantLoadMessagesPageRequest extends AssistantRequest {
+  const AssistantLoadMessagesPageRequest(this.sessionId, {this.beforeTurn});
+  final String sessionId;
+  final int? beforeTurn;
+  @override
+  Map<String, dynamic> toJson() => {
+    'action': 'load_messages_page',
+    'sessionId': sessionId,
+    if (beforeTurn != null) 'beforeTurn': beforeTurn,
   };
 }
 
@@ -139,8 +257,11 @@ class AssistantTurnRequest extends AssistantRequest {
 
 enum AssistantResponseStatus {
   sessionCreated('session_created'),
+  sessionRenamed('session_renamed'),
   sessionList('session_list'),
+  sessionPage('session_page'),
   sessionLoaded('session_loaded'),
+  messagePage('message_page'),
   sessionDeleted('session_deleted'),
   clarification('clarification'),
   recommendation('recommendation'),
@@ -203,6 +324,9 @@ class AssistantResponse {
     required this.status,
     this.session,
     this.sessions = const [],
+    this.nextCursor,
+    this.olderCursor,
+    this.historyIncomplete,
     this.messages = const [],
     this.recommendation,
     this.lastRecommendation,
@@ -219,6 +343,9 @@ class AssistantResponse {
   final AssistantResponseStatus status;
   final AssistantSessionSummary? session;
   final List<AssistantSessionSummary> sessions;
+  final String? nextCursor;
+  final int? olderCursor;
+  final AssistantHistoryIncomplete? historyIncomplete;
   final List<AssistantSessionMessage> messages;
   final RecommendationResponse? recommendation;
   final RecommendationResponse? lastRecommendation;
@@ -243,17 +370,38 @@ class AssistantResponse {
     final rawMessages = map['messages'];
     final rawIssues = map['issues'];
     final rawError = map['error'];
+    final messages = rawMessages is List
+        ? rawMessages.map(AssistantSessionMessage.fromJson).toList()
+        : const <AssistantSessionMessage>[];
+    final rawOlderCursor = map['olderCursor'];
+    final rawIncomplete = map['historyIncomplete'];
+    if (status == AssistantResponseStatus.messagePage) {
+      if (rawMessages is! List ||
+          map['session'] == null ||
+          (rawOlderCursor != null && rawOlderCursor is! int)) {
+        throw const FormatException('Assistant message page is invalid.');
+      }
+      AssistantSessionMessage.validatePage(messages, rawOlderCursor as int?);
+    }
     return AssistantResponse(
       status: status,
       session: map['session'] == null
           ? null
           : AssistantSessionSummary.fromJson(map['session']),
+      nextCursor: map['nextCursor'] as String?,
       sessions: rawSessions is List
           ? rawSessions.map(AssistantSessionSummary.fromJson).toList()
           : const [],
-      messages: rawMessages is List
-          ? rawMessages.map(AssistantSessionMessage.fromJson).toList()
-          : const [],
+      messages: messages,
+      olderCursor: status == AssistantResponseStatus.messagePage
+          ? rawOlderCursor as int?
+          : null,
+      historyIncomplete: rawIncomplete == null
+          ? null
+          : rawIncomplete == 'legacy_limit_exceeded'
+          ? AssistantHistoryIncomplete.legacyLimitExceeded
+          // Unknown future reasons are still shown as incomplete history.
+          : AssistantHistoryIncomplete.invalidRecords,
       recommendation: map['recommendation'] is Map
           ? RecommendationResponse.fromJson(
               Map<String, dynamic>.from(map['recommendation'] as Map),

@@ -155,19 +155,25 @@ export interface AssistantInterpretationTransport {
 
 export interface AssistantSessionRecord {
   sessionId: string;
+  title?: string;
   revision: number;
   state: AssistantConversationState;
   lastRecommendation: PublicRecommendationResponse |
     import("./recommendation-reference.js").RecommendationReference | null;
+  /** Stored sequencing boundary, unvalidated; see planHistoryPage. */
+  messageSequenceStartRevision?: unknown;
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;
 }
 
 export type AssistantTurnRequest =
+  | {action: "rename_chat"; sessionId: string; title: string}
   | {action: "new_chat"}
   | {action: "list_chats"}
+  | {action: "list_chats_page"; cursor?: string}
   | {action: "resume_chat"; sessionId: string}
+  | {action: "load_messages_page"; sessionId: string; beforeTurn?: number}
   | {action: "delete_session"; sessionId: string}
   | {
     action: "turn";
@@ -179,6 +185,7 @@ export type AssistantTurnRequest =
 
 export interface AssistantSessionSummary {
   sessionId: string;
+  title?: string;
   revision: number;
   updatedAt: string;
   expiresAt: string;
@@ -192,14 +199,53 @@ export interface AssistantSessionMessage {
   explanation?: AssistantGroundedExplanation;
 }
 
+/** A message in a paged history response; ordered by (turn, turnPart). */
+export interface AssistantPagedMessage extends AssistantSessionMessage {
+  /** Stable Firestore message id, for de-duplication and anchoring. */
+  messageId: string;
+  turn: number;
+  turnPart: 0 | 1;
+  /**
+   * "legacy_timestamp": position recovered from timestamps, not verified
+   * commit order.
+   */
+  orderSource: "sequenced" | "legacy_timestamp";
+  /**
+   * Present only on the exact message that produced the session's current
+   * recommendation reference.
+   */
+  currentRecommendation?: true;
+}
+
+export type AssistantHistoryIncompleteReason =
+  | "invalid_records"
+  | "legacy_limit_exceeded";
+
 export type AssistantTurnResponse =
+  | {status: "session_renamed"; session: AssistantSessionSummary}
   | {status: "session_created"; session: AssistantSessionSummary}
   | {status: "session_list"; sessions: AssistantSessionSummary[]}
+  | {
+    status: "session_page";
+    sessions: AssistantSessionSummary[];
+    nextCursor: string | null;
+  }
   | {
     status: "session_loaded";
     session: AssistantSessionSummary;
     messages: AssistantSessionMessage[];
     lastRecommendation: PublicRecommendationResponse | null;
+    recommendationRefreshRequired?: boolean;
+  }
+  | {
+    status: "message_page";
+    session: AssistantSessionSummary;
+    messages: AssistantPagedMessage[];
+    /** beforeTurn for the next older page; null when nothing older exists. */
+    olderCursor: number | null;
+    historyIncomplete?: AssistantHistoryIncompleteReason;
+    /** Newest page only, with the same meaning as session_loaded. */
+    lastRecommendation?: PublicRecommendationResponse | null;
     recommendationRefreshRequired?: boolean;
   }
   | {status: "session_deleted"; sessionId: string}

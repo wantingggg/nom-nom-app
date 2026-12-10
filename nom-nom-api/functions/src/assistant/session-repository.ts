@@ -1,7 +1,16 @@
 /* eslint-disable require-jsdoc, valid-jsdoc, max-len */
 import {randomUUID} from "node:crypto";
-import {Firestore, Timestamp} from "firebase-admin/firestore";
+import {FieldPath, Firestore, Timestamp} from "firebase-admin/firestore";
 import {isRecommendationReference} from "./recommendation-reference.js";
+import {
+  assertTurnRange,
+  HistoryIssue,
+  InvalidHistoryRangeError,
+  MAX_LEGACY_TURNS,
+  RawHistoryDoc,
+  validateLegacySegment,
+  validateTurnPage,
+} from "./history-pages.js";
 import {
   AssistantConversationState,
   AssistantSessionRecord,
@@ -40,6 +49,7 @@ export interface AssistantSessionCommit {
 export interface AssistantSessionRepository {
   create(userId: string, now: Date): Promise<AssistantSessionRecord>;
   list(userId: string, limit: number): Promise<AssistantSessionRecord[]>;
+  listPage(userId: string, now: Date, cursor?: string): Promise<{sessions: AssistantSessionRecord[]; nextCursor: string | null}>;
   load(userId: string, sessionId: string): Promise<AssistantSessionRecord | null>;
   loadMessages(
     userId: string,
@@ -59,7 +69,12 @@ export interface AssistantSessionRepository {
     sessionId: string,
     value: AssistantSessionCommit,
   ): Promise<AssistantSessionRecord>;
+  rename(userId: string, sessionId: string, title: string, now: Date): Promise<AssistantSessionRecord>;
   delete(userId: string, sessionId: string): Promise<boolean>;
+  loadTurnRange(userId: string, sessionId: string, fromTurn: number, toTurn: number): Promise<AssistantHistoryPage>;
+  loadLegacySegment(userId: string, sessionId: string, legacyTurns: number): Promise<AssistantHistoryPage>;
+  /** Point reads inside the given session only; missing or malformed documents are omitted. */
+  loadMessagesByIds(userId: string, sessionId: string, messageIds: string[]): Promise<Map<string, AssistantStoredMessage>>;
 }
 
 function expiry(now: Date): Date {
@@ -84,14 +99,95 @@ function record(
   }
   return {
     sessionId,
+    ...(typeof value.title === "string" && value.title.trim() ? {title: value.title} : {}),
     revision: value.revision,
     state: value.state as AssistantConversationState,
     lastRecommendation: (value.lastRecommendation ?? null) as
       AssistantSessionRecord["lastRecommendation"],
+    ...(value.messageSequenceStartRevision !== undefined ?
+      {messageSequenceStartRevision: value.messageSequenceStartRevision} : {}),
     createdAt: date(value.createdAt, "createdAt"),
     updatedAt: date(value.updatedAt, "updatedAt"),
     expiresAt: date(value.expiresAt, "expiresAt"),
   };
+}
+
+export interface AssistantHistoryMessage {
+  role: "user" | "assistant";
+  text: string;
+  responseKind: string | null;
+  createdAt: Date;
+  followupReference?: StoredFollowupReference;
+  messageId: string;
+  recommendationGenerationId?: string;
+}
+
+/** A message read by id, with its sequencing position when it has one. */
+export interface AssistantStoredMessage {
+  message: AssistantHistoryMessage;
+  turnRevision: number | null;
+}
+
+export interface AssistantHistoryTurn {
+  turn: number;
+  source: "sequenced" | "legacy_timestamp";
+  messages: [AssistantHistoryMessage, AssistantHistoryMessage];
+}
+
+export interface AssistantHistoryPage {
+  /** Ascending by turn; never contains a gap. */
+  turns: AssistantHistoryTurn[];
+  /** True only when every requested turn was returned and passed validation. */
+  complete: boolean;
+  issues: HistoryIssue[];
+}
+
+/** Maps an already validated message document; same public fields as loadMessages. */
+function historyMessage(doc: RawHistoryDoc): AssistantHistoryMessage {
+  const data = doc.data;
+  return {
+    role: data.role as "user" | "assistant",
+    text: data.text as string,
+    responseKind: typeof data.responseKind === "string" ? data.responseKind : null,
+    createdAt: date(data.createdAt, "message.createdAt"),
+    messageId: doc.id,
+    ...(data.role === "assistant" && (data.responseKind === "recommendation" || data.responseKind === "no_results") &&
+      typeof data.recommendationGenerationId === "string" && /^[A-Za-z0-9_-]{5,300}$/.test(data.recommendationGenerationId) ?
+      {recommendationGenerationId: data.recommendationGenerationId} : {}),
+    ...(data.role === "assistant" && data.responseKind === "explanation" && isStoredFollowupReference(data.followupReference) ?
+      {followupReference: data.followupReference} : {}),
+  };
+}
+
+function historyPage(validation: ReturnType<typeof validateTurnPage>): AssistantHistoryPage {
+  return {
+    turns: validation.turns.map((turn) => ({
+      turn: turn.turn,
+      source: turn.source,
+      messages: [historyMessage(turn.user), historyMessage(turn.assistant)],
+    })),
+    complete: validation.complete,
+    issues: validation.issues,
+  };
+}
+
+export class InvalidSessionCursorError extends Error {}
+interface SessionCursor {seconds: number; nanos: number; id: string}
+function encodeSessionCursor(cursor: SessionCursor): string {
+  return Buffer.from(JSON.stringify([1, cursor.seconds, cursor.nanos, cursor.id])).toString("base64url");
+}
+export function decodeSessionCursor(value: string): SessionCursor {
+  try {
+    if (!/^[A-Za-z0-9_-]{1,256}$/.test(value)) throw new Error();
+    const raw: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    if (!Array.isArray(raw) || raw.length !== 4 || raw[0] !== 1 ||
+      !Number.isSafeInteger(raw[1]) || raw[1] < -62135596800 || raw[1] > 253402300799 ||
+      !Number.isInteger(raw[2]) || raw[2] < 0 || raw[2] > 999999999 ||
+      typeof raw[3] !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(raw[3])) throw new Error();
+    return {seconds: raw[1], nanos: raw[2], id: raw[3]};
+  } catch (_) {
+    throw new InvalidSessionCursorError("Invalid history cursor.");
+  }
 }
 
 /** Firestore persistence scoped below the authenticated user's document. */
@@ -143,6 +239,35 @@ export class FirestoreAssistantSessionRepository implements
       record(document.id, document.data()));
   }
 
+  async listPage(userId: string, now: Date, cursor?: string): Promise<{sessions: AssistantSessionRecord[]; nextCursor: string | null}> {
+    let position = cursor ? decodeSessionCursor(cursor) : undefined;
+    const sessions: AssistantSessionRecord[] = [];
+    let lastReturned: SessionCursor | undefined;
+    let scanned = 0;
+    while (scanned < 200) {
+      let query = this.sessions(userId).orderBy("updatedAt", "desc").orderBy(FieldPath.documentId(), "desc").limit(40);
+      if (position) query = query.startAfter(new Timestamp(position.seconds, position.nanos), position.id);
+      const page = await query.get();
+      if (page.empty) return {sessions, nextCursor: null};
+      for (const doc of page.docs) {
+        const data = doc.data();
+        if (!(data.updatedAt instanceof Timestamp)) throw new Error("Stored session updatedAt is invalid.");
+        const candidate: SessionCursor = {seconds: data.updatedAt.seconds, nanos: data.updatedAt.nanoseconds, id: doc.id};
+        scanned++;
+        const session = record(doc.id, data);
+        if (session.expiresAt.getTime() > now.getTime()) {
+          if (sessions.length === 20) return {sessions, nextCursor: encodeSessionCursor(lastReturned!)};
+          sessions.push(session);
+          lastReturned = candidate;
+        }
+        position = candidate;
+      }
+      if (page.size < 40) return {sessions, nextCursor: null};
+    }
+    // Continue scanning on the next request rather than hiding older live chats.
+    return {sessions, nextCursor: position ? encodeSessionCursor(position) : null};
+  }
+
   async loadMessages(
     userId: string,
     sessionId: string,
@@ -189,6 +314,69 @@ export class FirestoreAssistantSessionRepository implements
     });
   }
 
+  /**
+   * Reads sequenced turns [fromTurn, toTurn] with one single-field range query.
+   * At most 2 * turns + 1 documents are read; the extra document detects overflow.
+   * The caller must keep the range at or above the sequencing boundary and at
+   * or below the session revision it has already authorised.
+   */
+  async loadTurnRange(userId: string, sessionId: string, fromTurn: number, toTurn: number): Promise<AssistantHistoryPage> {
+    assertTurnRange(fromTurn, toTurn);
+    const expected = (toTurn - fromTurn + 1) * 2;
+    const snapshot = await this.sessions(userId).doc(sessionId)
+      .collection("assistantMessages")
+      .where("turnRevision", ">=", fromTurn)
+      .where("turnRevision", "<=", toTurn)
+      .orderBy("turnRevision", "desc")
+      .limit(expected + 1)
+      .get();
+    const docs: RawHistoryDoc[] = snapshot.docs.map((doc) => ({id: doc.id, data: doc.data()}));
+    const overflowTurn = docs.length > expected ? docs[docs.length - 1].data.turnRevision : undefined;
+    return historyPage(validateTurnPage(docs, fromTurn, toTurn,
+      overflowTurn === undefined ? undefined : typeof overflowTurn === "number" ? overflowTurn : toTurn));
+  }
+
+  /**
+   * Reads the legacy (pre-sequencing) segment as one all-or-nothing page.
+   * Reads the oldest 2 * legacyTurns + 1 documents by createdAt. Segments
+   * above MAX_LEGACY_TURNS are reported without any read, never truncated.
+   */
+  async loadLegacySegment(userId: string, sessionId: string, legacyTurns: number): Promise<AssistantHistoryPage> {
+    if (!Number.isSafeInteger(legacyTurns) || legacyTurns < 0) {
+      throw new InvalidHistoryRangeError("Invalid legacy turn count.");
+    }
+    if (legacyTurns === 0 || legacyTurns > MAX_LEGACY_TURNS) {
+      return historyPage(validateLegacySegment([], legacyTurns));
+    }
+    const snapshot = await this.sessions(userId).doc(sessionId)
+      .collection("assistantMessages")
+      .orderBy("createdAt", "asc")
+      .limit(legacyTurns * 2 + 1)
+      .get();
+    return historyPage(validateLegacySegment(
+      snapshot.docs.map((doc) => ({id: doc.id, data: doc.data()})), legacyTurns));
+  }
+
+  async loadMessagesByIds(userId: string, sessionId: string, messageIds: string[]): Promise<Map<string, AssistantStoredMessage>> {
+    const ids = [...new Set(messageIds)];
+    if (ids.length > 100 || !ids.every((id) => /^[A-Za-z0-9_-]{5,300}$/.test(id))) {
+      throw new InvalidHistoryRangeError("Invalid message references.");
+    }
+    const result = new Map<string, AssistantStoredMessage>();
+    if (!ids.length) return result;
+    const collection = this.sessions(userId).doc(sessionId).collection("assistantMessages");
+    const snapshots = await this.firestore.getAll(...ids.map((id) => collection.doc(id)));
+    for (const snapshot of snapshots) {
+      const data = snapshot.data();
+      if (!snapshot.exists || !data || (data.role !== "user" && data.role !== "assistant") ||
+          typeof data.text !== "string" || !(data.createdAt instanceof Timestamp)) continue;
+      const turnRevision = data.turnRevision;
+      if (turnRevision !== undefined && (typeof turnRevision !== "number" || !Number.isSafeInteger(turnRevision) || turnRevision < 1)) continue;
+      result.set(snapshot.id, {message: historyMessage({id: snapshot.id, data}), turnRevision: turnRevision ?? null});
+    }
+    return result;
+  }
+
   async commit(
     userId: string,
     sessionId: string,
@@ -201,7 +389,12 @@ export class FirestoreAssistantSessionRepository implements
     return this.firestore.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(sessionRef);
       if (!snapshot.exists) throw new AssistantSessionNotFoundError();
-      const current = record(sessionId, snapshot.data() ?? {});
+      const persisted = snapshot.data() ?? {};
+      const current = record(sessionId, persisted);
+      const boundary = persisted.messageSequenceStartRevision;
+      if (boundary !== undefined && (!Number.isSafeInteger(boundary) || (boundary as number) < 1 || (boundary as number) > current.revision)) {
+        throw new AssistantSessionConflictError("Message ordering boundary is invalid.");
+      }
       if (current.revision !== value.expectedRevision) {
         throw new AssistantSessionConflictError(
           "The conversation was updated by another request.",
@@ -224,7 +417,9 @@ export class FirestoreAssistantSessionRepository implements
         sessionRef.collection("assistantMessages").doc();
       const next: AssistantSessionRecord = {
         ...current,
+        ...(!current.title && current.revision === 0 ? {title: value.userMessage.trim().replace(/\s+/g, " ").slice(0, 60)} : {}),
         revision: current.revision + 1,
+        messageSequenceStartRevision: boundary ?? current.revision + 1,
         state: value.state,
         lastRecommendation: reference,
         updatedAt: value.now,
@@ -232,6 +427,8 @@ export class FirestoreAssistantSessionRepository implements
       };
       transaction.update(sessionRef, {
         revision: next.revision,
+        ...(boundary === undefined ? {messageSequenceStartRevision: next.revision} : {}),
+        ...(next.title ? {title: next.title} : {}),
         state: next.state,
         lastRecommendation: next.lastRecommendation,
         updatedAt: next.updatedAt,
@@ -240,6 +437,8 @@ export class FirestoreAssistantSessionRepository implements
       transaction.create(userMessageRef, {
         role: "user",
         text: value.userMessage,
+        turnRevision: next.revision,
+        turnPart: 0,
         order: 0,
         createdAt: value.now,
         expiresAt: next.expiresAt,
@@ -247,6 +446,8 @@ export class FirestoreAssistantSessionRepository implements
       transaction.create(assistantMessageRef, {
         role: "assistant",
         text: value.assistantMessage,
+        turnRevision: next.revision,
+        turnPart: 1,
         responseKind: value.responseKind,
         ...(isNewReference ? {recommendationGenerationId: reference.generationId} : {}),
         ...(value.followupReference ? {followupReference: value.followupReference} : {}),
@@ -255,6 +456,18 @@ export class FirestoreAssistantSessionRepository implements
         expiresAt: next.expiresAt,
       });
       return next;
+    });
+  }
+
+  async rename(userId: string, sessionId: string, title: string, now: Date): Promise<AssistantSessionRecord> {
+    const ref = this.sessions(userId).doc(sessionId);
+    return this.firestore.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) throw new AssistantSessionNotFoundError();
+      const current = record(sessionId, snapshot.data() ?? {});
+      if (current.expiresAt.getTime() <= now.getTime()) throw new AssistantSessionNotFoundError();
+      tx.update(ref, {title});
+      return {...current, title};
     });
   }
 

@@ -14,6 +14,7 @@ import {
 } from "../recommendation/index.js";
 import {
   AssistantGroundedExplanation,
+  AssistantPagedMessage,
   AssistantSessionRecord,
   AssistantSessionMessage,
   AssistantSessionSummary,
@@ -27,10 +28,15 @@ import {
 } from "./reducer.js";
 import {NamedLocationResolver} from "./location-resolver.js";
 import {
+  AssistantHistoryMessage,
+  AssistantHistoryPage,
   AssistantSessionConflictError,
   AssistantSessionNotFoundError,
   AssistantSessionRepository,
+  AssistantStoredMessage,
   isStoredFollowupReference,
+  InvalidSessionCursorError,
+  decodeSessionCursor,
 } from "./session-repository.js";
 import {interpretAssistantMessage} from "./transport.js";
 import {
@@ -40,7 +46,8 @@ import {
 import {VertexAssistantTransportError} from "./vertex-transport.js";
 import {safeHistoryText, safeStoredRecommendation} from "./stored-safety.js";
 import {createRecommendationReference, isRecommendationReference} from "./recommendation-reference.js";
-import {answerHistoryQuestion, currentPlaceFacts, HistoryDependencies, parseHistoryQuestion} from "./history-followup.js";
+import {answerHistoryQuestion, CurrentPlace, currentPlaceFacts, HistoryDependencies, parseHistoryQuestion} from "./history-followup.js";
+import {olderCursorAfter, planHistoryPage} from "./history-pages.js";
 
 type JsonObject = Record<string, unknown>;
 type SessionTurnResponse = Exclude<
@@ -141,9 +148,29 @@ function sessionId(value: unknown): string {
 /** Strictly validates the public assistant callable payload. */
 export function validateAssistantTurnRequest(value: unknown): AssistantTurnRequest {
   const raw = object(value, "request");
+  if (raw.action === "rename_chat") {
+    strictKeys(raw, ["action", "sessionId", "title"]);
+    if (typeof raw.title !== "string" || !raw.title.trim() || raw.title.trim().length > 60) {
+      throw new AssistantRequestValidationError("title must contain between 1 and 60 characters.");
+    }
+    return {action: "rename_chat", sessionId: sessionId(raw.sessionId), title: raw.title.trim()};
+  }
   if (raw.action === "new_chat") {
     strictKeys(raw, ["action"]);
     return {action: "new_chat"};
+  }
+  if (raw.action === "list_chats_page") {
+    strictKeys(raw, ["action", "cursor"]);
+    if (raw.cursor !== undefined) {
+      if (typeof raw.cursor !== "string") throw new AssistantRequestValidationError("Invalid history cursor.");
+      try {
+ decodeSessionCursor(raw.cursor);
+} catch (error) {
+        if (error instanceof InvalidSessionCursorError) throw new AssistantRequestValidationError("Invalid history cursor.");
+        throw error;
+      }
+    }
+    return {action: "list_chats_page", ...(raw.cursor === undefined ? {} : {cursor: raw.cursor as string})};
   }
   if (raw.action === "list_chats") {
     strictKeys(raw, ["action"]);
@@ -152,6 +179,15 @@ export function validateAssistantTurnRequest(value: unknown): AssistantTurnReque
   if (raw.action === "resume_chat") {
     strictKeys(raw, ["action", "sessionId"]);
     return {action: "resume_chat", sessionId: sessionId(raw.sessionId)};
+  }
+  if (raw.action === "load_messages_page") {
+    strictKeys(raw, ["action", "sessionId", "beforeTurn"]);
+    const id = sessionId(raw.sessionId);
+    if (raw.beforeTurn === undefined) return {action: "load_messages_page", sessionId: id};
+    if (typeof raw.beforeTurn !== "number" || !Number.isSafeInteger(raw.beforeTurn) || raw.beforeTurn < 2) {
+      throw new AssistantRequestValidationError("Invalid history cursor.");
+    }
+    return {action: "load_messages_page", sessionId: id, beforeTurn: raw.beforeTurn};
   }
   if (raw.action === "delete_session") {
     strictKeys(raw, ["action", "sessionId"]);
@@ -200,6 +236,7 @@ export function validateAssistantTurnRequest(value: unknown): AssistantTurnReque
 function summary(session: AssistantSessionRecord): AssistantSessionSummary {
   return {
     sessionId: session.sessionId,
+    ...(session.title ? {title: session.title} : {}),
     revision: session.revision,
     updatedAt: session.updatedAt.toISOString(),
     expiresAt: session.expiresAt.toISOString(),
@@ -334,9 +371,12 @@ function assistantMessage(response: AssistantTurnResponse): string {
     case "no_results": return "No restaurants matched the mandatory requirements.";
     case "priority_conflict": return "The requested priorities conflict.";
     case "controlled_error": return "A request could not be completed.";
+    case "session_renamed": return "Chat renamed.";
     case "session_created": return "New chat created.";
     case "session_list": return "Chats loaded.";
+    case "session_page": return "Chats loaded.";
     case "session_loaded": return "Chat loaded.";
+    case "message_page": return "Messages loaded.";
     case "session_deleted": return "Chat deleted.";
   }
 }
@@ -401,6 +441,152 @@ function mapFailure(error: unknown): never {
   );
 }
 
+type RestorableMessage = Omit<AssistantHistoryMessage, "messageId"> & {messageId?: string};
+
+interface RestoreContext {
+  session: AssistantSessionRecord;
+  history?: HistoryDependencies;
+  profileHalal: boolean;
+  deadline: number;
+  now: Date;
+}
+
+function isRecommendationMessage(message: RestorableMessage, messageId: string | undefined): boolean {
+  return messageId !== undefined && message.messageId === messageId && message.role === "assistant" &&
+    (message.responseKind === "recommendation" || message.responseKind === "no_results");
+}
+
+/**
+ * Restores one stored message for display. Explanations are rebuilt from
+ * current provider facts only, and only when `group` is the exact earlier
+ * recommendation message that the explanation recorded.
+ */
+async function restoreHistoryMessage(message: RestorableMessage, prompt: string, group: RestorableMessage | undefined, context: RestoreContext): Promise<AssistantSessionMessage> {
+  const {followupReference, messageId, recommendationGenerationId, ...base} = message;
+  void messageId; void recommendationGenerationId;
+  const text = safeHistoryText(message.role, message.text);
+  if (message.role !== "assistant" || message.responseKind !== "explanation") {
+    return {...base, text, createdAt: message.createdAt.toISOString()};
+  }
+  const currentReference = context.session.lastRecommendation;
+  const matchesCurrent = isStoredFollowupReference(followupReference) && isRecommendationReference(currentReference) &&
+    currentReference.generationId === followupReference?.generationId &&
+    currentReference.messageId === followupReference?.recommendationMessageId &&
+    [...currentReference.mainPlaceIds, ...currentReference.alternativePlaceIds].includes(followupReference.placeId);
+  if (!isStoredFollowupReference(followupReference) || !context.history || !group ||
+      !isRecommendationMessage(group, followupReference.recommendationMessageId) ||
+      (group.recommendationGenerationId !== followupReference.generationId && !matchesCurrent) || Date.now() >= context.deadline) {
+    return {...base, text: "Earlier explanation unavailable.", createdAt: message.createdAt.toISOString()};
+  }
+  const reference = {kind: "recommendation_reference" as const, version: 1 as const,
+    generationId: followupReference.generationId, messageId: followupReference.recommendationMessageId,
+    mainPlaceIds: [followupReference.placeId], alternativePlaceIds: []};
+  const result = await answerHistoryQuestion(reference, {ordinal: 1}, context.history, context.now);
+  const explanation = currentFollowupExplanation(result, prompt, context.profileHalal || context.session.state.hard.halalRequired === true || /\bhalal\b/i.test(prompt));
+  return {...base, text: explanation?.title ?? "Earlier restaurant details are unavailable.",
+    ...(explanation ? {explanation} : {}), createdAt: message.createdAt.toISOString()};
+}
+
+async function mapWithConcurrency<T, R>(items: T[], limit: number, operation: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({length: Math.min(limit, items.length)}, async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await operation(items[index], index);
+    }
+  }));
+  return results;
+}
+
+/** Request-scoped de-duplication of current place and registry lookups; nothing is persisted. */
+function memoizedHistory(history: HistoryDependencies | undefined): HistoryDependencies | undefined {
+  if (!history) return undefined;
+  const details = new Map<string, Promise<CurrentPlace | null>>();
+  const registry = new Map<string, Promise<Map<string, unknown>>>();
+  const remember = <T>(cache: Map<string, Promise<T>>, key: string, load: () => Promise<T>): Promise<T> => {
+    const cached = cache.get(key);
+    if (cached) return cached;
+    const pending = load();
+    cache.set(key, pending);
+    pending.catch(() => cache.delete(key));
+    return pending;
+  };
+  const source = history.registry;
+  return {
+    ...history,
+    details: (id, signal) => remember(details, id, () => history.details(id, signal)),
+    ...(source ? {registry: {loadByPlaceIds: (ids: string[]) => remember(registry, JSON.stringify(ids), () => source.loadByPlaceIds(ids))}} : {}),
+  };
+}
+
+type PageEntry = {turn: number; part: 0 | 1; source: AssistantPagedMessage["orderSource"]; message: AssistantHistoryMessage};
+
+/** The recorded recommendation for an explanation, if it is verifiably earlier in the same conversation. */
+function recommendationFor(entry: PageEntry, inPage: Map<string, PageEntry>, fetched: Map<string, AssistantStoredMessage>): AssistantHistoryMessage | undefined {
+  const id = entry.message.followupReference?.recommendationMessageId;
+  if (id === undefined) return undefined;
+  const local = inPage.get(id);
+  if (local) return local.turn < entry.turn ? local.message : undefined;
+  const remote = fetched.get(id);
+  if (!remote) return undefined;
+  const earlier = remote.turnRevision !== null ?
+    entry.source === "sequenced" && remote.turnRevision < entry.turn :
+    remote.message.createdAt.getTime() < entry.message.createdAt.getTime();
+  return earlier ? remote.message : undefined;
+}
+
+async function loadMessagePage(
+  userId: string,
+  request: Extract<AssistantTurnRequest, {action: "load_messages_page"}>,
+  dependencies: AssistantOrchestratorDependencies,
+  now: Date,
+): Promise<AssistantTurnResponse> {
+  const session = await dependencies.sessions.load(userId, request.sessionId);
+  if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+    throw new AssistantSessionNotFoundError();
+  }
+  const plan = planHistoryPage(session.revision, session.messageSequenceStartRevision, request.beforeTurn);
+  if (plan.kind === "invalid_cursor") throw new AssistantRequestValidationError("Invalid history cursor.");
+  const page: AssistantHistoryPage =
+    plan.kind === "sequenced" ? await dependencies.sessions.loadTurnRange(userId, session.sessionId, plan.fromTurn, plan.toTurn) :
+    plan.kind === "legacy" ? await dependencies.sessions.loadLegacySegment(userId, session.sessionId, plan.legacyTurns) :
+    plan.kind === "empty" ? {turns: [], complete: true, issues: []} :
+    {turns: [], complete: false, issues: [{reason: "malformed_metadata"}]};
+
+  const entries: PageEntry[] = page.turns.flatMap((turn) => turn.messages.map((message, part) =>
+    ({turn: turn.turn, part: part as 0 | 1, source: turn.source, message})));
+  const inPage = new Map(entries.map((entry) => [entry.message.messageId, entry]));
+  const prompts = new Map(entries.filter((entry) => entry.part === 0).map((entry) => [entry.turn, entry.message.text]));
+  const explanations = entries.filter((entry) => entry.message.role === "assistant" &&
+    entry.message.responseKind === "explanation" && isStoredFollowupReference(entry.message.followupReference));
+  const missing = [...new Set(explanations.map((entry) => entry.message.followupReference?.recommendationMessageId)
+    .filter((id): id is string => id !== undefined && !inPage.has(id)))];
+  const fetched = missing.length && dependencies.history ?
+    await dependencies.sessions.loadMessagesByIds(userId, session.sessionId, missing) : new Map<string, AssistantStoredMessage>();
+  const profileHalal = explanations.length ? await halalPreference(userId, dependencies) : false;
+  const context: RestoreContext = {session, history: memoizedHistory(dependencies.history), now, profileHalal, deadline: Date.now() + 12000};
+  const reference = isRecommendationReference(session.lastRecommendation) ? session.lastRecommendation : null;
+  const messages = await mapWithConcurrency(entries, 6, async (entry): Promise<AssistantPagedMessage> => {
+    const restored = await restoreHistoryMessage(entry.message, prompts.get(entry.turn) ?? "",
+      recommendationFor(entry, inPage, fetched), context);
+    const current = reference !== null && isRecommendationMessage(entry.message, reference.messageId) &&
+      entry.message.recommendationGenerationId === reference.generationId;
+    return {...restored, messageId: entry.message.messageId, turn: entry.turn, turnPart: entry.part,
+      orderSource: entry.source, ...(current ? {currentRecommendation: true as const} : {})};
+  });
+  const stored = request.beforeTurn === undefined ? safeStoredRecommendation(session.lastRecommendation) : null;
+  return {
+    status: "message_page",
+    session: summary(session),
+    messages,
+    olderCursor: olderCursorAfter(plan, page),
+    ...(page.complete ? {} : {historyIncomplete: page.issues.some((issue) => issue.reason === "legacy_limit_exceeded") ?
+      "legacy_limit_exceeded" as const : "invalid_records" as const}),
+    ...(stored ? {lastRecommendation: stored.recommendation, ...(stored.refreshRequired ? {recommendationRefreshRequired: true} : {})} : {}),
+  };
+}
+
 /** Executes one authenticated assistant session action. */
 export async function orchestrateAssistantTurn(
   userId: string,
@@ -409,11 +595,18 @@ export async function orchestrateAssistantTurn(
 ): Promise<AssistantTurnResponse> {
   const request = validateAssistantTurnRequest(rawRequest);
   const now = dependencies.now?.() ?? new Date();
+  if (request.action === "rename_chat") {
+    return {status: "session_renamed", session: summary(await dependencies.sessions.rename(userId, request.sessionId, request.title, now))};
+  }
   if (request.action === "new_chat") {
     return {
       status: "session_created",
       session: summary(await dependencies.sessions.create(userId, now)),
     };
+  }
+  if (request.action === "list_chats_page") {
+    const page = await dependencies.sessions.listPage(userId, now, request.cursor);
+    return {status: "session_page", sessions: page.sessions.map(summary), nextCursor: page.nextCursor};
   }
   if (request.action === "list_chats") {
     const sessions = await dependencies.sessions.list(userId, 20);
@@ -436,44 +629,13 @@ export async function orchestrateAssistantTurn(
       request.sessionId,
       100,
     );
+    // Unpaged clients: unchanged behaviour (oldest 100 messages, in-list explanation lookup).
     const profileHalal = messages.some((message) => message.followupReference) ? await halalPreference(userId, dependencies) : false;
-    const restoreDeadline = Date.now() + 12000;
-    const restored: AssistantSessionMessage[] = new Array(messages.length);
-    let nextMessage = 0;
-    const restoreMessage = async (index: number): Promise<AssistantSessionMessage> => {
-      const message = messages[index];
-      const {followupReference, messageId, recommendationGenerationId, ...base} = message;
-      void messageId; void recommendationGenerationId;
-      const text = safeHistoryText(message.role, message.text);
-      if (message.role !== "assistant" || message.responseKind !== "explanation") {
-        return {...base, text, createdAt: message.createdAt.toISOString()};
-      }
-      const group = messages.slice(0, index).find((item) => item.messageId === followupReference?.recommendationMessageId &&
-        item.role === "assistant" && (item.responseKind === "recommendation" || item.responseKind === "no_results"));
-      const currentReference = savedSession.lastRecommendation;
-      const matchesCurrent = isStoredFollowupReference(followupReference) && isRecommendationReference(currentReference) &&
-        currentReference.generationId === followupReference?.generationId &&
-        currentReference.messageId === followupReference?.recommendationMessageId &&
-        [...currentReference.mainPlaceIds, ...currentReference.alternativePlaceIds].includes(followupReference.placeId);
-      if (!isStoredFollowupReference(followupReference) || !dependencies.history || !group ||
-          (group.recommendationGenerationId !== followupReference.generationId && !matchesCurrent) || Date.now() >= restoreDeadline) {
-        return {...base, text: "Earlier explanation unavailable.", createdAt: message.createdAt.toISOString()};
-      }
-      const prompt = index > 0 && messages[index - 1].role === "user" ? messages[index - 1].text : "";
-      const reference = {kind: "recommendation_reference" as const, version: 1 as const,
-        generationId: followupReference.generationId, messageId: followupReference.recommendationMessageId,
-        mainPlaceIds: [followupReference.placeId], alternativePlaceIds: []};
-      const result = await answerHistoryQuestion(reference, {ordinal: 1}, dependencies.history, now);
-      const explanation = currentFollowupExplanation(result, prompt, profileHalal || savedSession.state.hard.halalRequired === true || /\bhalal\b/i.test(prompt));
-      return {...base, text: explanation?.title ?? "Earlier restaurant details are unavailable.",
-        ...(explanation ? {explanation} : {}), createdAt: message.createdAt.toISOString()};
-    };
-    await Promise.all(Array.from({length: Math.min(6, messages.length)}, async () => {
-      while (nextMessage < messages.length) {
-        const index = nextMessage++;
-        restored[index] = await restoreMessage(index);
-      }
-    }));
+    const context: RestoreContext = {session: savedSession, history: dependencies.history, now, profileHalal, deadline: Date.now() + 12000};
+    const restored = await mapWithConcurrency(messages, 6, (message, index) => restoreHistoryMessage(message,
+      index > 0 && messages[index - 1].role === "user" ? messages[index - 1].text : "",
+      messages.slice(0, index).find((item) => isRecommendationMessage(item, message.followupReference?.recommendationMessageId)),
+      context));
     return {
       status: "session_loaded",
       session: summary(session),
@@ -483,6 +645,9 @@ export async function orchestrateAssistantTurn(
         recommendationRefreshRequired: true,
       } : {}),
     };
+  }
+  if (request.action === "load_messages_page") {
+    return loadMessagePage(userId, request, dependencies, now);
   }
   if (request.action === "delete_session") {
     const deleted = await dependencies.sessions.delete(userId, request.sessionId);

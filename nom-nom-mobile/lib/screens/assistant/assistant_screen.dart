@@ -3,6 +3,7 @@ import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../config/feature_flags.dart';
@@ -29,6 +30,9 @@ import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
 import 'assistant_group_activity.dart';
+import 'assistant_history_sheet.dart';
+
+typedef AssistantPhotoUrlLoader = Future<String?> Function(String photoName);
 
 class AssistantScreen extends StatefulWidget {
   const AssistantScreen({
@@ -39,6 +43,7 @@ class AssistantScreen extends StatefulWidget {
     this.groupService,
     this.onOpenGroup,
     this.refreshSignal,
+    this.photoUrlLoader,
   });
   final AssistantService? service;
   final DirectorySharedController? sharedDirectory;
@@ -46,6 +51,10 @@ class AssistantScreen extends StatefulWidget {
   final GroupDiningService? groupService;
   final VoidCallback? onOpenGroup;
   final Listenable? refreshSignal;
+
+  /// Resolves a Google photo reference to a URL. Defaults to
+  /// [RestaurantService.getPhotoUrl]; tests inject a counting loader.
+  final AssistantPhotoUrlLoader? photoUrlLoader;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -59,8 +68,18 @@ class _AssistantScreenState extends State<AssistantScreen> {
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
   late final AssistantGroupActivity _actionActivity;
+  StreamSubscription<String?>? _assistantAuthSubscription;
+  bool _assistantSessionValid = true;
+  final ValueNotifier<bool> _historySessionValid = ValueNotifier(true);
   RecommendationOrigin? _origin;
   String? _startupError;
+
+  // Scroll anchoring for prepended history, by stable message identity.
+  final _viewportKey = GlobalKey(debugLabel: 'assistant-conversation');
+  final Map<String, GlobalKey> _entryKeys = {};
+  _ScrollAnchor? _anchor;
+  bool _anchorRestoreScheduled = false;
+  int? _positionedEpoch;
 
   static const _prompts = [
     '🍣 Halal Japanese under RM40 near me',
@@ -73,6 +92,18 @@ class _AssistantScreenState extends State<AssistantScreen> {
     super.initState();
     _actionActivity = AssistantGroupActivity(_groupService);
     _controller = AssistantController(widget.service ?? AssistantService());
+    try {
+      final uid = _groupService.uid;
+      _assistantAuthSubscription = _groupService.accountChanges.listen((
+        current,
+      ) {
+        if (current != uid && _assistantSessionValid) {
+          _invalidateAssistantSession();
+        }
+      }, onError: (_) => _invalidateAssistantSession());
+    } catch (_) {
+      // Standalone injected services may not have a Group Dining auth source.
+    }
     _initialize();
   }
 
@@ -84,14 +115,26 @@ class _AssistantScreenState extends State<AssistantScreen> {
     );
   }
 
+  void _invalidateAssistantSession() {
+    if (!_assistantSessionValid) return;
+    _assistantSessionValid = false;
+    _historySessionValid.value = false;
+    _controller.invalidate();
+    _origin = null;
+    _textController.clear();
+    if (mounted) setState(() {});
+  }
+
   Future<void> _initialize() async {
     try {
       await _controller.initialize();
-      unawaited(_loadOrigin());
+      if (_assistantSessionValid) unawaited(_loadOrigin());
     } on AssistantServiceException catch (error) {
-      _startupError = error.message;
+      if (_assistantSessionValid) _startupError = error.message;
     } catch (_) {
-      _startupError = 'Nom Nom AI could not be loaded. Please try again.';
+      if (_assistantSessionValid) {
+        _startupError = 'Nom Nom AI could not be loaded. Please try again.';
+      }
     }
     if (mounted) setState(() {});
   }
@@ -99,6 +142,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Future<void> _loadOrigin() async {
     try {
       final position = await LocationService().requestCurrentPosition();
+      if (!_assistantSessionValid || !mounted) return;
       _origin = RecommendationOrigin(
         source: RecommendationOriginSource.gps,
         latitude: position.latitude,
@@ -106,12 +150,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
         label: 'Current location',
       );
     } catch (_) {
-      _origin = null;
+      if (_assistantSessionValid) _origin = null;
     }
   }
 
   @override
   void dispose() {
+    _assistantAuthSubscription?.cancel();
+    _historySessionValid.value = false;
+    _historySessionValid.dispose();
+    _controller.invalidate();
     _actionActivity.dispose();
     _textController.dispose();
     _scrollController.dispose();
@@ -122,12 +170,113 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Future<void> _send([String? suggested]) async {
     final message = (suggested ?? _textController.text).trim();
     if (message.isEmpty || _controller.isBusy) return;
+    _anchor = null;
     _textController.clear();
+    final request = _controller.sendMessage(message, origin: _origin);
     setState(() {});
-    await _controller.sendMessage(message, origin: _origin);
+    await request;
     if (!mounted) return;
     setState(() {});
     await _scrollToBottom();
+  }
+
+  Future<void> _loadOlderMessages() async {
+    if (!_assistantSessionValid || _controller.isLoadingOlderMessages) return;
+    final request = _controller.loadOlderMessages();
+    setState(() {});
+    final result = await request;
+    if (!mounted) return;
+    if (result == AssistantOlderMessagesResult.loaded) {
+      // The tree still shows the previous layout: record which message is
+      // visible, and where, before the older messages are inserted above it.
+      _anchor = _captureAnchor();
+      _scheduleAnchorRestore();
+    }
+    setState(() {});
+  }
+
+  GlobalKey _keyFor(String id) =>
+      _entryKeys.putIfAbsent(id, () => GlobalKey(debugLabel: id));
+
+  /// The first message that is at least partly visible, with its offset from
+  /// the top of the viewport.
+  _ScrollAnchor? _captureAnchor() {
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !_scrollController.hasClients) return null;
+    for (final entry in _controller.entries) {
+      final box = _entryKeys[entry.id]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) continue;
+      final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+      if (top + box.size.height > 0) return _ScrollAnchor(entry.id, top);
+    }
+    return null;
+  }
+
+  void _scheduleAnchorRestore() {
+    if (_anchorRestoreScheduled) return;
+    _anchorRestoreScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _anchorRestoreScheduled = false;
+      _restoreAnchor();
+    });
+  }
+
+  /// Scrolls so the anchored message is back at its recorded offset.
+  void _restoreAnchor() {
+    final anchor = _anchor;
+    if (!mounted || anchor == null || !_scrollController.hasClients) return;
+    final viewport = _viewportKey.currentContext?.findRenderObject();
+    final box = _entryKeys[anchor.id]?.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || box is! RenderBox || !box.attached) return;
+    final delta =
+        box.localToGlobal(Offset.zero, ancestor: viewport).dy - anchor.offset;
+    if (delta.abs() < .5) return;
+    final position = _scrollController.position;
+    _scrollController.jumpTo(
+      (position.pixels + delta).clamp(
+        position.minScrollExtent,
+        position.maxScrollExtent,
+      ),
+    );
+  }
+
+  bool _onConversationScroll(Notification notification) {
+    final userScrolled =
+        (notification is ScrollStartNotification &&
+            notification.dragDetails != null) ||
+        (notification is UserScrollNotification &&
+            notification.direction != ScrollDirection.idle);
+    if (userScrolled) {
+      // The user has taken over; stop holding the previous position.
+      _anchor = null;
+    } else if (notification is ScrollMetricsNotification && _anchor != null) {
+      // Content above the anchor changed size (for example, late layout).
+      _scheduleAnchorRestore();
+    }
+    return false;
+  }
+
+  /// Opens a newly loaded conversation at its newest message.
+  void _positionNewConversation() {
+    final epoch = _controller.conversationEpoch;
+    if (_controller.isBusy ||
+        _controller.session == null ||
+        epoch == _positionedEpoch) {
+      return;
+    }
+    _positionedEpoch = epoch;
+    _anchor = null;
+    _entryKeys.removeWhere(
+      (id, _) => !_controller.entries.any((entry) => entry.id == id),
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_scrollController.hasClients ||
+          epoch != _controller.conversationEpoch) {
+        return;
+      }
+      _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+    });
   }
 
   Future<void> _scrollToBottom() async {
@@ -223,77 +372,43 @@ class _AssistantScreenState extends State<AssistantScreen> {
       );
       if (confirmed != true) return;
     }
-    setState(() => _controller.isBusy = true);
+    final request = _controller.newChat();
+    if (mounted) setState(() {});
     try {
-      await _controller.newChat();
+      await request;
     } finally {
-      _controller.isBusy = false;
       if (mounted) setState(() {});
     }
   }
 
   Future<void> _showHistory() async {
-    await _controller.refreshSessions();
-    if (!mounted) return;
+    if (!_assistantSessionValid) return;
     await showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.white,
       showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        child: SizedBox(
-          height: 390,
-          child: Column(
-            children: [
-              const Text(
-                'Chat History',
-                style: TextStyle(
-                  fontFamily: AppTheme.displayFont,
-                  fontSize: 22,
-                  color: AppTheme.darkText,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Expanded(
-                child: ListView.builder(
-                  itemCount: _controller.sessions.length,
-                  itemBuilder: (_, index) {
-                    final session = _controller.sessions[index];
-                    return ListTile(
-                      leading: const Icon(Icons.chat_bubble_outline_rounded),
-                      title: Text(
-                        'Chat ${_controller.sessions.length - index}',
-                      ),
-                      subtitle: Text(_dateLabel(session.updatedAt)),
-                      trailing: IconButton(
-                        tooltip: 'Delete chat',
-                        icon: const Icon(Icons.delete_outline_rounded),
-                        onPressed: () async {
-                          Navigator.pop(sheetContext);
-                          await _controller.deleteChat(session.sessionId);
-                          if (mounted) setState(() {});
-                        },
-                      ),
-                      onTap: () async {
-                        Navigator.pop(sheetContext);
-                        await _controller.resume(session.sessionId);
-                        if (mounted) setState(() {});
-                      },
-                    );
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (_) => AssistantHistorySheet(
+        controller: _controller,
+        sessionValid: _historySessionValid,
+        onChanged: () {
+          if (mounted) setState(() {});
+        },
       ),
     );
   }
 
-  String _dateLabel(DateTime value) =>
-      '${value.day}/${value.month}/${value.year} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+  RestaurantService? _photoService;
+
+  Future<String?> _loadPhotoUrl(String photoName) =>
+      (_photoService ??= RestaurantService()).getPhotoUrl(photoName);
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => _PhotoUrlLoaderScope(
+    loader: widget.photoUrlLoader ?? _loadPhotoUrl,
+    child: _buildScaffold(context),
+  );
+
+  Widget _buildScaffold(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
       resizeToAvoidBottomInset: true,
@@ -348,34 +463,80 @@ class _AssistantScreenState extends State<AssistantScreen> {
         child: CircularProgressIndicator(color: AppTheme.brown),
       );
     }
-    return ListView(
-      controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
-      children: [
-        const _WelcomeBubble(),
-        ..._controller.entries.map(
-          (entry) => _MessageGroup(
-            entry: entry,
-            onRestaurantTap: _openDetails,
-            groupService: _groupService,
-            onOpenGroup: widget.onOpenGroup,
-            refreshSignal: widget.refreshSignal,
-            currentSessionRevision: _controller.session?.revision,
-            activity: _actionActivity,
-          ),
-        ),
-        if (_controller.recommendationRefreshRequired)
-          const Padding(
-            padding: EdgeInsets.only(top: 16),
-            child: _Bubble(
-              text:
-                  'Earlier recommendation cards are unavailable. '
-                  'You can ask about your latest recommendations if their references are available.',
-              isUser: false,
+    _positionNewConversation();
+    final entries = _controller.entries;
+    // The refresh guidance belongs to the exact message the server verified
+    // as the current recommendation, when that message is loaded.
+    final currentIndex = _controller.recommendationRefreshRequired
+        ? entries.indexWhere((entry) => entry.isCurrentRecommendation)
+        : -1;
+    const refreshNotice = Padding(
+      padding: EdgeInsets.only(top: 16),
+      child: _Bubble(
+        text:
+            'Earlier recommendation cards are unavailable. '
+            'You can ask about your latest recommendations if their references are available.',
+        isUser: false,
+      ),
+    );
+    final saved = _controller.savedRecommendation;
+    return NotificationListener<Notification>(
+      onNotification: _onConversationScroll,
+      child: SingleChildScrollView(
+        key: _viewportKey,
+        controller: _scrollController,
+        padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
+        // Every message is laid out so its position can be measured when
+        // older messages are inserted above it.
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const _WelcomeBubble(),
+            _OlderMessagesControl(
+              hasOlder: _controller.olderMessagesCursor != null,
+              loading: _controller.isLoadingOlderMessages,
+              error: _controller.olderMessagesError,
+              incomplete: _controller.historyIncomplete,
+              onLoad: _loadOlderMessages,
             ),
-          ),
-        if (_controller.isBusy) const _TypingBubble(),
-      ],
+            for (final (index, entry) in entries.indexed) ...[
+              KeyedSubtree(
+                key: _keyFor(entry.id),
+                child: _MessageGroup(
+                  entry: entry,
+                  onRestaurantTap: _openDetails,
+                  groupService: _groupService,
+                  onOpenGroup: widget.onOpenGroup,
+                  refreshSignal: widget.refreshSignal,
+                  currentSessionRevision: _controller.session?.revision,
+                  activity: _actionActivity,
+                ),
+              ),
+              if (index == currentIndex) refreshNotice,
+            ],
+            // A legacy saved card has no verified message, so it is shown on
+            // its own and never offers Select for Group.
+            if (saved != null)
+              _MessageGroup(
+                entry: AssistantChatEntry(
+                  id: 'saved-recommendation',
+                  role: 'assistant',
+                  text: 'Your most recent saved recommendations in this chat:',
+                  recommendation: saved,
+                ),
+                onRestaurantTap: _openDetails,
+                groupService: _groupService,
+                onOpenGroup: null,
+                refreshSignal: widget.refreshSignal,
+                currentSessionRevision: _controller.session?.revision,
+                activity: _actionActivity,
+              ),
+            if (_controller.recommendationRefreshRequired && currentIndex < 0)
+              refreshNotice,
+            if (_controller.isBusy) const _TypingBubble(),
+          ],
+        ),
+      ),
     );
   }
 
@@ -742,6 +903,127 @@ class _Bubble extends StatelessWidget {
   );
 }
 
+class _ScrollAnchor {
+  const _ScrollAnchor(this.id, this.offset);
+  final String id;
+  final double offset;
+}
+
+/// Compact control above the oldest loaded message.
+class _OlderMessagesControl extends StatelessWidget {
+  const _OlderMessagesControl({
+    required this.hasOlder,
+    required this.loading,
+    required this.error,
+    required this.incomplete,
+    required this.onLoad,
+  });
+  final bool hasOlder;
+  final bool loading;
+  final String? error;
+  final AssistantHistoryIncomplete? incomplete;
+  final VoidCallback onLoad;
+
+  static const _textStyle = TextStyle(
+    fontFamily: AppTheme.poppinsFont,
+    fontSize: 12,
+    color: AppTheme.mutedText,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final notice = switch (incomplete) {
+      AssistantHistoryIncomplete.invalidRecords =>
+        "Some earlier messages in this chat couldn't be loaded, so older history isn't shown.",
+      AssistantHistoryIncomplete.legacyLimitExceeded =>
+        "This chat's earlier history is too long to show here. Your recent messages are still available.",
+      null => null,
+    };
+    if (notice == null && !hasOlder) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 14),
+      child: Column(
+        children: [
+          if (notice != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: AppTheme.brown,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      notice,
+                      style: _textStyle.copyWith(color: AppTheme.darkText),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          // Every state keeps the button's height, so starting or finishing a
+          // request never shifts the messages below it.
+          if (hasOlder)
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Center(
+                child: loading
+                    ? const Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppTheme.brown,
+                            ),
+                          ),
+                          SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              'Loading earlier messages...',
+                              style: _textStyle,
+                            ),
+                          ),
+                        ],
+                      )
+                    : error != null
+                    ? Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(child: Text(error!, style: _textStyle)),
+                          TextButton(
+                            onPressed: onLoad,
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      )
+                    : TextButton.icon(
+                        onPressed: onLoad,
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppTheme.brown,
+                        ),
+                        icon: const Icon(Icons.expand_less_rounded, size: 18),
+                        label: const Text('Load earlier messages'),
+                      ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _TypingBubble extends StatelessWidget {
   const _TypingBubble();
   @override
@@ -951,14 +1233,51 @@ class _RecommendationCard extends StatelessWidget {
   }
 }
 
-class _RestaurantThumbnail extends StatelessWidget {
+class _PhotoUrlLoaderScope extends InheritedWidget {
+  const _PhotoUrlLoaderScope({required this.loader, required super.child});
+  final AssistantPhotoUrlLoader loader;
+  @override
+  bool updateShouldNotify(_PhotoUrlLoaderScope oldWidget) => false;
+}
+
+/// Requests a photo URL once per photo reference. Rebuilds of the
+/// conversation reuse the pending or completed request; a different
+/// reference starts a new request, and FutureBuilder ignores the previous
+/// one, so a late response cannot appear on another restaurant card.
+class _RestaurantThumbnail extends StatefulWidget {
   const _RestaurantThumbnail({this.photoName});
   final String? photoName;
   @override
+  State<_RestaurantThumbnail> createState() => _RestaurantThumbnailState();
+}
+
+class _RestaurantThumbnailState extends State<_RestaurantThumbnail> {
+  String? _requestedName;
+  Future<String?>? _photoUrl;
+
+  Future<String?> _photoUrlFor(String photoName) {
+    if (_photoUrl == null || _requestedName != photoName) {
+      final loader = context
+          .getInheritedWidgetOfExactType<_PhotoUrlLoaderScope>()
+          ?.loader;
+      _requestedName = photoName;
+      _photoUrl = loader == null
+          ? RestaurantService().getPhotoUrl(photoName)
+          : loader(photoName);
+    }
+    return _photoUrl!;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    if (photoName == null) return _fallback();
+    final photoName = widget.photoName;
+    if (photoName == null) {
+      _requestedName = null;
+      _photoUrl = null;
+      return _fallback();
+    }
     return FutureBuilder<String?>(
-      future: RestaurantService().getPhotoUrl(photoName!),
+      future: _photoUrlFor(photoName),
       builder: (_, snapshot) {
         final url = snapshot.data;
         if (url == null) return _fallback();
