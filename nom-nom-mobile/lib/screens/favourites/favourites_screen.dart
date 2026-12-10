@@ -43,7 +43,8 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
 
   late final UserProfileService _profileService = UserProfileService();
   List<Restaurant> _favourites = const [];
-  int _unavailableCount = 0;
+  List<String> _unavailableIds = const [];
+  int get _unavailableCount => _unavailableIds.length;
   List<String> _preferredCuisineIds = const [];
   LatLng _searchCenter = _fallbackCenter;
   double? _profileBudget;
@@ -116,9 +117,10 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
             .map((item) => item.restaurant)
             .whereType<Restaurant>()
             .toList();
-        _unavailableCount = favourites
+        _unavailableIds = favourites
             .where((item) => item.restaurant == null)
-            .length;
+            .map((item) => item.id)
+            .toList();
         _preferredCuisineIds = rawCuisines is List
             ? rawCuisines.whereType<String>().toList(growable: false)
             : const [];
@@ -320,6 +322,37 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                 child: FavouriteUnavailableNotice(
                   count: _unavailableCount,
                   onRetry: _loadFavourites,
+                ),
+              ),
+            if (!_isLoading &&
+                _errorMessage == null &&
+                _selectedCuisineId == 'all')
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                sliver: SliverList.builder(
+                  itemCount: _unavailableIds.length,
+                  itemBuilder: (context, index) {
+                    return Card(
+                      child: ListTile(
+                        title: const Text('Unavailable restaurant',
+                        style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.darkText,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Restaurant details could not be loaded.',
+                          style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 12,
+                            color: AppTheme.mutedText,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
             if (_isLoading)

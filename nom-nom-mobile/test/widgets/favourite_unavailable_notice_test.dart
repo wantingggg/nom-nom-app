@@ -46,6 +46,8 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('No favourites yet'), findsNothing);
+      expect(find.text('Unavailable restaurant'), findsOneWidget);
+      expect(find.text('Remove'), findsNothing);
     },
   );
 }
