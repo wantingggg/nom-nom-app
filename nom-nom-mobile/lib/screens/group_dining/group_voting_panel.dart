@@ -207,36 +207,39 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const SizedBox(height: 8),
         const Divider(),
+        const SizedBox(height: 8),
         if (!confirmed) ...[
           const Text(
             'Would you like to dine here?',
             style: TextStyle(
               fontFamily: AppTheme.poppinsFont,
               fontWeight: FontWeight.w700,
-              fontSize: 13,
+              fontSize: 12,
+              letterSpacing: 0.4,
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 14),
           Row(
             children: [
               button(
                 'yes',
-                const Color(0xFFE7F1E8),
-                const Color(0xFF63966B),
-                const Color(0xFF397548),
+                const Color(0xFFF1F8F3), // Background
+                const Color(0xFFC5DECC), // Border
+                const Color(0xFF367A50), // Text and icon
               ),
               const SizedBox(width: 8),
               button(
                 'no',
-                const Color(0xFFF8E5E3),
-                const Color(0xFFC77D77),
-                const Color(0xFFB4534B),
+                const Color(0xFFFDF3F3), // Background
+                const Color(0xFFEBD0D0), // Border
+                const Color(0xFFB65B5B), // Text and icon
               ),
             ],
           ),
         ],
-        const SizedBox(height: 12),
+        const SizedBox(height: 18),
         Row(
           children: [
             const Expanded(
@@ -245,7 +248,8 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                 style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontWeight: FontWeight.w600,
-                  fontSize: 13,
+                  fontSize: 12,
+                  letterSpacing: 0.4,
                 ),
               ),
             ),
@@ -254,7 +258,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
               style: const TextStyle(
                 fontFamily: AppTheme.poppinsFont,
                 fontSize: 12,
-                color: Color(0xFF64748B),
+                letterSpacing: 0.4,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -274,7 +278,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                       flex: yes,
                       child: const ColoredBox(
                         key: ValueKey('vote-bar-yes'),
-                        color: Color(0xFF397548),
+                        color: Color(0xFF90B8A1),
                       ),
                     ),
                   if (no > 0)
@@ -282,7 +286,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                       flex: no,
                       child: const ColoredBox(
                         key: ValueKey('vote-bar-no'),
-                        color: Color(0xFFB42345),
+                        color: Color(0xFFD8A09A),
                       ),
                     ),
                   if (pending > 0)
@@ -334,7 +338,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 18),
         for (final member in widget.members)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
@@ -365,9 +369,9 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                 builder: (context) {
                   final value = votes[member['id']];
                   final color = value == 'yes'
-                      ? const Color(0xFF397548)
+                      ? const Color(0xFF367A50)
                       : value == 'no'
-                      ? const Color(0xFFB42345)
+                      ? const Color(0xFFB65B5B)
                       : const Color(0xFFF29339);
                   return Row(
                     mainAxisSize: MainAxisSize.min,

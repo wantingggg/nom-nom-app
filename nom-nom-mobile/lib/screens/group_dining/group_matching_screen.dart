@@ -1,3 +1,4 @@
+import '../../widgets/restaurant_photo_fallback.dart';
 import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
@@ -374,18 +375,82 @@ class _GroupRecommendationsScreenState
         final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
-            title: const Text('Change Restaurant?'),
-            content: const Text(
-              'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+            backgroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
             ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const Text('Cancel'),
+            title: const Text(
+              'Change Restaurant?',
+              style: TextStyle(
+                fontFamily: AppTheme.displayFont,
+                fontSize: 25,
+                color: AppTheme.darkText,
               ),
-              TextButton(
-                onPressed: () => Navigator.pop(context, true),
-                child: const Text('Change Restaurant'),
+            ),
+            content: const SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: Text(
+                      'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+                      style: TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 12,
+                        color: AppTheme.brown,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+            actions: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      style: TextButton.styleFrom(
+                        backgroundColor: const Color(0xFFF3F0EB),
+                        foregroundColor: AppTheme.darkText,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(
+                        'Cancel',
+                        style: AppTheme.primaryButtonLabel.copyWith(
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.brown,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(
+                        'Change',
+                        style: AppTheme.primaryButtonLabel.copyWith(
+                          fontSize: 13,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
@@ -747,12 +812,16 @@ class _GroupResultCard extends StatelessWidget {
                         width: double.infinity,
                         height: 176,
                         child: snap.data == null
-                            ? const ColoredBox(color: Color(0xFFF1F5F9))
+                            ? const RestaurantPhotoFallback()
                             : Image.network(
                                 snap.data!,
                                 fit: BoxFit.cover,
+                                loadingBuilder: (context, child, progress) =>
+                                    progress == null
+                                    ? child
+                                    : const RestaurantPhotoFallback(),
                                 errorBuilder: (_, _, _) =>
-                                    const ColoredBox(color: Color(0xFFF1F5F9)),
+                                    const RestaurantPhotoFallback(),
                               ),
                       ),
                     ),
@@ -765,7 +834,7 @@ class _GroupResultCard extends StatelessWidget {
                     child: const SizedBox(
                       width: double.infinity,
                       height: 176,
-                      child: ColoredBox(color: Color(0xFFF1F5F9)),
+                      child: RestaurantPhotoFallback(),
                     ),
                   ),
                 if (singleCandidate || matchPercent != null || validSavedScore)

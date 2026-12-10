@@ -1,3 +1,4 @@
+import 'package:nom_nom_mobile/widgets/restaurant_photo_fallback.dart';
 // Synthetic snapshot doubles exercise stream ordering without production data.
 // ignore_for_file: subtype_of_sealed_class
 import 'dart:async';
@@ -76,6 +77,7 @@ class FakeService implements GroupDiningService {
   @override
   Stream<String?> get accountChanges => accounts.stream;
   Map<String, dynamic> selectionStatusResult = {'state': 'stale'};
+  int selectionStatusCalls = 0;
   int assistantRevalidations = 0;
   final assistantPlaceRequests = <String>[];
   @override
@@ -111,8 +113,11 @@ class FakeService implements GroupDiningService {
   }
 
   @override
-  Future<Map<String, dynamic>> selectionStatus(String id) async =>
-      selectionStatusResult;
+  Future<Map<String, dynamic>> selectionStatus(String id) async {
+    selectionStatusCalls++;
+    return selectionStatusResult;
+  }
+
   final selections =
       StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast();
   @override
@@ -163,6 +168,7 @@ class FakeService implements GroupDiningService {
   final requests = <Map<String, dynamic>>[];
   final recommendationRequests = <String>[];
   Map<String, dynamic> recommendationStatus = {'state': 'idle'};
+  Completer<Map<String, dynamic>>? pendingStatus;
   Map<String, dynamic> recommendationResults = {};
   final pendingReads = <Completer<Map<String, dynamic>>>[];
   Map<String, dynamic>? generationResult;
@@ -209,6 +215,9 @@ class FakeService implements GroupDiningService {
   @override
   Future<Map<String, dynamic>> recommendations(String action, String id) async {
     recommendationRequests.add(action);
+    if (action == 'status' && pendingStatus != null) {
+      return pendingStatus!.future;
+    }
     if (action == 'read' && pendingReads.isNotEmpty) {
       return pendingReads.removeAt(0).future;
     }
@@ -327,6 +336,80 @@ void main() {
     await service.groups.close();
     await service.people.close();
   });
+
+  testWidgets('group polling stops in background and after logout', (
+    tester,
+  ) async {
+    final service = FakeService()..activeId = id;
+    await tester.pumpWidget(groupShell(service));
+    await tester.tap(find.text('Group Dining'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      service.recommendationRequests.where((v) => v == 'status').length,
+      1,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 15));
+    expect(
+      service.recommendationRequests.where((v) => v == 'status').length,
+      1,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(
+      service.recommendationRequests.where((v) => v == 'status').length,
+      2,
+    );
+    service.accounts.add(null);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 15));
+    expect(
+      service.recommendationRequests.where((v) => v == 'status').length,
+      2,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+    await service.accounts.close();
+  });
+
+  testWidgets(
+    'in-flight group status does not overlap and refreshes on resume',
+    (tester) async {
+      final pending = Completer<Map<String, dynamic>>();
+      final service = FakeService()
+        ..activeId = id
+        ..pendingStatus = pending;
+      await tester.pumpWidget(groupShell(service));
+      await tester.tap(find.text('Group Dining'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 16));
+      expect(
+        service.recommendationRequests.where((v) => v == 'status').length,
+        1,
+      );
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(
+        service.recommendationRequests.where((v) => v == 'status').length,
+        1,
+      );
+      service.pendingStatus = null;
+      pending.complete({'state': 'ready'});
+      await tester.pump();
+      await tester.pump();
+      expect(
+        service.recommendationRequests.where((v) => v == 'status').length,
+        2,
+      );
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+      await service.accounts.close();
+    },
+  );
 
   testWidgets(
     'joining from the embedded entry opens the room without replacing the shell',
@@ -1183,6 +1266,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('View Details'), findsOneWidget);
     expect(find.text('Restaurant details unavailable'), findsOneWidget);
+    expect(find.byType(RestaurantPhotoFallback), findsOneWidget);
     await tester.tap(find.text('View Details'));
     final route = observer.last as MaterialPageRoute<dynamic>;
     final widget =
@@ -1994,7 +2078,12 @@ void main() {
       expect(service.selectedRequests, isEmpty);
       await tester.tap(find.text('Select for Group'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Change Restaurant'));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.widgetWithText(FilledButton, 'Change'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(service.selectedRequests.single.expectedSelectionId, 'old');
       await tester.pumpWidget(const SizedBox());
@@ -2061,7 +2150,12 @@ void main() {
     expect(service.selectedRequests, isEmpty);
     await tester.tap(find.text('Select for Group'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Change Restaurant'));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.widgetWithText(FilledButton, 'Change'),
+      ),
+    );
     await tester.pumpAndSettle();
     expect(service.selectedRequests.single.expectedSelectionId, 'old');
     await tester.pumpWidget(const SizedBox());
@@ -2327,6 +2421,45 @@ void main() {
       expect(find.textContaining('% Match'), findsNothing);
       await tester.pumpWidget(const SizedBox());
       await service.selections.close();
+    },
+  );
+
+  testWidgets(
+    'selection recovery uses bounded backoff and permits manual retry',
+    (tester) async {
+      final service = FakeService();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: GroupSelectedRestaurant(
+              service: service,
+              groupId: id,
+              groupVersion: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      service.selections.addError(
+        FirebaseException(plugin: 'cloud_firestore', code: 'permission-denied'),
+      );
+      await tester.pump();
+      await tester.pump();
+      for (final seconds in [5, 10, 20]) {
+        await tester.pump(Duration(seconds: seconds));
+        await tester.pump();
+        await tester.pump();
+      }
+      expect(service.selectionStatusCalls, 3);
+      await tester.pump(const Duration(minutes: 1));
+      expect(service.selectionStatusCalls, 3);
+      expect(find.text('Retry'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(service.selectionStatusCalls, 4);
+      await tester.pumpWidget(const SizedBox());
+      await service.selections.close();
+      await service.accounts.close();
     },
   );
 

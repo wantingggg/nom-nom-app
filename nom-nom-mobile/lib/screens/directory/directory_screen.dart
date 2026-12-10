@@ -1,3 +1,4 @@
+import '../../widgets/restaurant_photo_fallback.dart';
 import '../../utils/recommendation_explanation.dart';
 import '../../widgets/recommendation_tip.dart';
 import 'package:flutter/material.dart';
@@ -1925,10 +1926,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
                 children: [
                   const Text(
                     '⭐',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: Color(0xFFC45100),
-                    ),
+                    style: TextStyle(fontSize: 12, color: Color(0xFFC45100)),
                   ),
                   const SizedBox(width: 3),
                   Text(
@@ -2054,29 +2052,15 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
       future: _url,
       builder: (context, snapshot) {
         final url = snapshot.data;
-        if (url == null || url.isEmpty) return const _PhotoFallback();
+        if (url == null || url.isEmpty) return const RestaurantPhotoFallback();
         return Image.network(
           url,
           width: double.infinity,
           height: double.infinity,
           fit: BoxFit.cover,
-          errorBuilder: (_, _, _) => const _PhotoFallback(),
+          errorBuilder: (_, _, _) => const RestaurantPhotoFallback(),
         );
       },
-    );
-  }
-}
-
-class _PhotoFallback extends StatelessWidget {
-  const _PhotoFallback();
-
-  @override
-  Widget build(BuildContext context) {
-    return const ColoredBox(
-      color: Color(0xFFFFF3D6),
-      child: Center(
-        child: Icon(Icons.restaurant_rounded, size: 42, color: AppTheme.brown),
-      ),
     );
   }
 }

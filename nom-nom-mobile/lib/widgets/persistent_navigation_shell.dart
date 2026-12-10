@@ -1,7 +1,24 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../theme/app_theme.dart';
 import 'bottom_navigation_bar.dart';
+
+/// The selected bottom-navigation destination, independent of covered routes.
+class AssistantDestinationVisibility extends InheritedWidget {
+  const AssistantDestinationVisibility({
+    super.key,
+    required this.visible,
+    required super.child,
+  });
+  final ValueListenable<bool> visible;
+  static ValueListenable<bool>? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<AssistantDestinationVisibility>()
+      ?.visible;
+  @override
+  bool updateShouldNotify(AssistantDestinationVisibility oldWidget) =>
+      visible != oldWidget.visible;
+}
 
 /// Keeps visited destinations mounted while retaining the current navigation bar.
 class PersistentNavigationShell extends StatefulWidget {
@@ -33,6 +50,7 @@ class _PersistentNavigationShellState extends State<PersistentNavigationShell> {
   int _destination = 0;
   final Set<int> _visited = {0};
   final _groupNavigator = GlobalKey<NavigatorState>();
+  final ValueNotifier<bool> _assistantVisible = ValueNotifier(false);
 
   @override
   void initState() {
@@ -52,6 +70,7 @@ class _PersistentNavigationShellState extends State<PersistentNavigationShell> {
   @override
   void dispose() {
     widget.selectionRequest?.removeListener(_selectRequested);
+    _assistantVisible.dispose();
     super.dispose();
   }
 
@@ -71,6 +90,7 @@ class _PersistentNavigationShellState extends State<PersistentNavigationShell> {
       _destination = next;
       _visited.add(next);
     });
+    _assistantVisible.value = next == 2;
     widget.onDestinationChanged(previous, next);
   }
 
@@ -111,7 +131,13 @@ class _PersistentNavigationShellState extends State<PersistentNavigationShell> {
           KeyedSubtree(
             key: const ValueKey('assistant'),
             child: _visited.contains(2)
-                ? widget.assistantBuilder(context)
+                ? AssistantDestinationVisibility(
+                    visible: _assistantVisible,
+                    child: TickerMode(
+                      enabled: _destination == 2,
+                      child: Builder(builder: widget.assistantBuilder),
+                    ),
+                  )
                 : const SizedBox.shrink(),
           ),
           KeyedSubtree(

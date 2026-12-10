@@ -463,7 +463,8 @@ class GroupRoomScreen extends StatefulWidget {
   State<GroupRoomScreen> createState() => _GroupRoomScreenState();
 }
 
-class _GroupRoomScreenState extends State<GroupRoomScreen> {
+class _GroupRoomScreenState extends State<GroupRoomScreen>
+    with WidgetsBindingObserver {
   bool busy = false;
   bool navigatingToEntry = false;
   bool matching = false;
@@ -472,8 +473,34 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
   String? matchError;
   Timer? matchTimer;
   bool? _destinationVisible;
+  bool _foreground = true;
+  bool _sessionValid = true;
+  int _statusGeneration = 0;
+  StreamSubscription<String?>? _accountSubscription;
+  late final String _initialUid = widget.service.uid;
   late final groupStream = widget.service.group(widget.groupId);
   late final memberStream = widget.service.members(widget.groupId);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
+    _accountSubscription = widget.service.accountChanges.listen(
+      (uid) {
+        if (uid != _initialUid) {
+          _sessionValid = false;
+          _updatePolling();
+        }
+      },
+      onError: (_) {
+        _sessionValid = false;
+        _updatePolling();
+      },
+    );
+  }
 
   @override
   void didChangeDependencies() {
@@ -481,8 +508,25 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
     final visible = TickerMode.valuesOf(context).enabled;
     if (_destinationVisible == visible) return;
     _destinationVisible = visible;
+    _updatePolling();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground == foreground) return;
+    _foreground = foreground;
+    _updatePolling();
+  }
+
+  bool get _canPoll =>
+      mounted && _sessionValid && _foreground && _destinationVisible == true;
+
+  void _updatePolling() {
+    _statusGeneration++;
     matchTimer?.cancel();
-    if (visible) {
+    matchTimer = null;
+    if (_canPoll) {
       unawaited(refreshMatch());
       matchTimer = Timer.periodic(
         const Duration(seconds: 5),
@@ -492,21 +536,22 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
   }
 
   Future<void> refreshMatch() async {
-    if (checkingMatch || matching) return;
+    if (!_canPoll || checkingMatch || matching) return;
     checkingMatch = true;
+    final generation = _statusGeneration;
     try {
       final result = await widget.service.recommendations(
         'status',
         widget.groupId,
       );
-      if (mounted) {
+      if (_canPoll && generation == _statusGeneration) {
         setState(() {
           if (matchState == 'error') matchError = null;
           matchState = result['state'] as String? ?? 'idle';
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (_canPoll && generation == _statusGeneration) {
         setState(() {
           matchState = 'error';
           matchError = 'Unable to check recommendations. Please try again.';
@@ -514,6 +559,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
       }
     } finally {
       checkingMatch = false;
+      if (_canPoll && generation != _statusGeneration) {
+        unawaited(refreshMatch());
+      }
     }
   }
 
@@ -572,6 +620,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen> {
 
   @override
   void dispose() {
+    _statusGeneration++;
+    WidgetsBinding.instance.removeObserver(this);
+    _accountSubscription?.cancel();
     matchTimer?.cancel();
     super.dispose();
   }

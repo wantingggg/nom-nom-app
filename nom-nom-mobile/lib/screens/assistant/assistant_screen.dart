@@ -2,6 +2,8 @@ import '../../utils/recommendation_explanation.dart';
 import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import '../../config/feature_flags.dart';
 import '../../models/recommendation_request.dart';
@@ -18,6 +20,7 @@ import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/halal_evidence_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/persistent_navigation_shell.dart';
 import '../group_dining/group_dining_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../favourites/favourites_screen.dart';
@@ -25,6 +28,7 @@ import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
+import 'assistant_group_activity.dart';
 
 class AssistantScreen extends StatefulWidget {
   const AssistantScreen({
@@ -54,6 +58,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   final _textController = TextEditingController();
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
+  late final AssistantGroupActivity _actionActivity;
   RecommendationOrigin? _origin;
   String? _startupError;
 
@@ -66,8 +71,17 @@ class _AssistantScreenState extends State<AssistantScreen> {
   @override
   void initState() {
     super.initState();
+    _actionActivity = AssistantGroupActivity(_groupService);
     _controller = AssistantController(widget.service ?? AssistantService());
     _initialize();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _actionActivity.setDestination(
+      AssistantDestinationVisibility.maybeOf(context),
+    );
   }
 
   Future<void> _initialize() async {
@@ -98,6 +112,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   @override
   void dispose() {
+    _actionActivity.dispose();
     _textController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -131,22 +146,77 @@ class _AssistantScreenState extends State<AssistantScreen> {
         context: context,
         builder: (context) => AlertDialog(
           backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(24),
           ),
-          title: const Text('Start a new chat?'),
-          content: const Text(
-            'Your current chat will remain in History, and a fresh conversation will begin.',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text('Cancel'),
+          title: const Text(
+            'Start a new chat?',
+            style: TextStyle(
+              fontFamily: AppTheme.displayFont,
+              fontSize: 25,
+              color: AppTheme.darkText,
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: FilledButton.styleFrom(backgroundColor: AppTheme.brown),
-              child: const Text('New Chat'),
+          ),
+          content: const SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: double.infinity,
+                  child: Text(
+                    'Your current chat will remain in History, and a fresh conversation will begin.',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actions: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(context, false),
+                    style: TextButton.styleFrom(
+                      backgroundColor: const Color(0xFFF3F0EB),
+                      foregroundColor: AppTheme.darkText,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Cancel',
+                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(context, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.brown,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'New Chat',
+                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
@@ -239,7 +309,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
             Expanded(child: _buildConversation()),
             if (!_controller.isBusy && _controller.entries.isEmpty)
               _PromptStrip(prompts: _prompts, onSelected: _send),
-            _Composer(
+            AssistantComposer(
               controller: _textController,
               focusNode: _focusNode,
               enabled: !_controller.isBusy && _controller.session != null,
@@ -291,6 +361,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
             onOpenGroup: widget.onOpenGroup,
             refreshSignal: widget.refreshSignal,
             currentSessionRevision: _controller.session?.revision,
+            activity: _actionActivity,
           ),
         ),
         if (_controller.recommendationRefreshRequired)
@@ -498,11 +569,13 @@ class _MessageGroup extends StatelessWidget {
     required this.onRestaurantTap,
     required this.groupService,
     required this.currentSessionRevision,
+    required this.activity,
     this.onOpenGroup,
     this.refreshSignal,
   });
   final GroupDiningService groupService;
   final int? currentSessionRevision;
+  final ValueListenable<bool> activity;
   final VoidCallback? onOpenGroup;
   final Listenable? refreshSignal;
   final AssistantChatEntry entry;
@@ -607,6 +680,7 @@ class _MessageGroup extends StatelessWidget {
                           item: item,
                           onOpenGroup: onOpenGroup,
                           refreshSignal: refreshSignal,
+                          activity: activity,
                         )
                       : null,
                   explanationContext: explanationContext,
@@ -789,6 +863,8 @@ class _RecommendationCard extends StatelessWidget {
                         : restaurant.photoName,
                   ),
                   const SizedBox(width: 12),
+
+                  // Restaurant name, rating, distance and match.
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -820,32 +896,23 @@ class _RecommendationCard extends StatelessWidget {
                             color: AppTheme.mutedText,
                           ),
                         ),
+                        const SizedBox(height: 6),
+                        Text(
+                          match,
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.brown,
+                          ),
+                        ),
                         const SizedBox(height: 3),
                         HalalEvidenceLabel(status: item.halalStatus),
                       ],
                     ),
                   ),
+
                   ?groupAction,
-                  const SizedBox(width: 16),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        match,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.brown,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      const Icon(
-                        Icons.chevron_right_rounded,
-                        color: AppTheme.mutedText,
-                      ),
-                    ],
-                  ),
                 ],
               ),
               const SizedBox(height: 8),
@@ -946,8 +1013,9 @@ class _PromptStrip extends StatelessWidget {
   );
 }
 
-class _Composer extends StatelessWidget {
-  const _Composer({
+class AssistantComposer extends StatelessWidget {
+  const AssistantComposer({
+    super.key,
     required this.controller,
     required this.focusNode,
     required this.enabled,
@@ -965,49 +1033,78 @@ class _Composer extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
         Expanded(
-          child: TextField(
-            controller: controller,
-            focusNode: focusNode,
-            enabled: enabled,
-            minLines: 1,
-            maxLines: 4,
-            maxLength: 1000,
-            textInputAction: TextInputAction.newline,
-            style: const TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 12,
-              color: AppTheme.darkText,
-            ),
-            decoration: InputDecoration(
-              counterText: '',
-              hintText: "Ask Nom Nom...",
-              hintStyle: const TextStyle(
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (node, event) {
+              final desktop =
+                  defaultTargetPlatform == TargetPlatform.macOS ||
+                  defaultTargetPlatform == TargetPlatform.windows ||
+                  defaultTargetPlatform == TargetPlatform.linux;
+              if (!desktop ||
+                  event.logicalKey != LogicalKeyboardKey.enter ||
+                  HardwareKeyboard.instance.isShiftPressed ||
+                  HardwareKeyboard.instance.isControlPressed ||
+                  HardwareKeyboard.instance.isAltPressed ||
+                  HardwareKeyboard.instance.isMetaPressed ||
+                  !controller.value.composing.isCollapsed) {
+                return KeyEventResult.ignored;
+              }
+              if (event is KeyDownEvent &&
+                  enabled &&
+                  controller.text.trim().isNotEmpty) {
+                onSend();
+              }
+              return event is KeyDownEvent || event is KeyRepeatEvent
+                  ? KeyEventResult.handled
+                  : KeyEventResult.ignored;
+            },
+            child: TextField(
+              controller: controller,
+              focusNode: focusNode,
+              enabled: enabled,
+              minLines: 1,
+              maxLines: 4,
+              maxLength: 1000,
+              textInputAction: TextInputAction.newline,
+              style: const TextStyle(
                 fontFamily: AppTheme.poppinsFont,
-                fontSize: 14,
-                color: Color(0xFF8FA4C5),
+                fontSize: 12,
+                color: AppTheme.darkText,
               ),
-              isDense: true,
-              filled: true,
-              fillColor: Colors.white,
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 12,
-              ),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: Color(0xFFF4D998)),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: Color(0xFFF4D998)),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
-              ),
-              disabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(16),
-                borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+              decoration: InputDecoration(
+                counterText: '',
+                hintText: "Ask Nom Nom...",
+                hintStyle: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 14,
+                  color: Color(0xFF8FA4C5),
+                ),
+                isDense: true,
+                filled: true,
+                fillColor: Colors.white,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: Color(0xFFF4D998)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: Color(0xFFF4D998)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(
+                    color: AppTheme.brown,
+                    width: 1.5,
+                  ),
+                ),
+                disabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
               ),
             ),
           ),
@@ -1086,6 +1183,7 @@ class AssistantGroupAction extends StatefulWidget {
     required this.item,
     this.onOpenGroup,
     this.refreshSignal,
+    this.activity,
   });
   final GroupDiningService service;
   final String sessionId;
@@ -1093,6 +1191,7 @@ class AssistantGroupAction extends StatefulWidget {
   final RecommendationResultItem item;
   final VoidCallback? onOpenGroup;
   final Listenable? refreshSignal;
+  final ValueListenable<bool>? activity;
   @override
   State<AssistantGroupAction> createState() => _AssistantGroupActionState();
 }
@@ -1110,35 +1209,110 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
   bool staleSelection = false;
   bool checkingStale = false;
   int requestGeneration = 0;
+  bool _foreground = true;
+  bool? _visible;
+  bool _loadingContext = false;
+  bool _reloadPending = false;
+  bool _eligibilityVerified = false;
+  bool _hadEligibleMenu = false;
+  ValueListenable<bool>? _activitySource;
+  bool get _active =>
+      mounted && validSession && _foreground && _visible == true;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    _foreground = assistantLifecycleIsForeground(
+      WidgetsBinding.instance.lifecycleState,
+    );
     widget.refreshSignal?.addListener(_refresh);
     try {
       final uid = widget.service.uid;
       subscription = widget.service.accountChanges.listen(
         (next) {
-          if (next != uid && mounted) setState(() => validSession = false);
+          if (next != uid && mounted) _invalidateSession();
         },
         onError: (_) {
-          if (mounted) setState(() => validSession = false);
+          if (mounted) _invalidateSession();
         },
       );
-      _load();
     } catch (_) {
       validSession = false;
     }
   }
 
+  void _invalidateSession() {
+    requestGeneration++;
+    setState(() {
+      validSession = false;
+      _eligibilityVerified = false;
+      _hadEligibleMenu = false;
+      groupId = null;
+      contextData = null;
+      groupStream = null;
+      selectionStream = null;
+    });
+  }
+
   void _refresh() {
-    if (mounted && validSession) _load();
+    if (_active) _load();
+  }
+
+  void _visibilityChanged() {
+    requestGeneration++;
+    _eligibilityVerified = false;
+    if (_active) {
+      _load();
+    } else {
+      // A suspended shared source must be resubscribed on return, even when
+      // no frame was rendered while the app was in the background.
+      groupStream = null;
+      selectionStream = null;
+      staleSelection = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _activityChanged() {
+    final visible = _activitySource?.value ?? true;
+    if (_visible != visible) {
+      _visible = visible;
+      _visibilityChanged();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final source =
+        widget.activity ?? AssistantDestinationVisibility.maybeOf(context);
+    if (_activitySource != source) {
+      _activitySource?.removeListener(_activityChanged);
+      _activitySource = source;
+      _activitySource?.addListener(_activityChanged);
+    }
+    _activityChanged();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh();
+    if (kIsWeb && state == AppLifecycleState.inactive) {
+      // Keep the watches and visible menu, but never act on stale eligibility.
+      requestGeneration++;
+      if (mounted) setState(() => _eligibilityVerified = false);
+      return;
+    }
+    if (kIsWeb && state == AppLifecycleState.resumed && _foreground) {
+      _refresh();
+      return;
+    }
+    final foreground = assistantLifecycleIsForeground(state);
+    if (_foreground != foreground) {
+      _foreground = foreground;
+      _visibilityChanged();
+    }
   }
 
   @override
@@ -1148,23 +1322,53 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
       oldWidget.refreshSignal?.removeListener(_refresh);
       widget.refreshSignal?.addListener(_refresh);
     }
+    if (oldWidget.activity != widget.activity) {
+      _activitySource?.removeListener(_activityChanged);
+      _activitySource =
+          widget.activity ?? AssistantDestinationVisibility.maybeOf(context);
+      _activitySource?.addListener(_activityChanged);
+      _activityChanged();
+    }
+    if (oldWidget.sessionId != widget.sessionId ||
+        oldWidget.revision != widget.revision ||
+        oldWidget.item.restaurant.placeId != widget.item.restaurant.placeId ||
+        oldWidget.service != widget.service) {
+      requestGeneration++;
+      _hadEligibleMenu = false;
+      _eligibilityVerified = false;
+      groupId = null;
+      contextData = null;
+      groupStream = null;
+      selectionStream = null;
+      _refresh();
+    }
   }
 
   Future<void> _load() async {
-    final generation = ++requestGeneration;
-    if (mounted) {
-      setState(() {
-        groupId = null;
-        contextData = null;
-        staleSelection = false;
-      });
+    if (!_active) return;
+    if (_loadingContext) {
+      _reloadPending = true;
+      _eligibilityVerified = false;
+      if (mounted) setState(() {});
+      return;
     }
+    final generation = ++requestGeneration;
+
+    setState(() {
+      _loadingContext = true;
+      _eligibilityVerified = false;
+    });
     try {
       final id = await widget.service.activeGroup();
-      if (id == null ||
-          !mounted ||
-          !validSession ||
-          generation != requestGeneration) {
+      if (!_active || generation != requestGeneration) {
+        return;
+      }
+      if (id == null) {
+        setState(() {
+          groupId = null;
+          contextData = null;
+          _hadEligibleMenu = false;
+        });
         return;
       }
       final data = await widget.service.assistantSelectionContext(
@@ -1173,26 +1377,68 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
         sessionRevision: widget.revision,
         placeId: widget.item.restaurant.placeId,
       );
-      if (!mounted ||
-          !validSession ||
-          generation != requestGeneration ||
-          data['confirmed'] == true) {
+      if (!_active || generation != requestGeneration) {
+        return;
+      }
+
+      if (data['confirmed'] == true) {
+        setState(() {
+          groupId = null;
+          contextData = null;
+          _hadEligibleMenu = false;
+        });
         return;
       }
       setState(() {
+        if (groupId != id) _hadEligibleMenu = false;
+        if (groupId != id || groupStream == null || selectionStream == null) {
+          groupStream = widget.service.assistantGroup(id);
+          selectionStream = widget.service.assistantSelection(id);
+        }
         groupId = id;
         contextData = data;
-        groupStream = widget.service.group(id);
-        selectionStream = widget.service.selection(id);
+        staleSelection = false;
+        _eligibilityVerified = true;
       });
-    } catch (_) {
-      // Missing, disabled, stale and unauthorized contexts remain hidden.
+    } catch (error) {
+      if (_active && generation == requestGeneration) {
+        final denied =
+            error is FirebaseFunctionsException &&
+            (error.code == 'permission-denied' ||
+                error.code == 'unauthenticated' ||
+                error.code == 'failed-precondition');
+        setState(() {
+          _eligibilityVerified = false;
+          if (denied) {
+            groupId = null;
+            contextData = null;
+            _hadEligibleMenu = false;
+          }
+        });
+      }
+    } finally {
+      _loadingContext = false;
+      final shouldReload = _reloadPending && _active;
+      _reloadPending = false;
+      if (shouldReload) {
+        unawaited(_load());
+      } else if (mounted) {
+        setState(() {});
+      }
     }
   }
 
   Future<void> _select() async {
     final id = groupId;
-    if (busy || id == null || !validSession) return;
+    if (busy ||
+        id == null ||
+        !_active ||
+        !_eligibilityVerified ||
+        _loadingContext) {
+      return;
+    }
+    final actionGeneration = requestGeneration;
+    bool stillActive() => _active && actionGeneration == requestGeneration;
     setState(() => busy = true);
     try {
       final context = await widget.service.assistantSelectionContext(
@@ -1201,12 +1447,14 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
         sessionRevision: widget.revision,
         placeId: widget.item.restaurant.placeId,
       );
+      if (!stillActive()) return;
       if (context['confirmed'] == true) {
         throw StateError(
           'Reopen voting before changing the confirmed restaurant.',
         );
       }
       final status = await widget.service.selectionStatus(id);
+      if (!stillActive()) return;
       if (status['state'] == 'pending') {
         throw StateError(
           'The current restaurant needs dietary validation first.',
@@ -1219,35 +1467,152 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
           currentId != null &&
           current?['placeId'] != widget.item.restaurant.placeId;
       final groupName = await widget.service.groupName(id);
+      if (!stillActive()) return;
       final activeId = await widget.service.activeGroup();
-      if (!mounted || !validSession || activeId != id) return;
+      if (!mounted || !stillActive() || activeId != id) return;
       final confirmed = await showDialog<bool>(
         context: this.context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('Select for Group?'),
-          content: Text(
-            [
-              'Restaurant: ${widget.item.restaurant.name ?? 'Restaurant'}',
-              'Group: $groupName',
-              if (replacing)
-                'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
-              if (context['hasUnknownDietaryRequirements'] == true)
-                'Some group dietary requirements are unknown. Please check with your group before dining.',
-            ].join('\n\n'),
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Cancel'),
+          title: const Text(
+            'Select for Group?',
+            style: TextStyle(
+              fontFamily: AppTheme.displayFont,
+              fontSize: 25,
+              color: AppTheme.darkText,
             ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('Select for Group'),
+          ),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Share this restaurant with your group for voting.',
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 12,
+                    color: AppTheme.mutedText,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF7F5F1),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        widget.item.restaurant.name ?? 'Restaurant',
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.darkText,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.people_outline,
+                            size: 16,
+                            color: AppTheme.mutedText,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Group: $groupName',
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 12,
+                                color: AppTheme.mutedText,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                if (replacing) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      color: AppTheme.brown,
+                    ),
+                  ),
+                ],
+                if (context['hasUnknownDietaryRequirements'] == true) ...[
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Some group dietary requirements are unknown. Please check with your group before dining.',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 12,
+                      color: AppTheme.brown,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          actions: [
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton(
+                    onPressed: () => Navigator.pop(dialogContext, false),
+                    style: TextButton.styleFrom(
+                      backgroundColor: const Color(0xFFF3F0EB),
+                      foregroundColor: AppTheme.darkText,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Cancel',
+                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.brown,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    child: Text(
+                      'Select',
+                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ],
         ),
       );
-      if (confirmed != true || !mounted || !validSession) return;
+      if (confirmed != true || !stillActive()) return;
       final previous = retryRequest;
       final request =
           previous != null &&
@@ -1267,12 +1632,12 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
             );
       retryRequest = request;
       await widget.service.selectAssistantRestaurant(request);
-      if (!mounted || !validSession) return;
+      if (!stillActive()) return;
       final activeAfterSelection = await widget.service.activeGroup();
-      if (!mounted || !validSession || activeAfterSelection != id) return;
+      if (!stillActive() || activeAfterSelection != id) return;
       widget.onOpenGroup?.call();
     } catch (error) {
-      if (mounted && validSession) {
+      if (mounted && stillActive()) {
         final message = error is StateError
             ? error.message
             : error is FirebaseFunctionsException &&
@@ -1297,28 +1662,43 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
     requestGeneration++;
     WidgetsBinding.instance.removeObserver(this);
     widget.refreshSignal?.removeListener(_refresh);
+    _activitySource?.removeListener(_activityChanged);
     subscription?.cancel();
     super.dispose();
   }
 
+  Widget _disabledMenu() => PopupMenuButton<String>(
+    enabled: false,
+    tooltip: 'More actions',
+    icon: const Icon(Icons.more_vert),
+    itemBuilder: (_) => const [
+      PopupMenuItem(value: 'select', child: Text('Select for Group')),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
-    if (!validSession || groupId == null || contextData == null) {
+    if (!_active || groupId == null || contextData == null) {
       return const SizedBox.shrink();
     }
     return StreamBuilder<dynamic>(
       stream: groupStream,
       builder: (context, groupSnapshot) {
-        if (!groupSnapshot.hasData ||
-            groupSnapshot.hasError ||
-            groupSnapshot.data.metadata.isFromCache) {
+        if (groupSnapshot.hasError) {
+          _hadEligibleMenu = false;
           return const SizedBox.shrink();
+        }
+        if (groupSnapshot.connectionState != ConnectionState.active ||
+            !groupSnapshot.hasData ||
+            groupSnapshot.data.metadata.isFromCache) {
+          return _hadEligibleMenu ? _disabledMenu() : const SizedBox.shrink();
         }
         final group = groupSnapshot.data.data();
         if (group is! Map ||
             group['status'] != 'open' ||
             group['hostUid'] != widget.service.uid ||
             (group['memberCount'] is! int || group['memberCount'] < 2)) {
+          _hadEligibleMenu = false;
           return const SizedBox.shrink();
         }
         return StreamBuilder<dynamic>(
@@ -1331,55 +1711,131 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
                 final generation = requestGeneration;
                 WidgetsBinding.instance.addPostFrameCallback((_) async {
                   try {
-                    final status = await widget.service.selectionStatus(id);
-                    if (mounted &&
-                        validSession &&
-                        generation == requestGeneration &&
-                        status['state'] == 'stale') {
-                      setState(() => staleSelection = true);
+                    final status = await widget.service
+                        .assistantSelectionStatus(id);
+
+                    if (_active && generation == requestGeneration) {
+                      setState(() {
+                        if (status['state'] == 'stale') {
+                          staleSelection = true;
+                        } else {
+                          _hadEligibleMenu = false;
+                        }
+                      });
                     }
-                  } catch (_) {
+                  } catch (error) {
+                    if (_active &&
+                        generation == requestGeneration &&
+                        error is FirebaseFunctionsException &&
+                        (error.code == 'permission-denied' ||
+                            error.code == 'unauthenticated')) {
+                      setState(() {
+                        _hadEligibleMenu = false;
+                      });
+                    }
                     // Unauthorized and network errors never imply an absent selection.
                   } finally {
                     checkingStale = false;
                   }
                 });
               }
-              if (!staleSelection) return const SizedBox.shrink();
-            } else if (!selectionSnapshot.hasData ||
+              if (!staleSelection) {
+                return _hadEligibleMenu
+                    ? _disabledMenu()
+                    : const SizedBox.shrink();
+              }
+            } else if (selectionSnapshot.connectionState !=
+                    ConnectionState.active ||
+                !selectionSnapshot.hasData ||
                 selectionSnapshot.data.metadata.isFromCache) {
-              return const SizedBox.shrink();
+              return _hadEligibleMenu
+                  ? _disabledMenu()
+                  : const SizedBox.shrink();
             }
             final selection = selectionSnapshot.hasError
                 ? null
                 : selectionSnapshot.data.data();
             if (selection is Map && selection['state'] == 'confirmed') {
+              _hadEligibleMenu = false;
               return const SizedBox.shrink();
             }
+            _hadEligibleMenu = true;
+
             return PopupMenuButton<String>(
-              enabled: !busy,
+              enabled: !busy && _eligibilityVerified && !_loadingContext,
               tooltip: 'More actions',
               icon: const Icon(Icons.more_vert),
+              color: Colors.white,
+              surfaceTintColor: Colors.transparent,
+              position: PopupMenuPosition.under,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
               onOpened: () async {
+                final generation = requestGeneration;
+                setState(() => _eligibilityVerified = false);
                 try {
-                  await widget.service.assistantSelectionContext(
-                    groupId: groupId!,
-                    sessionId: widget.sessionId,
-                    sessionRevision: widget.revision,
-                    placeId: widget.item.restaurant.placeId,
-                  );
-                } catch (_) {
-                  if (mounted) {
+                  final checked = await widget.service
+                      .assistantSelectionContext(
+                        groupId: groupId!,
+                        sessionId: widget.sessionId,
+                        sessionRevision: widget.revision,
+                        placeId: widget.item.restaurant.placeId,
+                      );
+                  if (_active && generation == requestGeneration) {
                     setState(() {
-                      groupId = null;
-                      contextData = null;
+                      if (checked['confirmed'] == true) {
+                        groupId = null;
+                        contextData = null;
+                        _hadEligibleMenu = false;
+                      } else {
+                        contextData = checked;
+                        _eligibilityVerified = true;
+                      }
+                    });
+                  }
+                } catch (error) {
+                  if (_active && generation == requestGeneration) {
+                    final denied =
+                        error is FirebaseFunctionsException &&
+                        (error.code == 'permission-denied' ||
+                            error.code == 'unauthenticated' ||
+                            error.code == 'failed-precondition');
+                    setState(() {
+                      _eligibilityVerified = false;
+                      if (denied) {
+                        groupId = null;
+                        contextData = null;
+                        _hadEligibleMenu = false;
+                      }
                     });
                   }
                 }
               },
               onSelected: (_) => _select(),
               itemBuilder: (_) => const [
-                PopupMenuItem(value: 'select', child: Text('Select for Group')),
+                PopupMenuItem<String>(
+                  value: 'select',
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.people_outline,
+                        color: AppTheme.brown,
+                        size: 20,
+                      ),
+                      SizedBox(width: 10),
+                      Text(
+                        'Select for Group',
+                        style: TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 13,
+                          color: AppTheme.darkText,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
             );
           },

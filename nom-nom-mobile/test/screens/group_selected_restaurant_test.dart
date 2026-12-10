@@ -121,7 +121,7 @@ void main() {
     );
     expect(find.text('Confirmed Restaurant'), findsOneWidget);
     expect(find.text('Test Cafe'), findsOneWidget);
-    expect(find.text('Group Match: 76%'), findsOneWidget);
-    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+    expect(find.text('76% Match'), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsNothing);
   });
 }

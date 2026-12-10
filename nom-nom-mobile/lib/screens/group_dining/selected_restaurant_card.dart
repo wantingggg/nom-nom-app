@@ -189,6 +189,39 @@ class SelectedRestaurantCard extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
+                            if (aiSuggested) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFFF3C4),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.auto_awesome_outlined,
+                                      size: 14,
+                                      color: AppTheme.brown,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      'AI Suggested',
+                                      style: TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppTheme.brown,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                            ],
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
@@ -202,16 +235,6 @@ class SelectedRestaurantCard extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                if (aiSuggested)
-                                  const Text(
-                                    'AI Suggested',
-                                    style: TextStyle(
-                                      fontFamily: AppTheme.poppinsFont,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppTheme.brown,
-                                    ),
-                                  ),
                                 if (!aiSuggested &&
                                     score is num &&
                                     score.isFinite &&
@@ -242,6 +265,7 @@ class SelectedRestaurantCard extends StatelessWidget {
                                 color: AppTheme.mutedText,
                               ),
                             ),
+                            const SizedBox(height: 2),
                             if (restaurant.priceRange?.label != null ||
                                 restaurant.priceLevel != null)
                               Text(
@@ -249,17 +273,13 @@ class SelectedRestaurantCard extends StatelessWidget {
                                 style: const TextStyle(
                                   fontFamily: AppTheme.poppinsFont,
                                   fontSize: 11,
-                                  color: const Color(0xFF475569),
+                                  color: Color(0xFF475569),
                                 ),
                               ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 2),
                             Row(
                               children: [
-                                const Icon(
-                                  Icons.star_rounded,
-                                  size: 20,
-                                  color: Color(0xFFFFB000),
-                                ),
+                                const Text('⭐', style: TextStyle(fontSize: 12)),
                                 const SizedBox(width: 3),
                                 Text(
                                   details['rating'] is num
@@ -314,12 +334,6 @@ class SelectedRestaurantCard extends StatelessWidget {
                                     ),
                                   ),
                                 ],
-                                const Spacer(),
-                                const Icon(
-                                  Icons.chevron_right,
-                                  size: 20,
-                                  color: AppTheme.mutedText,
-                                ),
                               ],
                             ),
                           ],
@@ -328,6 +342,7 @@ class SelectedRestaurantCard extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(height: 8),
                 Row(
                   children: [
                     Expanded(
@@ -380,7 +395,8 @@ class GroupSelectedRestaurant extends StatefulWidget {
       _GroupSelectedRestaurantState();
 }
 
-class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
+class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant>
+    with WidgetsBindingObserver {
   late final String initialUid = widget.service.uid;
   late Stream<DocumentSnapshot<Map<String, dynamic>>> stream = widget.service
       .selection(widget.groupId)
@@ -389,6 +405,15 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
   Timer? retryTimer;
   bool retrying = false;
   bool sessionValid = true;
+  bool _foreground = true;
+  bool _visible = true;
+  int _recoveryGeneration = 0;
+  int _recoveryAttempts = 0;
+  static const _recoveryDelays = [
+    Duration(seconds: 5),
+    Duration(seconds: 10),
+    Duration(seconds: 20),
+  ];
   String? pendingSelectionId;
   String recoveryMessage = 'Unable to check the selection. Retrying...';
   String? detailsKey;
@@ -397,9 +422,14 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _foreground =
+        WidgetsBinding.instance.lifecycleState == null ||
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
     accountSubscription = widget.service.accountChanges.listen((uid) {
       if (uid != initialUid && mounted) {
         retryTimer?.cancel();
+        _recoveryGeneration++;
         setState(() => sessionValid = false);
       }
     });
@@ -407,56 +437,108 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
 
   @override
   void dispose() {
+    _recoveryGeneration++;
+    WidgetsBinding.instance.removeObserver(this);
     retryTimer?.cancel();
     accountSubscription?.cancel();
     super.dispose();
   }
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (_visible != visible) {
+      _visible = visible;
+      _updateRecoveryVisibility();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final foreground = state == AppLifecycleState.resumed;
+    if (_foreground != foreground) {
+      _foreground = foreground;
+      _updateRecoveryVisibility();
+    }
+  }
+
+  void _updateRecoveryVisibility() {
+    _recoveryGeneration++;
+    retryTimer?.cancel();
+    retryTimer = null;
+    if (_foreground && _visible && sessionValid && pendingSelectionId == null) {
+      _recoveryAttempts = 0;
+      if (mounted) setState(() {});
+    }
+  }
+
   void scheduleRecovery() {
-    retryTimer ??= Timer.periodic(const Duration(seconds: 5), (_) async {
-      if (retrying || !sessionValid) return;
-      retrying = true;
-      try {
-        final status = await widget.service.selectionStatus(widget.groupId);
-        if (mounted && sessionValid && status['state'] == 'pending') {
-          retryTimer?.cancel();
-          retryTimer = null;
-          setState(() {
-            pendingSelectionId = status['selectionId'] as String?;
-            recoveryMessage =
-                'Dietary requirements changed. Validate this restaurant before voting.';
-          });
-        } else if (mounted && sessionValid && status['state'] != 'stale') {
-          retryTimer?.cancel();
-          retryTimer = null;
-          setState(
-            () => stream = widget.service
-                .selection(widget.groupId)
-                .map((event) => event),
-          );
-        } else if (mounted && sessionValid) {
-          setState(
-            () => recoveryMessage = 'The previous selection is outdated.',
-          );
-        }
-      } catch (error) {
-        if (mounted && sessionValid) {
-          setState(
-            () => recoveryMessage =
-                error is FirebaseFunctionsException &&
-                    (error.code == 'permission-denied' ||
-                        error.code == 'unauthenticated')
-                ? 'Group access is unavailable.'
-                : 'Unable to check the selection. Retrying...',
-          );
-        }
-        // Keep the selection hidden and retry; denial is never treated as absent.
-      } finally {
-        if (mounted && sessionValid) {
-          setState(() => retrying = false);
-        }
-      }
+    if (!_foreground ||
+        !_visible ||
+        !sessionValid ||
+        retrying ||
+        retryTimer != null ||
+        _recoveryAttempts >= _recoveryDelays.length) {
+      return;
+    }
+    retryTimer = Timer(_recoveryDelays[_recoveryAttempts], () {
+      retryTimer = null;
+      unawaited(_checkRecovery());
     });
+  }
+
+  Future<void> _checkRecovery({bool manual = false}) async {
+    if (retrying || !sessionValid || !_foreground || !_visible) return;
+    retryTimer?.cancel();
+    retryTimer = null;
+    if (manual) _recoveryAttempts = 0;
+    _recoveryAttempts++;
+    retrying = true;
+    final generation = _recoveryGeneration;
+    bool getCurrent() =>
+        mounted &&
+        sessionValid &&
+        _foreground &&
+        _visible &&
+        generation == _recoveryGeneration;
+    try {
+      final status = await widget.service.selectionStatus(widget.groupId);
+      if (!getCurrent()) return;
+      if (status['state'] == 'pending') {
+        setState(() {
+          pendingSelectionId = status['selectionId'] as String?;
+          recoveryMessage =
+              'Dietary requirements changed. Validate this restaurant before voting.';
+        });
+      } else if (status['state'] != 'stale') {
+        _recoveryAttempts = 0;
+        setState(
+          () => stream = widget.service
+              .selection(widget.groupId)
+              .map((event) => event),
+        );
+      } else {
+        setState(() => recoveryMessage = 'The previous selection is outdated.');
+      }
+    } catch (error) {
+      if (!getCurrent()) return;
+      final denied =
+          error is FirebaseFunctionsException &&
+          (error.code == 'permission-denied' ||
+              error.code == 'unauthenticated');
+      if (denied) _recoveryAttempts = _recoveryDelays.length;
+      setState(
+        () => recoveryMessage = denied
+            ? 'Group access is unavailable.'
+            : 'Unable to check the selection. Please try again.',
+      );
+    } finally {
+      retrying = false;
+      if (mounted && sessionValid && _foreground && _visible) {
+        setState(() {});
+      }
+    }
   }
 
   @override
@@ -471,6 +553,14 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(recoveryMessage, style: AppTheme.splashDescription),
+              if (pendingSelectionId == null &&
+                  _recoveryAttempts >= _recoveryDelays.length)
+                TextButton(
+                  onPressed: retrying
+                      ? null
+                      : () => _checkRecovery(manual: true),
+                  child: const Text('Retry'),
+                ),
               if (pendingSelectionId != null)
                 TextButton(
                   onPressed: retrying

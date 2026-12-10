@@ -41,6 +41,51 @@ class GroupDiningService {
   final Stream<String?>? _accountChangesStream;
   final Future<Object?> Function(String, String, Map<String, dynamic>)?
   _votingTransport;
+  final Map<
+    String,
+    _SharedAssistantWatch<DocumentSnapshot<Map<String, dynamic>>>
+  >
+  _assistantGroups = {};
+  final Map<
+    String,
+    _SharedAssistantWatch<DocumentSnapshot<Map<String, dynamic>>>
+  >
+  _assistantSelections = {};
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> assistantGroup(String id) =>
+      _assistantGroups
+          .putIfAbsent('$uid:$id', () => _SharedAssistantWatch(() => group(id)))
+          .stream;
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> assistantSelection(
+    String id,
+  ) => _assistantSelections
+      .putIfAbsent('$uid:$id', () => _SharedAssistantWatch(() => selection(id)))
+      .stream;
+
+  void suspendAssistantWatches() {
+    for (final watch in _assistantGroups.values) {
+      watch.suspend();
+    }
+    for (final watch in _assistantSelections.values) {
+      watch.suspend();
+    }
+  }
+
+  final Map<String, Future<Map<String, dynamic>>> _assistantStatusRequests = {};
+  Future<Map<String, dynamic>> assistantSelectionStatus(String id) {
+    final key = '$uid:$id';
+    final pending = _assistantStatusRequests[key];
+    if (pending != null) return pending;
+    final request = selectionStatus(id);
+    _assistantStatusRequests[key] = request;
+    return request.whenComplete(() {
+      if (identical(_assistantStatusRequests[key], request)) {
+        _assistantStatusRequests.remove(key);
+      }
+    });
+  }
+
   static const region = 'asia-southeast1';
   FirebaseFirestore get db => _firestore ?? FirebaseFirestore.instance;
   FirebaseFunctions get functions =>
@@ -334,4 +379,75 @@ class GroupDiningService {
       .collection('privatePreferences')
       .doc(uid)
       .snapshots(includeMetadataChanges: true);
+}
+
+// One underlying watch per account and group; replay only while subscribed.
+class _SharedAssistantWatch<T> {
+  _SharedAssistantWatch(this._source);
+  final Stream<T> Function() _source;
+
+  final StreamController<T> _events = StreamController<T>.broadcast(sync: true);
+  StreamSubscription<T>? _subscription;
+  T? _latest;
+  Object? _error;
+  StackTrace? _stackTrace;
+  bool _hasValue = false;
+  int _listeners = 0;
+  int _epoch = 0;
+
+  void suspend() {
+    _epoch++;
+    final previous = _subscription;
+    _subscription = null;
+    _hasValue = false;
+    _latest = null;
+    _error = null;
+    _stackTrace = null;
+    if (previous != null) unawaited(previous.cancel());
+  }
+
+  Stream<T> get stream => Stream<T>.multi((controller) {
+    final listener = _events.stream.listen(
+      controller.add,
+      onError: controller.addError,
+    );
+    _listeners++;
+
+    if (_hasValue) controller.add(_latest as T);
+    if (_error != null) controller.addError(_error!, _stackTrace);
+    final epoch = _epoch;
+    _subscription ??= _source().listen(
+      (value) {
+        if (epoch != _epoch) {
+          return;
+        }
+
+        _hasValue = true;
+        _latest = value;
+        _error = null;
+        _stackTrace = null;
+        _events.add(value);
+      },
+      onError: (Object error, StackTrace stack) {
+        if (epoch != _epoch) {
+          return;
+        }
+
+        _hasValue = false;
+        _latest = null;
+        _error = error;
+        _stackTrace = stack;
+        _events.addError(error, stack);
+      },
+    );
+    controller.onCancel = () async {
+      final cancelled = listener.cancel();
+      _listeners--;
+
+      if (_listeners == 0) {
+        suspend();
+      }
+      await cancelled;
+    };
+  }, isBroadcast: true);
 }
