@@ -30,6 +30,8 @@ import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
 import 'assistant_group_activity.dart';
+import 'assistant_host_eligibility.dart';
+import 'assistant_historical_recommendations.dart';
 import 'assistant_history_sheet.dart';
 
 typedef AssistantPhotoUrlLoader = Future<String?> Function(String photoName);
@@ -44,6 +46,7 @@ class AssistantScreen extends StatefulWidget {
     this.onOpenGroup,
     this.refreshSignal,
     this.photoUrlLoader,
+    this.historicalDetailsLoader,
   });
   final AssistantService? service;
   final DirectorySharedController? sharedDirectory;
@@ -55,6 +58,10 @@ class AssistantScreen extends StatefulWidget {
   /// Resolves a Google photo reference to a URL. Defaults to
   /// [RestaurantService.getPhotoUrl]; tests inject a counting loader.
   final AssistantPhotoUrlLoader? photoUrlLoader;
+
+  /// Loads fresh details for an earlier recommendation's Place ID. Defaults to
+  /// [RestaurantService.getDetails]; tests inject a counting loader.
+  final AssistantHistoricalDetailsLoader? historicalDetailsLoader;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -68,6 +75,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
   final _scrollController = ScrollController();
   final _focusNode = FocusNode();
   late final AssistantGroupActivity _actionActivity;
+  late final AssistantHostEligibility _hostEligibility;
   StreamSubscription<String?>? _assistantAuthSubscription;
   bool _assistantSessionValid = true;
   final ValueNotifier<bool> _historySessionValid = ValueNotifier(true);
@@ -91,6 +99,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
   void initState() {
     super.initState();
     _actionActivity = AssistantGroupActivity(_groupService);
+    _hostEligibility = AssistantHostEligibility(_groupService, _actionActivity)
+      ..setRefreshSignal(widget.refreshSignal);
     _controller = AssistantController(widget.service ?? AssistantService());
     try {
       final uid = _groupService.uid;
@@ -105,6 +115,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
       // Standalone injected services may not have a Group Dining auth source.
     }
     _initialize();
+  }
+
+  @override
+  void didUpdateWidget(covariant AssistantScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _hostEligibility.setRefreshSignal(widget.refreshSignal);
   }
 
   @override
@@ -160,6 +176,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _historySessionValid.value = false;
     _historySessionValid.dispose();
     _controller.invalidate();
+    _hostEligibility.dispose();
     _actionActivity.dispose();
     _textController.dispose();
     _scrollController.dispose();
@@ -405,7 +422,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
   @override
   Widget build(BuildContext context) => _PhotoUrlLoaderScope(
     loader: widget.photoUrlLoader ?? _loadPhotoUrl,
-    child: _buildScaffold(context),
+    child: _HistoricalDetailsScope(
+      loader: widget.historicalDetailsLoader ?? _defaultHistoricalDetails,
+      child: _buildScaffold(context),
+    ),
   );
 
   Widget _buildScaffold(BuildContext context) {
@@ -470,6 +490,10 @@ class _AssistantScreenState extends State<AssistantScreen> {
     final currentIndex = _controller.recommendationRefreshRequired
         ? entries.indexWhere((entry) => entry.isCurrentRecommendation)
         : -1;
+    // Restored references (Phase 3F) already offer that message's cards.
+    final restoredCurrent =
+        currentIndex >= 0 &&
+        (entries[currentIndex].historicalRecommendation?.available ?? false);
     const refreshNotice = Padding(
       padding: EdgeInsets.only(top: 16),
       child: _Bubble(
@@ -505,14 +529,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 child: _MessageGroup(
                   entry: entry,
                   onRestaurantTap: _openDetails,
+                  onHistoricalRestaurantTap: _openHistoricalDetails,
                   groupService: _groupService,
                   onOpenGroup: widget.onOpenGroup,
                   refreshSignal: widget.refreshSignal,
                   currentSessionRevision: _controller.session?.revision,
                   activity: _actionActivity,
+                  hostEligibility: _hostEligibility,
                 ),
               ),
-              if (index == currentIndex) refreshNotice,
+              if (index == currentIndex && !restoredCurrent) refreshNotice,
             ],
             // A legacy saved card has no verified message, so it is shown on
             // its own and never offers Select for Group.
@@ -530,6 +556,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 refreshSignal: widget.refreshSignal,
                 currentSessionRevision: _controller.session?.revision,
                 activity: _actionActivity,
+                hostEligibility: _hostEligibility,
               ),
             if (_controller.recommendationRefreshRequired && currentIndex < 0)
               refreshNotice,
@@ -559,6 +586,16 @@ class _AssistantScreenState extends State<AssistantScreen> {
       ).pushReplacement(MaterialPageRoute(builder: (_) => page));
     }
   }
+
+  /// Earlier recommendations open with current details only: no stored
+  /// distance, Halal status or recommendation explanation is shown.
+  Future<void> _openHistoricalDetails(Restaurant restaurant) =>
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) =>
+              RestaurantDetailsScreen(restaurant: restaurant, distanceKm: null),
+        ),
+      );
 
   Future<void> _openDetails(
     RecommendationResultItem item,
@@ -731,12 +768,16 @@ class _MessageGroup extends StatelessWidget {
     required this.groupService,
     required this.currentSessionRevision,
     required this.activity,
+    this.hostEligibility,
     this.onOpenGroup,
     this.refreshSignal,
+    this.onHistoricalRestaurantTap,
   });
   final GroupDiningService groupService;
+  final void Function(Restaurant restaurant)? onHistoricalRestaurantTap;
   final int? currentSessionRevision;
   final ValueListenable<bool> activity;
+  final AssistantHostEligibility? hostEligibility;
   final VoidCallback? onOpenGroup;
   final Listenable? refreshSignal;
   final AssistantChatEntry entry;
@@ -745,6 +786,42 @@ class _MessageGroup extends StatelessWidget {
     RecommendationExplanationContext,
   )
   onRestaurantTap;
+
+  /// Select for Group for one card of this message, or null.
+  ///
+  /// Cards from the session's current revision keep the original eager
+  /// eligibility check. Earlier live cards and restored cards need exact
+  /// server provenance and check on demand; without provenance (older
+  /// servers, flag off) they offer no action, as before.
+  AssistantGroupAction? _groupAction(String placeId, String? name) {
+    final sessionId = entry.recommendationSessionId;
+    final provenance = entry.groupProvenance;
+    final latest =
+        entry.recommendationSessionRevision != null &&
+        entry.recommendationSessionRevision == currentSessionRevision;
+    if (onOpenGroup == null ||
+        sessionId == null ||
+        (!latest && provenance == null)) {
+      return null;
+    }
+    return AssistantGroupAction(
+      key: ValueKey(
+        '$sessionId:${provenance?.messageId ?? entry.recommendationSessionRevision}:'
+        '$placeId:${latest ? 'current' : 'on-demand'}',
+      ),
+      service: groupService,
+      sessionId: sessionId,
+      revision: entry.recommendationSessionRevision,
+      placeId: placeId,
+      restaurantName: name,
+      provenance: provenance,
+      checkOnDemand: !latest,
+      onOpenGroup: onOpenGroup,
+      refreshSignal: refreshSignal,
+      activity: activity,
+      hostEligibility: hostEligibility,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -826,24 +903,10 @@ class _MessageGroup extends StatelessWidget {
                 padding: const EdgeInsets.only(bottom: 10),
                 child: _RecommendationCard(
                   item: item,
-                  groupAction:
-                      onOpenGroup != null &&
-                          entry.recommendationSessionId != null &&
-                          entry.recommendationSessionRevision ==
-                              currentSessionRevision
-                      ? AssistantGroupAction(
-                          key: ValueKey(
-                            '${entry.recommendationSessionId}:${entry.recommendationSessionRevision}:${item.restaurant.placeId}',
-                          ),
-                          service: groupService,
-                          sessionId: entry.recommendationSessionId!,
-                          revision: entry.recommendationSessionRevision!,
-                          item: item,
-                          onOpenGroup: onOpenGroup,
-                          refreshSignal: refreshSignal,
-                          activity: activity,
-                        )
-                      : null,
+                  groupAction: _groupAction(
+                    item.restaurant.placeId,
+                    item.restaurant.name,
+                  ),
                   explanationContext: explanationContext,
                   singleCandidate:
                       results.length == 1 &&
@@ -854,6 +917,19 @@ class _MessageGroup extends StatelessWidget {
               );
             }),
           ],
+          if ((entry.historicalRecommendation, onHistoricalRestaurantTap) case (
+            final references?,
+            final onOpen?,
+          ))
+            _HistoricalRecommendationSection(
+              key: ValueKey('historical:${entry.id}'),
+              references: references,
+              onOpen: onOpen,
+              groupActionFor: entry.groupProvenance == null
+                  ? null
+                  : (slot, restaurant) =>
+                        _groupAction(slot.placeId, restaurant.name),
+            ),
         ],
       ),
     );
@@ -1106,131 +1182,392 @@ class _RecommendationCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final restaurant = item.restaurant;
-    final attributions = restaurant.photoAttributions
-        .where((value) => value.displayName.isNotEmpty)
-        .map(
-          (value) => RestaurantPhotoAttribution(
-            displayName: value.displayName,
-            uri: value.uri,
-          ),
-        )
-        .toList(growable: false);
-    final match = assistantRecommendationMatchLabel(
-      score: item.relativeCloseness,
-      singleCandidate: singleCandidate,
-    );
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(18),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: const Color(0xFFE2E8F0)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _RestaurantThumbnail(
-                    photoName:
-                        safePhotoSourceUri(restaurant.photoGoogleMapsUri) ==
-                            null
-                        ? null
-                        : restaurant.photoName,
-                  ),
-                  const SizedBox(width: 12),
-
-                  // Restaurant name, rating, distance and match.
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          restaurant.name ?? 'Unnamed restaurant',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.darkText,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          [
-                            if (restaurant.rating != null)
-                              '⭐ ${restaurant.rating}',
-                            if (item.distanceKm != null)
-                              '${item.distanceKm!.toStringAsFixed(1)} km',
-                            if (item.budgetGroup == 'alternative')
-                              'Alternative',
-                          ].join('  ·  '),
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 11,
-                            color: AppTheme.mutedText,
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          match,
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.brown,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        HalalEvidenceLabel(status: item.halalStatus),
-                      ],
-                    ),
-                  ),
-
-                  ?groupAction,
-                ],
-              ),
-              const SizedBox(height: 8),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (attributions.isNotEmpty)
-                          GooglePhotoAttributionLabel(
-                            attributions: attributions,
-                          ),
-                        const SizedBox(height: 2),
-                        GooglePhotoSourceLink(
-                          source: restaurant.photoGoogleMapsUri,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const GoogleMapsAttribution(),
-                ],
-              ),
-              const SizedBox(height: 8),
-              RecommendationTip(
-                text: formatRecommendationReasons(explanationContext).short,
-              ),
-            ],
-          ),
-        ),
+    return _RestaurantCardFrame(
+      onTap: onTap,
+      photoName: safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null
+          ? null
+          : restaurant.photoName,
+      name: restaurant.name ?? 'Unnamed restaurant',
+      details: [
+        if (restaurant.rating != null) '⭐ ${restaurant.rating}',
+        if (item.distanceKm != null)
+          '${item.distanceKm!.toStringAsFixed(1)} km',
+        if (item.budgetGroup == 'alternative') 'Alternative',
+      ],
+      badge: assistantRecommendationMatchLabel(
+        score: item.relativeCloseness,
+        singleCandidate: singleCandidate,
+      ),
+      halal: HalalEvidenceLabel(status: item.halalStatus),
+      trailing: groupAction,
+      attributions: restaurant.photoAttributions
+          .where((value) => value.displayName.isNotEmpty)
+          .map(
+            (value) => RestaurantPhotoAttribution(
+              displayName: value.displayName,
+              uri: value.uri,
+            ),
+          )
+          .toList(growable: false),
+      photoSource: restaurant.photoGoogleMapsUri,
+      footer: RecommendationTip(
+        text: formatRecommendationReasons(explanationContext).short,
       ),
     );
   }
+}
+
+/// Restaurant card layout shared by live and restored recommendations.
+class _RestaurantCardFrame extends StatelessWidget {
+  const _RestaurantCardFrame({
+    required this.onTap,
+    required this.photoName,
+    required this.name,
+    required this.details,
+    required this.badge,
+    required this.attributions,
+    required this.photoSource,
+    this.halal,
+    this.trailing,
+    this.footer,
+  });
+  final VoidCallback onTap;
+  final String? photoName;
+  final String name;
+  final List<String> details;
+  final String badge;
+  final Widget? halal;
+  final Widget? trailing;
+  final List<RestaurantPhotoAttribution> attributions;
+  final String? photoSource;
+  final Widget? footer;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.white,
+    borderRadius: BorderRadius.circular(18),
+    child: InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(18),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: const Color(0xFFE2E8F0)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _RestaurantThumbnail(photoName: photoName),
+                const SizedBox(width: 12),
+
+                // Restaurant name, rating, distance and match or rank.
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.darkText,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        details.join('  ·  '),
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        badge,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.brown,
+                        ),
+                      ),
+                      if (halal != null) ...[const SizedBox(height: 3), halal!],
+                    ],
+                  ),
+                ),
+
+                ?trailing,
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (attributions.isNotEmpty)
+                        GooglePhotoAttributionLabel(attributions: attributions),
+                      const SizedBox(height: 2),
+                      GooglePhotoSourceLink(source: photoSource),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const GoogleMapsAttribution(),
+              ],
+            ),
+            if (footer != null) ...[const SizedBox(height: 8), footer!],
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// An earlier recommendation's restaurants (Phase 3F): the original order and
+/// grouping, with current Google details fetched only when requested.
+/// No Match percentage or explanation. Select for Group (Phase 3F.2B) only
+/// through [groupActionFor], for loaded cards of a message with provenance.
+class _HistoricalRecommendationSection extends StatefulWidget {
+  const _HistoricalRecommendationSection({
+    super.key,
+    required this.references,
+    required this.onOpen,
+    this.groupActionFor,
+  });
+  final AssistantHistoricalRecommendation references;
+  final void Function(Restaurant restaurant) onOpen;
+  final Widget? Function(HistoricalPlaceSlot slot, Restaurant restaurant)?
+  groupActionFor;
+
+  @override
+  State<_HistoricalRecommendationSection> createState() =>
+      _HistoricalRecommendationSectionState();
+}
+
+class _HistoricalRecommendationSectionState
+    extends State<_HistoricalRecommendationSection> {
+  AssistantHistoricalRecommendationLoader? _loader;
+
+  AssistantHistoricalRecommendationLoader _loaderFor() =>
+      _loader ??= AssistantHistoricalRecommendationLoader(
+        widget.references,
+        context
+                .getInheritedWidgetOfExactType<_HistoricalDetailsScope>()
+                ?.loader ??
+            _defaultHistoricalDetails,
+      )..addListener(_changed);
+
+  void _changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _loader?.removeListener(_changed);
+    _loader?.dispose();
+    super.dispose();
+  }
+
+  static const _caption = TextStyle(
+    fontFamily: AppTheme.poppinsFont,
+    fontSize: 11,
+    color: AppTheme.mutedText,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final references = widget.references;
+    if (!references.available) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 8),
+        child: Text(
+          'Restaurants from this earlier response are unavailable.',
+          style: _caption,
+        ),
+      );
+    }
+    if (references.count == 0) return const SizedBox.shrink();
+    final loader = _loader;
+    if (loader == null || loader.visibleCount == 0) {
+      return Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: OutlinedButton.icon(
+          onPressed: () => _loaderFor().showMore(),
+          icon: const Icon(Icons.history_rounded, size: 18),
+          label: Text(
+            'View ${references.count} earlier '
+            '${references.count == 1 ? 'recommendation' : 'recommendations'}',
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: AppTheme.brown,
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+      );
+    }
+    final visible = loader.visible;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(bottom: 8),
+            child: Text(
+              'Earlier recommendations · ranks show the original order; '
+              'restaurant details are current.',
+              style: _caption,
+            ),
+          ),
+          for (final (index, slot) in visible.indexed) ...[
+            if (slot.isAlternative &&
+                (index == 0 || !visible[index - 1].isAlternative))
+              const Padding(
+                padding: EdgeInsets.only(bottom: 8),
+                child: Text('Alternatives', style: _caption),
+              ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _HistoricalPlace(
+                slot: slot,
+                onOpen: widget.onOpen,
+                onRetry: loader.canRetry ? () => loader.retry(slot) : null,
+                groupActionFor: widget.groupActionFor,
+              ),
+            ),
+          ],
+          if (loader.hasMore)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton(
+                onPressed: loader.canShowMore ? loader.showMore : null,
+                style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
+                child: Text('Show more (${loader.remaining} remaining)'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+Future<Restaurant> _defaultHistoricalDetails(String placeId) async {
+  final restaurant = (await RestaurantService().getDetails(placeId)).restaurant;
+  if (restaurant.id != placeId) {
+    throw const AssistantHistoricalPlaceUnavailable();
+  }
+  return restaurant;
+}
+
+class _HistoricalPlace extends StatelessWidget {
+  const _HistoricalPlace({
+    required this.slot,
+    required this.onOpen,
+    required this.onRetry,
+    this.groupActionFor,
+  });
+  final HistoricalPlaceSlot slot;
+  final void Function(Restaurant restaurant) onOpen;
+
+  /// Null while the section is at its in-flight limit.
+  final VoidCallback? onRetry;
+  final Widget? Function(HistoricalPlaceSlot slot, Restaurant restaurant)?
+  groupActionFor;
+
+  @override
+  Widget build(BuildContext context) {
+    final restaurant = slot.restaurant;
+    if (slot.status == HistoricalPlaceStatus.loaded && restaurant != null) {
+      return _RestaurantCardFrame(
+        onTap: () => onOpen(restaurant),
+        photoName: safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null
+            ? null
+            : restaurant.photoName,
+        name: restaurant.name,
+        details: [
+          if (restaurant.rating != null) '⭐ ${restaurant.rating}',
+          if (slot.isAlternative) 'Alternative',
+        ],
+        badge: slot.rankLabel,
+        trailing: groupActionFor?.call(slot, restaurant),
+        attributions: restaurant.photoAttributions
+            .where((value) => value.displayName.isNotEmpty)
+            .toList(growable: false),
+        photoSource: restaurant.photoGoogleMapsUri,
+      );
+    }
+    final (message, retry) = switch (slot.status) {
+      HistoricalPlaceStatus.unavailable => (
+        'This restaurant is no longer available.',
+        false,
+      ),
+      HistoricalPlaceStatus.failed => (
+        'Current details could not be loaded.',
+        true,
+      ),
+      _ => ('Loading current details…', false),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Row(
+        children: [
+          Text(
+            slot.rankLabel,
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 10,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.brown,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              message,
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 11,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ),
+          if (retry)
+            TextButton(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
+              child: const Text('Retry'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HistoricalDetailsScope extends InheritedWidget {
+  const _HistoricalDetailsScope({required this.loader, required super.child});
+  final AssistantHistoricalDetailsLoader loader;
+  @override
+  bool updateShouldNotify(_HistoricalDetailsScope oldWidget) => false;
 }
 
 class _PhotoUrlLoaderScope extends InheritedWidget {
@@ -1493,24 +1830,50 @@ class _CenteredState extends StatelessWidget {
   );
 }
 
+/// Select for Group for one Assistant recommendation card.
+///
+/// - With only [revision] (older servers): the card must be from the
+///   session's current revision, as before Phase 3F.2B.
+/// - With [provenance]: the exact message and generation are sent and the
+///   server resolves them from the stored message; earlier live and
+///   restored cards are accepted only where the server allows it.
+///
+/// [checkOnDemand] cards make no request until the host opens the menu, so
+/// earlier and restored cards do not each query eligibility when shown. They
+/// show the menu only while the screen's shared [hostEligibility] says the
+/// user hosts an eligible group; without it they show nothing.
 class AssistantGroupAction extends StatefulWidget {
   const AssistantGroupAction({
     super.key,
     required this.service,
     required this.sessionId,
-    required this.revision,
-    required this.item,
+    this.revision,
+    this.item,
+    this.placeId,
+    this.restaurantName,
+    this.provenance,
+    this.checkOnDemand = false,
     this.onOpenGroup,
     this.refreshSignal,
     this.activity,
-  });
+    this.hostEligibility,
+  }) : assert(item != null || placeId != null),
+       assert(revision != null || provenance != null);
   final GroupDiningService service;
   final String sessionId;
-  final int revision;
-  final RecommendationResultItem item;
+  final int? revision;
+  final RecommendationResultItem? item;
+  final String? placeId;
+  final String? restaurantName;
+  final AssistantRecommendationProvenance? provenance;
+  final bool checkOnDemand;
   final VoidCallback? onOpenGroup;
   final Listenable? refreshSignal;
   final ValueListenable<bool>? activity;
+  final AssistantHostEligibility? hostEligibility;
+
+  String get _placeId => placeId ?? item!.restaurant.placeId;
+  String get _name => restaurantName ?? item?.restaurant.name ?? 'Restaurant';
   @override
   State<AssistantGroupAction> createState() => _AssistantGroupActionState();
 }
@@ -1535,6 +1898,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
   bool _eligibilityVerified = false;
   bool _hadEligibleMenu = false;
   ValueListenable<bool>? _activitySource;
+  final _menuAnchor = GlobalKey();
   bool get _active =>
       mounted && validSession && _foreground && _visible == true;
 
@@ -1547,6 +1911,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
       WidgetsBinding.instance.lifecycleState,
     );
     widget.refreshSignal?.addListener(_refresh);
+    if (widget.checkOnDemand) widget.hostEligibility?.attach();
     try {
       final uid = widget.service.uid;
       subscription = widget.service.accountChanges.listen(
@@ -1576,12 +1941,46 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
   }
 
   void _refresh() {
-    if (_active) _load();
+    if (_active && !widget.checkOnDemand) _load();
+  }
+
+  /// Eligibility for this exact card. With provenance, the response must
+  /// name the same message and generation or it is treated as stale.
+  Future<Map<String, dynamic>> _context(String groupId) async {
+    final provenance = widget.provenance;
+    if (provenance == null) {
+      return widget.service.assistantSelectionContext(
+        groupId: groupId,
+        sessionId: widget.sessionId,
+        sessionRevision: widget.revision!,
+        placeId: widget._placeId,
+      );
+    }
+    try {
+      return await widget.service.assistantSelectionContextForMessage(
+        groupId: groupId,
+        sessionId: widget.sessionId,
+        messageId: provenance.messageId,
+        generationId: provenance.generationId,
+        placeId: widget._placeId,
+        sessionRevision: widget.revision,
+      );
+    } on StateError {
+      throw StateError(
+        'The group or recommendation changed. Refresh and try again.',
+      );
+    }
   }
 
   void _visibilityChanged() {
     requestGeneration++;
     _eligibilityVerified = false;
+    if (widget.checkOnDemand) {
+      groupId = null;
+      contextData = null;
+      if (mounted) setState(() {});
+      return;
+    }
     if (_active) {
       _load();
     } else {
@@ -1648,9 +2047,16 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
       _activitySource?.addListener(_activityChanged);
       _activityChanged();
     }
+    if (oldWidget.hostEligibility != widget.hostEligibility ||
+        oldWidget.checkOnDemand != widget.checkOnDemand) {
+      if (oldWidget.checkOnDemand) oldWidget.hostEligibility?.detach();
+      if (widget.checkOnDemand) widget.hostEligibility?.attach();
+    }
     if (oldWidget.sessionId != widget.sessionId ||
         oldWidget.revision != widget.revision ||
-        oldWidget.item.restaurant.placeId != widget.item.restaurant.placeId ||
+        oldWidget._placeId != widget._placeId ||
+        oldWidget.provenance != widget.provenance ||
+        oldWidget.checkOnDemand != widget.checkOnDemand ||
         oldWidget.service != widget.service) {
       requestGeneration++;
       _hadEligibleMenu = false;
@@ -1690,12 +2096,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
         });
         return;
       }
-      final data = await widget.service.assistantSelectionContext(
-        groupId: id,
-        sessionId: widget.sessionId,
-        sessionRevision: widget.revision,
-        placeId: widget.item.restaurant.placeId,
-      );
+      final data = await _context(id);
       if (!_active || generation != requestGeneration) {
         return;
       }
@@ -1760,12 +2161,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
     bool stillActive() => _active && actionGeneration == requestGeneration;
     setState(() => busy = true);
     try {
-      final context = await widget.service.assistantSelectionContext(
-        groupId: id,
-        sessionId: widget.sessionId,
-        sessionRevision: widget.revision,
-        placeId: widget.item.restaurant.placeId,
-      );
+      final context = await _context(id);
       if (!stillActive()) return;
       if (context['confirmed'] == true) {
         throw StateError(
@@ -1783,8 +2179,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
       final current = selection is Map ? selection : null;
       final currentId = current?['selectionId'] as String?;
       final replacing =
-          currentId != null &&
-          current?['placeId'] != widget.item.restaurant.placeId;
+          currentId != null && current?['placeId'] != widget._placeId;
       final groupName = await widget.service.groupName(id);
       if (!stillActive()) return;
       final activeId = await widget.service.activeGroup();
@@ -1830,7 +2225,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        widget.item.restaurant.name ?? 'Restaurant',
+                        widget._name,
                         style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
                           fontSize: 13,
@@ -1945,7 +2340,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
               sessionId: widget.sessionId,
               generationId: context['generationId'] as String,
               messageId: context['messageId'] as String,
-              placeId: widget.item.restaurant.placeId,
+              placeId: widget._placeId,
               groupVersion: context['groupVersion'] as int,
               expectedSelectionId: currentId,
             );
@@ -1982,9 +2377,113 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
     WidgetsBinding.instance.removeObserver(this);
     widget.refreshSignal?.removeListener(_refresh);
     _activitySource?.removeListener(_activityChanged);
+    if (widget.checkOnDemand) widget.hostEligibility?.detach();
     subscription?.cancel();
     super.dispose();
   }
+
+  /// On-demand cards: check the active group and this exact card only now,
+  /// then offer Select for Group if the server accepted it.
+  Future<void> _openOnDemand() async {
+    if (busy || !_active || widget.hostEligibility?.value != true) return;
+    final generation = ++requestGeneration;
+    setState(() {
+      busy = true;
+      _eligibilityVerified = false;
+    });
+    // Losing host eligibility meanwhile hides the button and ends the check.
+    bool current() =>
+        _active &&
+        generation == requestGeneration &&
+        widget.hostEligibility?.value == true;
+    String? message;
+    var eligible = false;
+    var recheckFeature = false;
+    try {
+      final id = await widget.service.activeGroup();
+      if (!current()) return;
+      if (id == null) {
+        message = 'Host an open group to select restaurants for it.';
+      } else {
+        final data = await _context(id);
+        if (!current()) return;
+        if (data['confirmed'] == true) {
+          message = 'Reopen voting before changing the confirmed restaurant.';
+        } else {
+          groupId = id;
+          contextData = data;
+          _eligibilityVerified = true;
+          eligible = true;
+        }
+      }
+    } catch (error) {
+      if (!current()) return;
+      // AI Group Selection may have been switched off (or the network is
+      // down): after telling the user, re-check the shared state once.
+      recheckFeature =
+          error is FirebaseFunctionsException && error.code == 'unavailable';
+      message = error is StateError
+          ? error.message
+          : error is FirebaseFunctionsException &&
+                error.code == 'failed-precondition'
+          ? 'This recommendation cannot be selected for your group right now.'
+          : error is FirebaseFunctionsException &&
+                (error.code == 'permission-denied' ||
+                    error.code == 'unauthenticated')
+          ? 'Only the host of an open group can select restaurants.'
+          : 'Could not check this restaurant for your group. Please try again.';
+    } finally {
+      if (mounted && validSession) setState(() => busy = false);
+    }
+    if (!mounted || !current()) return;
+    if (!eligible) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message!)));
+      if (recheckFeature) widget.hostEligibility?.refresh();
+      return;
+    }
+    final anchor = _menuAnchor.currentContext?.findRenderObject();
+    final overlay = Overlay.of(context).context.findRenderObject();
+    if (anchor is! RenderBox || overlay is! RenderBox) return;
+    final choice = await showMenu<String>(
+      context: context,
+      color: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      position: RelativeRect.fromRect(
+        Rect.fromPoints(
+          anchor.localToGlobal(
+            anchor.size.bottomLeft(Offset.zero),
+            ancestor: overlay,
+          ),
+          anchor.localToGlobal(
+            anchor.size.bottomRight(Offset.zero),
+            ancestor: overlay,
+          ),
+        ),
+        Offset.zero & overlay.size,
+      ),
+      items: const [_selectForGroupItem],
+    );
+    if (choice == 'select' && current()) await _select();
+  }
+
+  Widget _onDemandButton() => IconButton(
+    key: _menuAnchor,
+    tooltip: 'More actions',
+    onPressed: busy ? null : _openOnDemand,
+    icon: busy
+        ? const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: AppTheme.brown,
+            ),
+          )
+        : const Icon(Icons.more_vert),
+  );
 
   Widget _disabledMenu() => PopupMenuButton<String>(
     enabled: false,
@@ -1997,6 +2496,15 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.checkOnDemand) {
+      final eligibility = widget.hostEligibility;
+      if (!_active || eligibility == null) return const SizedBox.shrink();
+      return ValueListenableBuilder<bool>(
+        valueListenable: eligibility,
+        builder: (context, eligible, _) =>
+            eligible ? _onDemandButton() : const SizedBox.shrink(),
+      );
+    }
     if (!_active || groupId == null || contextData == null) {
       return const SizedBox.shrink();
     }
@@ -2012,11 +2520,10 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
             groupSnapshot.data.metadata.isFromCache) {
           return _hadEligibleMenu ? _disabledMenu() : const SizedBox.shrink();
         }
-        final group = groupSnapshot.data.data();
-        if (group is! Map ||
-            group['status'] != 'open' ||
-            group['hostUid'] != widget.service.uid ||
-            (group['memberCount'] is! int || group['memberCount'] < 2)) {
+        if (!isEligibleAssistantHostGroup(
+          groupSnapshot.data.data(),
+          widget.service.uid,
+        )) {
           _hadEligibleMenu = false;
           return const SizedBox.shrink();
         }
@@ -2094,13 +2601,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
                 final generation = requestGeneration;
                 setState(() => _eligibilityVerified = false);
                 try {
-                  final checked = await widget.service
-                      .assistantSelectionContext(
-                        groupId: groupId!,
-                        sessionId: widget.sessionId,
-                        sessionRevision: widget.revision,
-                        placeId: widget.item.restaurant.placeId,
-                      );
+                  final checked = await _context(groupId!);
                   if (_active && generation == requestGeneration) {
                     setState(() {
                       if (checked['confirmed'] == true) {
@@ -2132,30 +2633,7 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
                 }
               },
               onSelected: (_) => _select(),
-              itemBuilder: (_) => const [
-                PopupMenuItem<String>(
-                  value: 'select',
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.people_outline,
-                        color: AppTheme.brown,
-                        size: 20,
-                      ),
-                      SizedBox(width: 10),
-                      Text(
-                        'Select for Group',
-                        style: TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 13,
-                          color: AppTheme.darkText,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+              itemBuilder: (_) => const [_selectForGroupItem],
             );
           },
         );
@@ -2163,3 +2641,22 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
     );
   }
 }
+
+const _selectForGroupItem = PopupMenuItem<String>(
+  value: 'select',
+  child: Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Icon(Icons.people_outline, color: AppTheme.brown, size: 20),
+      SizedBox(width: 10),
+      Text(
+        'Select for Group',
+        style: TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 13,
+          color: AppTheme.darkText,
+        ),
+      ),
+    ],
+  ),
+);

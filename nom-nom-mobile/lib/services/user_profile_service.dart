@@ -3,17 +3,45 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../models/restaurant.dart';
 import 'restaurant_service.dart';
 
+/// Valid saved Place IDs in stored order. Legacy entries with extra
+/// restaurant fields stay readable; malformed entries and repeat IDs are
+/// ignored (the first occurrence keeps its position).
 List<String> favouritePlaceIds(Object? raw) {
   if (raw is! List) return const [];
+  final seen = <String>{};
   return raw
       .whereType<Map>()
       .map((item) => item['id'])
       .whereType<String>()
-      .where((id) => id.trim().isNotEmpty)
+      .where((id) => isValidFavouritePlaceId(id) && seen.add(id))
       .toList();
 }
 
+/// A Place ID worth storing: not empty or whitespace-only. Valid IDs are
+/// otherwise used exactly as supplied.
+bool isValidFavouritePlaceId(String id) => id.trim().isNotEmpty;
+
 Map<String, dynamic> favouriteIdEntry(String id) => {'id': id};
+
+/// The stored favourites rewritten as ID-only entries.
+List<Map<String, dynamic>> normalizedFavourites(Object? raw) =>
+    favouritePlaceIds(raw).map(favouriteIdEntry).toList();
+
+/// ID-only favourites with [id] moved to (or added at) the front.
+/// Throws [ArgumentError] for an empty or whitespace-only [id].
+List<Map<String, dynamic>> favouritesWithAdded(Object? raw, String id) {
+  if (!isValidFavouritePlaceId(id)) {
+    throw ArgumentError.value(id, 'id', 'A favourite needs a Place ID.');
+  }
+  return [
+    favouriteIdEntry(id),
+    ...normalizedFavourites(raw).where((item) => item['id'] != id),
+  ];
+}
+
+/// ID-only favourites without [id].
+List<Map<String, dynamic>> favouritesWithRemoved(Object? raw, String id) =>
+    normalizedFavourites(raw).where((item) => item['id'] != id).toList();
 
 class FavouriteLookup {
   const FavouriteLookup({required this.id, this.restaurant});
@@ -105,20 +133,20 @@ class UserProfileService {
   }
 
   Future<void> saveFavouriteRestaurant(Restaurant restaurant) async {
+    if (!isValidFavouritePlaceId(restaurant.id)) {
+      throw ArgumentError.value(
+        restaurant.id,
+        'restaurant.id',
+        'A favourite needs a Place ID.',
+      );
+    }
     final user = _currentUserOrThrow();
     final reference = _firestore.collection('users').doc(user.uid);
 
     await _firestore.runTransaction((transaction) async {
       final snapshot = await transaction.get(reference);
       final rawFavourites = snapshot.data()?['favouriteRestaurants'];
-      final favourites = rawFavourites is List
-          ? rawFavourites
-                .whereType<Map>()
-                .map((item) => Map<String, dynamic>.from(item))
-                .toList()
-          : <Map<String, dynamic>>[];
-      favourites.removeWhere((item) => item['id'] == restaurant.id);
-      favourites.insert(0, favouriteIdEntry(restaurant.id));
+      final favourites = favouritesWithAdded(rawFavourites, restaurant.id);
       transaction.set(reference, {
         'favouriteRestaurants': favourites,
         'updatedAt': FieldValue.serverTimestamp(),
@@ -133,13 +161,7 @@ class UserProfileService {
     await _firestore.runTransaction((transaction) async {
       final snapshot = await transaction.get(reference);
       final rawFavourites = snapshot.data()?['favouriteRestaurants'];
-      final favourites = rawFavourites is List
-          ? rawFavourites
-                .whereType<Map>()
-                .map((item) => Map<String, dynamic>.from(item))
-                .toList()
-          : <Map<String, dynamic>>[];
-      favourites.removeWhere((item) => item['id'] == restaurantId);
+      final favourites = favouritesWithRemoved(rawFavourites, restaurantId);
       transaction.set(reference, {
         'favouriteRestaurants': favourites,
         'updatedAt': FieldValue.serverTimestamp(),

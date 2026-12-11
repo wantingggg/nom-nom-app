@@ -1,7 +1,7 @@
 /* eslint-disable require-jsdoc, valid-jsdoc, max-len */
 import {randomUUID} from "node:crypto";
 import {FieldPath, Firestore, Timestamp} from "firebase-admin/firestore";
-import {isRecommendationReference} from "./recommendation-reference.js";
+import {HistoricalRecommendationPlaces, historicalPlacesFrom, isHistoricalRecommendationPlaces, isRecommendationReference} from "./recommendation-reference.js";
 import {
   assertTurnRange,
   HistoryIssue,
@@ -188,6 +188,8 @@ export interface AssistantHistoryMessage {
   followupReference?: StoredFollowupReference;
   messageId: string;
   recommendationGenerationId?: string;
+  /** Phase 3F ID-only references; present only when well-formed on a recommendation message. */
+  recommendationPlaces?: HistoricalRecommendationPlaces;
 }
 
 /** A message read by id, with its sequencing position when it has one. */
@@ -224,6 +226,12 @@ function historyMessage(doc: RawHistoryDoc): AssistantHistoryMessage {
       {recommendationGenerationId: data.recommendationGenerationId} : {}),
     ...(data.role === "assistant" && data.responseKind === "explanation" && isStoredFollowupReference(data.followupReference) ?
       {followupReference: data.followupReference} : {}),
+    // Malformed values are dropped whole, never partially reconstructed.
+    ...(data.role === "assistant" && (data.responseKind === "recommendation" || data.responseKind === "no_results") &&
+      isHistoricalRecommendationPlaces(data.recommendationPlaces) ?
+      {recommendationPlaces: {version: 1, generationId: data.recommendationPlaces.generationId,
+        mainPlaceIds: [...data.recommendationPlaces.mainPlaceIds],
+        alternativePlaceIds: [...data.recommendationPlaces.alternativePlaceIds]}} : {}),
   };
 }
 
@@ -264,6 +272,8 @@ export class FirestoreAssistantSessionRepository implements
   constructor(
     private readonly firestore: Firestore,
     private readonly deleteCollection: DeleteCollection = (collection) => firestore.recursiveDelete(collection),
+    /** ASSISTANT_HISTORY_REFERENCES_ENABLED: write Phase 3F ID-only references. Off by default. */
+    private readonly options: {historyReferences?: boolean} = {},
   ) {}
 
   private sessions(userId: string) {
@@ -525,6 +535,10 @@ export class FirestoreAssistantSessionRepository implements
         turnPart: 1,
         responseKind: value.responseKind,
         ...(isNewReference ? {recommendationGenerationId: reference.generationId} : {}),
+        // Same transaction, same server-created reference: never client-supplied IDs.
+        ...(isNewReference && this.options.historyReferences === true &&
+          (value.responseKind === "recommendation" || value.responseKind === "no_results") ?
+          {recommendationPlaces: historicalPlacesFrom(reference)} : {}),
         ...(value.followupReference ? {followupReference: value.followupReference} : {}),
         order: 1,
         createdAt: value.now,

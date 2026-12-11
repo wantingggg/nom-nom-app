@@ -4,9 +4,12 @@ import '../models/restaurant_place_suggestion.dart';
 import '../widgets/google_photo_attribution.dart' show safePhotoSourceUri;
 
 class RestaurantServiceException implements Exception {
-  const RestaurantServiceException(this.message);
+  const RestaurantServiceException(this.message, {this.code});
 
   final String message;
+
+  /// The callable error code, when the backend returned one.
+  final String? code;
 
   @override
   String toString() => message;
@@ -187,6 +190,7 @@ class RestaurantService {
     } on FirebaseFunctionsException catch (error) {
       throw RestaurantServiceException(
         error.message ?? 'Unable to load restaurant details.',
+        code: error.code,
       );
     } catch (_) {
       throw const RestaurantServiceException(

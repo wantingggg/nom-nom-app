@@ -57,6 +57,112 @@ enum AssistantMessageOrderSource {
 /// Why older history cannot be shown in full.
 enum AssistantHistoryIncomplete { invalidRecords, legacyLimitExceeded }
 
+/// Phase 3F.2B: the exact server message and generation a recommendation
+/// card came from. It is only a handle: Group Dining resolves it server-side
+/// from the stored message before any selection, so a client value never
+/// authorizes anything by itself.
+class AssistantRecommendationProvenance {
+  const AssistantRecommendationProvenance({
+    required this.messageId,
+    required this.generationId,
+  });
+
+  final String messageId;
+  final String generationId;
+
+  // Same bounds as the server's selection request validation.
+  static final _id = RegExp(r'^[A-Za-z0-9_-]{1,100}$');
+
+  static bool isValidId(Object? value) =>
+      value is String && _id.hasMatch(value);
+
+  /// Null unless both identifiers are well formed.
+  static AssistantRecommendationProvenance? fromIds(
+    Object? messageId,
+    Object? generationId,
+  ) => isValidId(messageId) && isValidId(generationId)
+      ? AssistantRecommendationProvenance(
+          messageId: messageId as String,
+          generationId: generationId as String,
+        )
+      : null;
+
+  static AssistantRecommendationProvenance? fromJson(Object? value) =>
+      value is Map ? fromIds(value['messageId'], value['generationId']) : null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AssistantRecommendationProvenance &&
+      other.messageId == messageId &&
+      other.generationId == generationId;
+
+  @override
+  int get hashCode => Object.hash(messageId, generationId);
+}
+
+/// Phase 3F: the Place IDs one earlier recommendation message showed, in
+/// their original order and main/alternative grouping. IDs only: restaurant
+/// details are fetched fresh on request and never stored.
+class AssistantHistoricalRecommendation {
+  const AssistantHistoricalRecommendation._({
+    required this.available,
+    this.generationId,
+    this.mainPlaceIds = const [],
+    this.alternativePlaceIds = const [],
+  });
+
+  static const unavailable = AssistantHistoricalRecommendation._(
+    available: false,
+  );
+
+  final bool available;
+
+  /// The message's own generation (Phase 3F.2B); null from older servers or
+  /// when malformed, in which case the cards stay view-only.
+  final String? generationId;
+  final List<String> mainPlaceIds;
+  final List<String> alternativePlaceIds;
+
+  int get count => mainPlaceIds.length + alternativePlaceIds.length;
+
+  static final _placeId = RegExp(r'^[A-Za-z0-9_-]{5,300}$');
+
+  static List<String>? _ids(Object? value) {
+    if (value is! List) return null;
+    final ids = <String>[];
+    for (final id in value) {
+      if (id is! String || !_placeId.hasMatch(id)) return null;
+      ids.add(id);
+    }
+    return ids;
+  }
+
+  /// Absent means the server did not send references (feature disabled).
+  /// Anything malformed is unavailable as a whole, never partly shown.
+  static AssistantHistoricalRecommendation? fromJson(Object? value) {
+    if (value == null) return null;
+    if (value is! Map || value['status'] != 'available') return unavailable;
+    final main = _ids(value['mainPlaceIds']);
+    final alternatives = _ids(value['alternativePlaceIds']);
+    if (main == null ||
+        alternatives == null ||
+        main.length + alternatives.length > 100 ||
+        {...main, ...alternatives}.length !=
+            main.length + alternatives.length) {
+      return unavailable;
+    }
+    final generationId = value['generationId'];
+    return AssistantHistoricalRecommendation._(
+      available: true,
+      generationId: AssistantRecommendationProvenance.isValidId(generationId)
+          ? generationId as String
+          : null,
+      mainPlaceIds: List.unmodifiable(main),
+      alternativePlaceIds: List.unmodifiable(alternatives),
+    );
+  }
+}
+
 class AssistantSessionMessage {
   const AssistantSessionMessage({
     required this.role,
@@ -69,6 +175,7 @@ class AssistantSessionMessage {
     this.turnPart,
     this.orderSource,
     this.currentRecommendation = false,
+    this.historicalRecommendation,
   });
 
   final String role;
@@ -87,9 +194,30 @@ class AssistantSessionMessage {
   /// recommendation reference.
   final bool currentRecommendation;
 
+  /// Paged history only, and only on recommendation messages (Phase 3F).
+  final AssistantHistoricalRecommendation? historicalRecommendation;
+
   bool get isRecommendationMessage =>
       role == 'assistant' &&
       (responseKind == 'recommendation' || responseKind == 'no_results');
+
+  /// Phase 3F.2B: the handle Select for Group may send for this restored
+  /// message. Only "recommendation" messages (never no_results, as for live
+  /// cards) with available references from a server that sent their
+  /// generation; the server still resolves it before any selection.
+  AssistantRecommendationProvenance? get groupSelectionProvenance {
+    final references = historicalRecommendation;
+    if (role != 'assistant' ||
+        responseKind != 'recommendation' ||
+        references == null ||
+        !references.available) {
+      return null;
+    }
+    return AssistantRecommendationProvenance.fromIds(
+      messageId,
+      references.generationId,
+    );
+  }
 
   factory AssistantSessionMessage.fromJson(Object? value) {
     final map = _object(value, 'message');
@@ -102,11 +230,15 @@ class AssistantSessionMessage {
       throw const FormatException('Assistant message is invalid.');
     }
     final orderSource = map['orderSource'];
+    final responseKind = map['responseKind'] as String?;
+    final recommendationMessage =
+        role == 'assistant' &&
+        (responseKind == 'recommendation' || responseKind == 'no_results');
     return AssistantSessionMessage(
       role: role as String,
       text: text,
       createdAt: createdAt,
-      responseKind: map['responseKind'] as String?,
+      responseKind: responseKind,
       explanation: map['explanation'] == null
           ? null
           : AssistantExplanation.fromJson(map['explanation']),
@@ -117,6 +249,11 @@ class AssistantSessionMessage {
           .where((value) => value.wireValue == orderSource)
           .firstOrNull,
       currentRecommendation: map['currentRecommendation'] == true,
+      historicalRecommendation: recommendationMessage
+          ? AssistantHistoricalRecommendation.fromJson(
+              map['historicalRecommendation'],
+            )
+          : null,
     );
   }
 
@@ -338,6 +475,7 @@ class AssistantResponse {
     this.errorMessage,
     this.deletedSessionId,
     this.notices = const [],
+    this.recommendationReference,
   });
 
   final AssistantResponseStatus status;
@@ -357,6 +495,10 @@ class AssistantResponse {
   final String? errorMessage;
   final String? deletedSessionId;
   final List<String> notices;
+
+  /// Phase 3F.2B, "recommendation" turns only: the message and generation
+  /// this turn committed. Absent from servers without history references.
+  final AssistantRecommendationProvenance? recommendationReference;
 
   factory AssistantResponse.fromJson(Map<String, dynamic> map) {
     final wireStatus = map['status'];
@@ -426,6 +568,11 @@ class AssistantResponse {
       deletedSessionId: map['sessionId'] as String?,
       notices:
           (map['notices'] as List?)?.whereType<String>().toList() ?? const [],
+      recommendationReference: status == AssistantResponseStatus.recommendation
+          ? AssistantRecommendationProvenance.fromJson(
+              map['recommendationReference'],
+            )
+          : null,
     );
   }
 }

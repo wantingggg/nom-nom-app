@@ -31,6 +31,9 @@ import {generateGroupRecommendations, readGroupRecommendationCards,
 import {currentGroupPlaces} from "./group-dining/current-places.js";
 import {assistantVotingOperation} from "./group-dining/assistant-operations.js";
 import {
+  essentialPlaceFields, malformedPlaceDetails, placeDetailsFailure,
+} from "./place-details-errors.js";
+import {
   AssistantRequestValidationError,
   AssistantSessionConflictError,
   AssistantSessionNotFoundError,
@@ -52,7 +55,17 @@ const placesApiKey = defineSecret("PLACES_API_KEY");
 const adminApp = getApps()[0] ?? initializeApp();
 const adminAuth = getAuth(adminApp);
 const firestore = getFirestore(adminApp);
-const assistantSessions = new FirestoreAssistantSessionRepository(firestore);
+/**
+ * Phase 3F historical recommendation references (Place IDs only). Off unless
+ * exactly "true"; production activation needs a separate policy decision.
+ */
+const assistantHistoryReferences =
+  process.env.ASSISTANT_HISTORY_REFERENCES_ENABLED === "true";
+const assistantSessions = new FirestoreAssistantSessionRepository(
+  firestore,
+  undefined,
+  {historyReferences: assistantHistoryReferences},
+);
 const halalVerifications = new FirestoreHalalVerificationRepository(firestore);
 
 export const cleanupClosedGroupsV1 = onSchedule(
@@ -95,10 +108,14 @@ export const groupVotingV1 = onCall(
   {region: "asia-southeast1", secrets: [placesApiKey]}, async (request) => {
     const uid = request.auth?.uid ?? null;
     if (["assistantContext", "selectAssistant", "revalidateAssistant",
-      "readAssistantPlace"].includes(request.data?.action)) {
+      "readAssistantPlace", "assistantFeature",
+    ].includes(request.data?.action)) {
+      // Same flag as assistantTurnV1, so stored message references
+      // authorize earlier recommendations only when both are enabled.
       return assistantVotingOperation(firestore, uid, request.data,
         true,
-        currentGroupPlaces(placesApiKey.value(), halalVerifications));
+        currentGroupPlaces(placesApiKey.value(), halalVerifications),
+        {historyReferences: assistantHistoryReferences});
     }
     if (request.data?.action === "status") {
       return readGroupSelectionStatus(firestore, uid, request.data, true);
@@ -453,6 +470,7 @@ export const assistantTurnV1 = onCall(
           ));
         },
         sessions: assistantSessions,
+        historyReferences: assistantHistoryReferences,
         history: {
           details: googleHistoryDetails(placesApiKey.value()),
           registry: halalVerifications,
@@ -933,27 +951,32 @@ export const restaurantDetails = onCall(
         ].join(","),
       },
     });
-    const place = await response.json() as GooglePlace & {
-      error?: {message?: string; status?: string};
-    };
+    const body: unknown = await response.json().catch(() => null);
 
-    if (!response.ok) {
+    if (!response.ok || typeof body !== "object" || body === null) {
+      const failure = placeDetailsFailure(response.status, body);
       logger.error("Places Details request failed", {
         status: response.status,
         code: "places_details_http_error",
+        notFound: failure.code === "not-found",
       });
-      throw new HttpsError(
-        "internal",
-        "Restaurant details could not be loaded. Please try again.",
-      );
+      throw failure;
     }
+    const essentials = essentialPlaceFields(body);
+    if (!essentials) {
+      logger.error("Places Details response was malformed", {
+        code: "places_details_malformed",
+      });
+      throw malformedPlaceDetails();
+    }
+    const place = body as GooglePlace;
 
     return {
-      id: place.id ?? input.placeId,
-      name: place.displayName?.text ?? "Restaurant",
+      id: essentials.id,
+      name: essentials.name,
       address: place.formattedAddress ?? "",
-      latitude: place.location?.latitude ?? 0,
-      longitude: place.location?.longitude ?? 0,
+      latitude: essentials.latitude,
+      longitude: essentials.longitude,
       rating: place.rating ?? null,
       userRatingCount: place.userRatingCount ?? 0,
       priceLevel: place.priceLevel ?? null,

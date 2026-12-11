@@ -1,0 +1,110 @@
+# Assistant historical recommendation references (Phase 3F.1)
+
+## What is stored
+
+When `ASSISTANT_HISTORY_REFERENCES_ENABLED` is exactly `"true"`, the commit transaction that creates a new recommendation generation also writes the following field on that generation's own assistant message (`users/{uid}/assistantSessions/{sid}/assistantMessages/{messageId}`):
+
+```
+recommendationPlaces: {
+  version: 1,
+  generationId,          // equals the message's recommendationGenerationId
+  mainPlaceIds: [...],   // original order
+  alternativePlaceIds: [...]
+}
+```
+
+- **Source.** The values are copied from the server-created, validated `RecommendationReference` in the same transaction. Client-supplied IDs are never used. The document ID is the generation's `messageId`.
+- **Bounds.** The field uses the same bounds as the existing reference: valid ID characters, at most 100 IDs in total, and no ID repeated.
+- **Not stored:** names, addresses, ratings, coordinates, photos, opening hours, Match percentages, TOPSIS scores, ranks or explanation text.
+- **When nothing is written:**
+  - the flag is off
+  - the turn keeps, clears or does not create a reference
+  - the response kind is not `recommendation` or `no_results`
+  - the commit fails: stale or concurrent revision, expired or marked session
+
+## How it is read
+
+- **Field.** When the same flag is on, `load_messages_page` adds `historicalRecommendation` to recommendation messages only. It is `{status: "available", mainPlaceIds, alternativePlaceIds}` or `{status: "unavailable"}`.
+- **When it is available.** Only when the stored field is well-formed *and* its `generationId` equals the message's own `recommendationGenerationId`.
+  - Legacy, pre-3F and malformed records are `unavailable`.
+  - Nothing is reconstructed from the session's or another message's reference.
+- **"Current".** This is still `currentRecommendation`: the exact session `messageId` plus `generationId`. Matching Place IDs never makes a message current.
+- **No extra requests.** Paging fetches no restaurant details or photos, and makes no Places or Gemini requests.
+- **Older clients.** `resume_chat` and the other response fields are unchanged. The stored field never appears in any response.
+
+## Flutter display (Phase 3F.2)
+
+- **Live recommendations are unchanged.** They keep Match percentages, explanations and Select for Group, including new recommendations sent after a conversation is resumed.
+- **Restored recommendation messages:**
+  - They show a compact "View N earlier recommendations" button.
+  - Details are fetched only when the user taps it, at most 5 Place IDs per batch, with "Show more" for the rest. Results are kept in memory only, for as long as the message is shown.
+  - The batch size is also each section's limit on details requests in flight: "Show more" is disabled until the current requests settle (so batches never overlap), and Retry is disabled while 5 requests are in flight. There is no cross-section scheduler; each section enforces its own limit.
+- **Rank labels:**
+  - Main results are labelled `Rank #n` and alternatives `Alternative rank #n`, numbered within each group from the stored array order.
+  - The backend orders each group by TOPSIS rank, but places all main results before alternatives. The stored order therefore does not establish a single global ranking across the two groups, so none is shown.
+  - No Match percentage, score, explanation or Halal evidence is shown for an earlier recommendation.
+- **Unavailable vs. failed:**
+  - "Unavailable" is shown only when the details callable returns `not-found`, or returns another place. Since Phase 3F.2B, `restaurantDetails` returns `not-found` only for a confirmed Places HTTP 404 whose body reports `NOT_FOUND` (`src/place-details-errors.ts`).
+  - Every other error (quota, network, 5xx, malformed responses and `invalid-argument`) is temporary and offers Retry. Every position keeps its original label.
+  - A successful Places response must carry a valid `id`, a non-empty `displayName.text` and a finite in-range `location` (`essentialPlaceFields`). Otherwise `restaurantDetails` logs `places_details_malformed` and returns a retryable `internal` error; it never substitutes the requested Place ID, a generic name or zero coordinates. Optional fields (address, rating, photos, hours, reviews and so on) may be missing.
+- **Select for Group** on restored cards: see Phase 3F.2B below.
+
+## Group Dining selection from earlier responses (Phase 3F.2B)
+
+Behind the same flag, Group Dining may select a restaurant from any valid earlier "recommendation" message, not only the latest one.
+
+- **One resolver.** `resolveAssistantProvenance` (`src/group-dining/assistant-provenance.ts`) runs inside the existing selection transactions (`readAssistantSelectionContextInTransaction`, used by `assistantContext` and twice by `selectAssistant`). It reads `users/{uid}/assistantSessions/{sessionId}` under the authenticated uid and, when needed, `assistantMessages/{messageId}`.
+- **Accepted only when:**
+  - the session exists, has no deletion marker and has not expired at transaction time (`transactionTime`, as in Phase 3D); and either
+  - **current:** the message is the session's `lastRecommendation` with exactly the requested generation (the pre-3F path, unchanged and flag-independent); or
+  - **historical (flag on only):** the stored message has role `assistant`, `responseKind: "recommendation"`, `recommendationGenerationId` equal to the requested generation, and a valid, bounded `recommendationPlaces` with that same generation whose lists contain the Place ID.
+- **Rejected:** a mismatched client generation (never replaced by the server's), a place from another message, `no_results`, clarification, explanation and user messages, malformed or inconsistent references, other users' and other conversations' messages, marked, expired or purged sessions.
+- **Everything after provenance is unchanged:** host and membership checks, Halal validation against fresh details, dietary, membership and generation revisions, replacement (`expectedSelectionId`), confirmation, voting and the `requestId` fingerprint (which includes `messageId` and `generationId`).
+- **Requests.**
+  - `assistantContext` accepts `messageId` and `generationId` together; they replace the `sessionRevision` fence. One without the other is `invalid-argument`. Requests with only `sessionRevision` (older clients) behave exactly as before.
+  - `recommendation` turn responses carry `recommendationReference: {messageId, generationId}`, and available `historicalRecommendation` values carry `generationId`, only with the flag on.
+- **Configuration.** `groupVotingV1` and `assistantTurnV1` read the same module-level `ASSISTANT_HISTORY_REFERENCES_ENABLED`. With it off, only the current reference is selectable, by either request shape.
+- **Existing selections** live in `groups/{id}/voting/current`, which stores no Assistant session data, so later recommendations, navigation or deleting the conversation do not change a selection already made.
+- **Feature state.** `groupVotingV1` action `assistantFeature` returns only `{enabled: boolean}`, read in a read-only transaction from `systemConfig/groupAssistantSelection` through the same `assistantFeatureEpoch` check every selection uses (and `false` when the server switch is off). It is for display only: selection still re-checks the feature inside its own transaction.
+- **Flutter.**
+  - The latest live card keeps the original eager eligibility check; with AI Group Selection off its context request fails, so it shows no menu.
+  - Earlier live cards and restored cards show the menu only while the screen-level `AssistantHostEligibility` reports an eligible host: a resolved active group, AI Group Selection on, and fresh group and selection snapshots (open, hosted by the user, at least two members, not confirmed). It makes one `activeGroup()` lookup and, with a group, one `assistantFeature` request per activation or refresh, for all cards; it reuses the shared group and selection watches. While a lookup is unresolved, after an error, or after an account or group change, the menu is hidden.
+  - Tapping the menu checks the exact message and place with the server, then re-checks before the confirmation dialog. An `unavailable` answer triggers one shared re-check of the feature state.
+  - Cards without provenance (older servers, flag off, `no_results`) offer no action, as before.
+  - Live cards keep Match percentages; restored cards keep Rank labels.
+
+## Known limitations
+
+- **Priority-conflict turns** do not store message references, so only their latest version (through the session's current reference) can be selected for a group.
+- **Feature-state changes** reach earlier and restored cards only on the next activation or refresh, or when a tap is refused with `unavailable`; there is no listener on `systemConfig`, which clients cannot read.
+- **Deployment.** Earlier and restored cards need the `assistantFeature` action: against an older backend the feature state is unknown and they show no menu. `groupVotingV1`, `assistantTurnV1` and `restaurantDetails` should be deployed together, with `ASSISTANT_HISTORY_REFERENCES_ENABLED` set consistently.
+
+## Security
+
+- Assistant subcollections are server-only. Both `firestore.group-phase1.rules` and `firestore.rules.candidate` match only `users/{userId}` itself, so clients cannot read, create, change or delete `assistantSessions` or `assistantMessages` (tested in `assistant-group-provenance-emulator.test.ts`). This must stay true: a client-writable `recommendationPlaces` would let a client authorize any Place ID.
+- Message documents are created once in the commit transaction and never updated, so a message's references cannot change after commit.
+
+## Retention
+
+The field lives on message documents. It is therefore removed by:
+
+- manual deletion (`purgeMarkedSession`)
+- scheduled cleanup (`cleanupExpiredAssistantSessionsV1`)
+- account deletion (`recursiveDelete` of `users/{uid}`)
+
+No Firestore TTL is used on `assistantMessages`, so active conversations keep their older messages. The documented account-deletion race is unchanged.
+
+## Google Maps Platform policy status (not a compliance approval)
+
+- **Explicitly permitted.** Place IDs may be cached and stored: Service Specific Terms §3, and the Places API policies ("store place ID values indefinitely").
+- **Explicitly prohibited, and therefore not stored here:**
+  - caching other Places content
+  - copying names, addresses or reviews
+
+  See ToS §3.2.3(a) and (b).
+- **Genuine uncertainty:**
+  - ToS §3.2.3(g) says: "Customer will not modify any of the Google Maps Core Services' search results." Read broadly, this would concern Nom Nom's existing re-ranking and filtering, independently of this feature. Read by its heading ("Search Results Integrity") together with the Places policy guidance on disclosing ranking factors and on "Google's unmodified ranking", it targets altering results or presenting a changed list as Google's own.
+  - Whether stored membership, order and grouping of Place IDs count as "content based on Google Maps Content" (§3.2.3(c)) is not addressed by the published text.
+- **Interim position.** Lists are presented as Nom Nom's recommendations. Google data is shown fresh and unaltered, with attribution. No scores, ranks or Google content are persisted.
+- **Phase 3F.2B.** Selecting from an earlier response also relies on these stored Place IDs. It stores nothing new (no restaurant snapshots, scores or explanations) and validates fresh details before any selection, but it is covered by the same open questions.
+- **Status.** The feature, including Phase 3F.2B, stays disabled in production until the outstanding policy decision is made. Formal confirmation can only come from Google.

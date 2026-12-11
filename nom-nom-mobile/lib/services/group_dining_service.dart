@@ -195,6 +195,46 @@ class GroupDiningService {
         result['confirmed'] is bool,
   );
 
+  /// Phase 3F.2B: eligibility for one card from an exact Assistant message.
+  /// The server resolves [messageId] and [generationId] from the stored
+  /// message; a response naming any other message is rejected here too.
+  Future<Map<String, dynamic>> assistantSelectionContextForMessage({
+    required String groupId,
+    required String sessionId,
+    required String messageId,
+    required String generationId,
+    required String placeId,
+    int? sessionRevision,
+  }) => _assistantCall(
+    {
+      'action': 'assistantContext',
+      'groupId': groupId,
+      'sessionId': sessionId,
+      'messageId': messageId,
+      'generationId': generationId,
+      'placeId': placeId,
+      // Lets a server without exact provenance fall back to the latest-only
+      // revision check for the latest card.
+      'sessionRevision': ?sessionRevision,
+    },
+    (result) =>
+        result['generationId'] == generationId &&
+        result['messageId'] == messageId &&
+        result['groupVersion'] is int &&
+        result['hasUnknownDietaryRequirements'] is bool &&
+        result['confirmed'] is bool,
+  );
+
+  /// Whether AI Group Selection is switched on, from the server's
+  /// authoritative feature document. Only an explicit boolean is accepted;
+  /// any other response (including an older server) is an error.
+  Future<bool> assistantSelectionFeatureEnabled() async {
+    final result = await _assistantCall({
+      'action': 'assistantFeature',
+    }, (result) => result['enabled'] is bool);
+    return result['enabled'] as bool;
+  }
+
   Future<Map<String, dynamic>> selectAssistantRestaurant(
     AssistantGroupSelectionRequest request,
   ) => _assistantCall(

@@ -217,6 +217,21 @@ export interface AssistantPagedMessage extends AssistantSessionMessage {
    * recommendation reference.
    */
   currentRecommendation?: true;
+  /**
+   * Phase 3F, only when ASSISTANT_HISTORY_REFERENCES_ENABLED, and only on
+   * recommendation messages: the Place IDs that this message recommended, in
+   * their original order and grouping, with the message's generation. Not an
+   * authorization by itself: Group Dining re-reads the stored message
+   * (Phase 3F.2B). No scores, ranks or restaurant details.
+   */
+  historicalRecommendation?:
+    | {
+      status: "available";
+      generationId: string;
+      mainPlaceIds: string[];
+      alternativePlaceIds: string[];
+    }
+    | {status: "unavailable"};
 }
 
 export type AssistantHistoryIncompleteReason =
@@ -267,6 +282,12 @@ export type AssistantTurnResponse =
     session: AssistantSessionSummary;
     recommendation: PublicRecommendationResponse;
     notices: string[];
+    /**
+     * Phase 3F.2B, only with ASSISTANT_HISTORY_REFERENCES_ENABLED and only
+     * for "recommendation": the committed message and generation, which
+     * Group Dining resolves server-side before any selection.
+     */
+    recommendationReference?: {messageId: string; generationId: string};
   }
   | {
     status: "explanation";

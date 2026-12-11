@@ -1,8 +1,8 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
-import {Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
+import {Firestore, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
-import {isRecommendationReference} from "../assistant/recommendation-reference.js";
 import {assistantFeatureEpoch} from "./assistant-feature.js";
+import {AssistantProvenanceOptions, resolveAssistantProvenance} from "./assistant-provenance.js";
 
 /**
  * A private, server-side snapshot. It contains aggregate dietary information only.
@@ -26,12 +26,14 @@ export async function readAssistantSelectionContext(
   uid: string | null,
   input: unknown,
   now = Date.now(),
+  options: AssistantProvenanceOptions = {},
 ): Promise<AssistantSelectionContext> {
-  return db.runTransaction((tx) => readAssistantSelectionContextInTransaction(db, tx, uid, input, now));
+  return db.runTransaction((tx) => readAssistantSelectionContextInTransaction(db, tx, uid, input, now, options));
 }
 
 export async function readAssistantSelectionContextInTransaction(
   db: Firestore, tx: Transaction, uid: string | null, input: unknown, now = Date.now(),
+  options: AssistantProvenanceOptions = {},
 ): Promise<AssistantSelectionContext> {
   if (!uid) throw new HttpsError("unauthenticated", "Please sign in.");
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new HttpsError("invalid-argument", "Invalid selection.");
@@ -58,16 +60,9 @@ export async function readAssistantSelectionContextInTransaction(
         !Number.isSafeInteger(generationRevision) || generationRevision < 0) {
       throw new HttpsError("failed-precondition", "Group changed or is unavailable.");
     }
-    const sessionData = sessionSnap.data();
-    const reference = sessionData?.lastRecommendation;
-    const expiresAt = sessionData?.expiresAt;
-    // A session marked for deletion is never used for a new selection.
-    const deleting = sessionData?.deletedAt !== undefined && sessionData?.deletedAt !== null;
-    if (deleting || !(expiresAt instanceof Timestamp) || expiresAt.toMillis() <= now || !isRecommendationReference(reference) ||
-        reference.generationId !== data.generationId || reference.messageId !== data.messageId ||
-        ![...reference.mainPlaceIds, ...reference.alternativePlaceIds].includes(data.placeId as string)) {
-      throw new HttpsError("failed-precondition", "Assistant recommendation is unavailable or out of date.");
-    }
+    // Exact message and generation, owned by uid, live at transaction time.
+    const provenance = await resolveAssistantProvenance(tx, sessionSnap, {generationId: data.generationId as string,
+      messageId: data.messageId as string, placeId: data.placeId as string}, options, now);
     const members = await tx.get(group.collection("members"));
     if (members.size !== g.memberCount || !members.docs.some((member) => member.id === uid)) {
       throw new HttpsError("failed-precondition", "Group membership changed.");
@@ -81,7 +76,7 @@ export async function readAssistantSelectionContextInTransaction(
       else if (requirement !== false) hasUnknownDietaryRequirements = true;
     }
     return {groupVersion: g.version, membershipRevision: g.membershipRevision ?? 0, dietaryRevision, generationRevision, activationId,
-      recommendationGenerationId: reference.generationId, recommendationMessageId: reference.messageId,
+      recommendationGenerationId: provenance.generationId, recommendationMessageId: provenance.messageId,
       halalRequired, hasUnknownDietaryRequirements};
   }
 }

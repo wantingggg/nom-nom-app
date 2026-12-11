@@ -78,6 +78,11 @@ export interface AssistantOrchestratorDependencies {
   interpretationTimeoutMs?: number;
   locationResolver?: NamedLocationResolver;
   history?: HistoryDependencies;
+  /**
+   * ASSISTANT_HISTORY_REFERENCES_ENABLED: expose Phase 3F ID-only references
+   * on load_messages_page. Off by default; never fetches details.
+   */
+  historyReferences?: boolean;
   locationResolutionTimeoutMs?: number;
   onInterpretationValidationFailure?: (
     reasonCode: AssistantInterpretationValidationReason,
@@ -463,8 +468,8 @@ function isRecommendationMessage(message: RestorableMessage, messageId: string |
  * recommendation message that the explanation recorded.
  */
 async function restoreHistoryMessage(message: RestorableMessage, prompt: string, group: RestorableMessage | undefined, context: RestoreContext): Promise<AssistantSessionMessage> {
-  const {followupReference, messageId, recommendationGenerationId, ...base} = message;
-  void messageId; void recommendationGenerationId;
+  const {followupReference, messageId, recommendationGenerationId, recommendationPlaces, ...base} = message;
+  void messageId; void recommendationGenerationId; void recommendationPlaces;
   const text = safeHistoryText(message.role, message.text);
   if (message.role !== "assistant" || message.responseKind !== "explanation") {
     return {...base, text, createdAt: message.createdAt.toISOString()};
@@ -537,6 +542,21 @@ function recommendationFor(entry: PageEntry, inPage: Map<string, PageEntry>, fet
   return earlier ? remote.message : undefined;
 }
 
+/**
+ * ID-only references for one recommendation message. Available only when the
+ * stored places carry the same generation as the message's own provenance;
+ * otherwise (legacy, pre-3F, malformed) unavailable, never reconstructed from
+ * the session's or another message's reference.
+ */
+function historicalRecommendation(message: AssistantHistoryMessage): NonNullable<AssistantPagedMessage["historicalRecommendation"]> {
+  const places = message.recommendationPlaces;
+  return places !== undefined && message.recommendationGenerationId !== undefined &&
+    places.generationId === message.recommendationGenerationId ?
+    {status: "available", generationId: places.generationId,
+      mainPlaceIds: [...places.mainPlaceIds], alternativePlaceIds: [...places.alternativePlaceIds]} :
+    {status: "unavailable"};
+}
+
 async function loadMessagePage(
   userId: string,
   request: Extract<AssistantTurnRequest, {action: "load_messages_page"}>,
@@ -574,7 +594,9 @@ async function loadMessagePage(
     const current = reference !== null && isRecommendationMessage(entry.message, reference.messageId) &&
       entry.message.recommendationGenerationId === reference.generationId;
     return {...restored, messageId: entry.message.messageId, turn: entry.turn, turnPart: entry.part,
-      orderSource: entry.source, ...(current ? {currentRecommendation: true as const} : {})};
+      orderSource: entry.source, ...(current ? {currentRecommendation: true as const} : {}),
+      ...(dependencies.historyReferences === true && isRecommendationMessage(entry.message, entry.message.messageId) ?
+        {historicalRecommendation: historicalRecommendation(entry.message)} : {})};
   });
   const stored = request.beforeTurn === undefined ? safeStoredRecommendation(session.lastRecommendation) : null;
   return {
@@ -891,7 +913,18 @@ export async function orchestrateAssistantTurn(
         now,
       },
     );
-    return {...responseWithoutSession, session: summary(committed)} as
+    // Phase 3F.2B: the exact message and generation this turn committed, so
+    // the client can later ask the server to resolve it for Group Dining.
+    // Only for "recommendation" turns, whose message stores its Place IDs.
+    const committedReference = committed.lastRecommendation;
+    const exact = dependencies.historyReferences === true &&
+      provisional.status === "recommendation" && lastRecommendation !== null &&
+      isRecommendationReference(committedReference) &&
+      committedReference.generationId === lastRecommendation.generationId &&
+      committedReference.messageId === lastRecommendation.messageId ?
+      {recommendationReference: {messageId: committedReference.messageId,
+        generationId: committedReference.generationId}} : {};
+    return {...responseWithoutSession, ...exact, session: summary(committed)} as
       AssistantTurnResponse;
   } catch (error) {
     return mapFailure(error);

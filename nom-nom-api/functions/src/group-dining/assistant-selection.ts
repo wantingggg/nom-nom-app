@@ -4,6 +4,7 @@ import {FieldValue, Firestore} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {readAssistantSelectionContext, readAssistantSelectionContextInTransaction} from "./assistant-selection-context.js";
 import {CurrentGroupPlace} from "./current-places.js";
+import {AssistantProvenanceOptions} from "./assistant-provenance.js";
 
 /**
  * Internal only: not registered with a callable until source-aware voting,
@@ -13,8 +14,9 @@ import {CurrentGroupPlace} from "./current-places.js";
 export async function selectAssistantRestaurant(
   db: Firestore, uid: string | null, input: unknown,
   details: (placeId: string, signal: AbortSignal) => Promise<CurrentGroupPlace | null>,
+  options: AssistantProvenanceOptions = {},
 ) {
-  const initial = await readAssistantSelectionContext(db, uid, input);
+  const initial = await readAssistantSelectionContext(db, uid, input, undefined, options);
   const data = input as Record<string, unknown>;
   if (typeof data.requestId !== "string" || !/^[A-Za-z0-9_-]{16,100}$/.test(data.requestId) ||
       !(data.expectedSelectionId === null || (typeof data.expectedSelectionId === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(data.expectedSelectionId)))) {
@@ -41,7 +43,7 @@ export async function selectAssistantRestaurant(
   const selectionId = randomUUID();
   const requestFingerprint = createHash("sha256").update(JSON.stringify([data.sessionId, data.generationId, data.messageId, id, data.groupVersion, data.expectedSelectionId])).digest("hex");
   return db.runTransaction(async (tx) => {
-    const context = await readAssistantSelectionContextInTransaction(db, tx, uid, input);
+    const context = await readAssistantSelectionContextInTransaction(db, tx, uid, input, undefined, options);
     const [selectionSnap, recommendationSnap, groupSnap] = await tx.getAll(selectionRef, recommendationRef, group);
     if (context.activationId !== initial.activationId || context.groupVersion !== initial.groupVersion || context.membershipRevision !== initial.membershipRevision || context.dietaryRevision !== initial.dietaryRevision || context.generationRevision !== initial.generationRevision ||
         context.halalRequired !== initial.halalRequired || context.hasUnknownDietaryRequirements !== initial.hasUnknownDietaryRequirements ||

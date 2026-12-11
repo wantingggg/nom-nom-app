@@ -21,6 +21,8 @@ A claim moves `expiresAt` to just after the run's cutoff, which puts the session
 
 The function does not call Gemini or Google Places.
 
+Phase 3F historical recommendation references (`recommendationPlaces`, Place IDs only) are stored on message documents. The purge removes them together with the messages, so they need no separate step. See `HISTORY_REFERENCES.md`.
+
 ## Configuration
 
 | Setting | Value |

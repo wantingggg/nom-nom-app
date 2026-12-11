@@ -18,6 +18,8 @@ class AssistantChatEntry {
     this.turnPart,
     this.orderSource,
     this.isCurrentRecommendation = false,
+    this.historicalRecommendation,
+    this.groupProvenance,
   });
 
   /// Stable identity for de-duplication and scroll anchoring: the server
@@ -39,6 +41,17 @@ class AssistantChatEntry {
   /// current recommendation reference.
   final bool isCurrentRecommendation;
 
+  /// Restored history only (Phase 3F): Place IDs this earlier recommendation
+  /// showed. Display only; Select for Group uses [groupProvenance], which the
+  /// server resolves (Phase 3F.2B).
+  final AssistantHistoricalRecommendation? historicalRecommendation;
+
+  /// Phase 3F.2B: the exact server message and generation these cards came
+  /// from, when the server supplied it. Lets earlier live and restored cards
+  /// ask the server to resolve them for Group Dining; null keeps the
+  /// latest-only behaviour.
+  final AssistantRecommendationProvenance? groupProvenance;
+
   AssistantChatEntry withoutCurrentRecommendation() => AssistantChatEntry(
     id: id,
     role: role,
@@ -52,6 +65,8 @@ class AssistantChatEntry {
     turn: turn,
     turnPart: turnPart,
     orderSource: orderSource,
+    historicalRecommendation: historicalRecommendation,
+    groupProvenance: groupProvenance,
   );
 }
 
@@ -384,21 +399,27 @@ class AssistantController {
     }
   }
 
-  AssistantChatEntry _restoredEntry(AssistantSessionMessage message) =>
-      AssistantChatEntry(
-        id: message.messageId ?? _localId(),
-        role: message.role,
-        text: message.text,
-        explanation: message.explanation,
-        messageId: message.messageId,
-        turn: message.turn,
-        turnPart: message.turnPart,
-        orderSource: message.orderSource,
-        isCurrentRecommendation:
-            message.currentRecommendation &&
-            message.isRecommendationMessage &&
-            !_liveRecommendationSinceLoad,
-      );
+  AssistantChatEntry _restoredEntry(AssistantSessionMessage message) {
+    final provenance = message.groupSelectionProvenance;
+    return AssistantChatEntry(
+      id: message.messageId ?? _localId(),
+      role: message.role,
+      text: message.text,
+      explanation: message.explanation,
+      messageId: message.messageId,
+      turn: message.turn,
+      turnPart: message.turnPart,
+      orderSource: message.orderSource,
+      isCurrentRecommendation:
+          message.currentRecommendation &&
+          message.isRecommendationMessage &&
+          !_liveRecommendationSinceLoad,
+      historicalRecommendation: message.historicalRecommendation,
+      // Restored pages always belong to the displayed conversation.
+      recommendationSessionId: provenance == null ? null : session?.sessionId,
+      groupProvenance: provenance,
+    );
+  }
 
   /// At most one message may carry the current-recommendation marker. If
   /// pages disagree (the reference changed between requests), none is kept.
@@ -513,6 +534,7 @@ class AssistantController {
       isError: entry.isError,
       recommendationSessionId: entry.recommendationSessionId,
       recommendationSessionRevision: entry.recommendationSessionRevision,
+      groupProvenance: entry.groupProvenance,
     );
   }
 
@@ -528,6 +550,7 @@ class AssistantController {
         recommendation: response.recommendation,
         recommendationSessionId: response.session?.sessionId,
         recommendationSessionRevision: response.session?.revision,
+        groupProvenance: response.recommendationReference,
       ),
       AssistantResponseStatus.noResults => AssistantChatEntry(
         role: 'assistant',
