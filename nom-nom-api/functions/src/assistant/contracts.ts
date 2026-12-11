@@ -165,6 +165,8 @@ export interface AssistantSessionRecord {
   createdAt: Date;
   updatedAt: Date;
   expiresAt: Date;
+  /** Set when deletion was requested; the session is never usable again. */
+  deletedAt?: Date;
 }
 
 export type AssistantTurnRequest =
@@ -248,7 +250,12 @@ export type AssistantTurnResponse =
     lastRecommendation?: PublicRecommendationResponse | null;
     recommendationRefreshRequired?: boolean;
   }
-  | {status: "session_deleted"; sessionId: string}
+  | {
+    status: "session_deleted";
+    sessionId: string;
+    /** "pending": hidden and closed; stored documents remain for cleanup. */
+    physicalDeletion: "complete" | "pending";
+  }
   | {
     status: "clarification";
     session: AssistantSessionSummary;

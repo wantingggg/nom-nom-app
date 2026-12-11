@@ -26,7 +26,8 @@ after(async () => {
   await db.terminate();
 });
 
-const base = Date.parse("2026-12-01T00:00:00Z");
+// Relative to the real clock: commits are checked against server time.
+const base = Math.floor(Date.now() / 1000) * 1000 - 10 * 86_400_000;
 const sessionRef = (sessionId: string) => db.collection("users").doc(owner).collection("assistantSessions").doc(sessionId);
 const messages = (sessionId: string): CollectionReference => sessionRef(sessionId).collection("assistantMessages");
 

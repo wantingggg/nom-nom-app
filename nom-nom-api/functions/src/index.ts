@@ -24,6 +24,7 @@ import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
 import {groupOperation} from "./group-dining/operations.js";
 import {cleanupClosedGroups} from "./group-dining/cleanup.js";
+import {cleanupExpiredAssistantSessions} from "./assistant/cleanup.js";
 import {generateGroupRecommendations, readGroupRecommendationCards,
   readGroupRecommendationStatus}
   from "./group-dining/recommendations.js";
@@ -58,6 +59,21 @@ export const cleanupClosedGroupsV1 = onSchedule(
   {region: "asia-southeast1", schedule: "every 24 hours", maxInstances: 1},
   async () => {
     await cleanupClosedGroups(firestore);
+  },
+);
+
+/**
+ * Daily Assistant session cleanup. Destructive only when
+ * ASSISTANT_SESSION_CLEANUP_MODE is exactly "delete"; otherwise a dry run
+ * that verifies candidates and logs counts without writing anything.
+ */
+export const cleanupExpiredAssistantSessionsV1 = onSchedule(
+  {region: "asia-southeast1", schedule: "every 24 hours", maxInstances: 1,
+    timeoutSeconds: 300},
+  async () => {
+    const dryRun = process.env.ASSISTANT_SESSION_CLEANUP_MODE !== "delete";
+    const report = await cleanupExpiredAssistantSessions(firestore, {dryRun});
+    logger.info("Assistant session cleanup finished", report);
   },
 );
 
@@ -419,7 +435,8 @@ export const assistantTurnV1 = onCall(
         placesApiKey.value(),
         globalThis.fetch,
       );
-      return await orchestrateAssistantTurn(request.auth.uid, request.data, {
+      const uid = request.auth.uid;
+      const response = await orchestrateAssistantTurn(uid, request.data, {
         transport: new VertexAssistantInterpretationTransport({
           projectId,
           onDiagnostic: logAssistantDiagnostic,
@@ -452,6 +469,12 @@ export const assistantTurnV1 = onCall(
           halalVerificationRepository: halalVerifications,
         },
       });
+      if (response.status === "session_deleted" &&
+          response.physicalDeletion === "pending") {
+        // Hidden and closed to writes; stored documents await cleanup.
+        logger.warn("Assistant chat deletion is pending physical cleanup");
+      }
+      return response;
     } catch (error) {
       if (error instanceof AssistantRequestValidationError) {
         throw new HttpsError("invalid-argument", error.message);

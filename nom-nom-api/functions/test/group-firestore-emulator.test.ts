@@ -1363,3 +1363,38 @@ test("assistant context is host-only and tied to the current displayed turn", {s
   await assert.rejects(assistantVotingOperation(db, uid, {...request, sessionRevision: 9}, true, details), {code: "unavailable"});
   await enableAssistant();
 });
+
+test("a chat marked for deletion cannot start a new selection; confirmed selections are kept", {skip: !emulatorEnabled}, async () => {
+  await enableAssistant();
+  const uid = "assistant-deleting-host";
+  const ref = {kind: "recommendation_reference", version: 1, generationId: "generation-id", messageId: "message-id", mainPlaceIds: ["place-alpha"], alternativePlaceIds: []};
+  const session = db.collection("users").doc(uid).collection("assistantSessions").doc("session-id");
+  await session.set({lastRecommendation: ref, expiresAt: Timestamp.fromMillis(Date.now() + 60000)});
+  const details = async (placeId: string) => ({placeId, name: "Cafe", address: null, latitude: 3, longitude: 101, types: ["halal_restaurant"], rating: null, googleMapsUri: null, photos: [], halalStatus: "google_listed_halal" as const});
+  const openGroup = async () => {
+    const group = db.collection("groups").doc();
+    await group.set({status: "open", hostUid: uid, version: 1, memberCount: 2, membershipRevision: 1, allReady: false});
+    for (const member of [uid, "assistant-deleting-guest"]) await group.collection("members").doc(member).set({ready: false});
+    await group.collection("privatePreferences").doc(uid).set(prefs);
+    return group;
+  };
+  const input = (groupId: string, requestId: string) => ({action: "selectAssistant", groupId, sessionId: "session-id", generationId: "generation-id", messageId: "message-id", placeId: "place-alpha", groupVersion: 1, expectedSelectionId: null, requestId});
+
+  const confirmedGroup = await openGroup();
+  const confirmed = await selectAssistantRestaurant(db, uid, input(confirmedGroup.id, "deleting-request-00001"), details);
+  const voting = confirmedGroup.collection("voting").doc("current");
+  await voting.update({state: "confirmed"});
+  const selectionBefore = (await voting.get()).data();
+
+  // Marker only (not yet expired): no new selection from this chat.
+  await session.update({deletedAt: Timestamp.now()});
+  const freshGroup = await openGroup();
+  await assert.rejects(selectAssistantRestaurant(db, uid, input(freshGroup.id, "deleting-request-00002"), details), {code: "failed-precondition"});
+  await assert.rejects(readAssistantSelectionContext(db, uid, input(freshGroup.id, "deleting-request-00003")), {code: "failed-precondition"});
+  assert.equal((await freshGroup.collection("voting").doc("current").get()).exists, false);
+
+  // Full deletion of the chat leaves the existing confirmed selection untouched.
+  await db.recursiveDelete(session);
+  assert.deepEqual((await voting.get()).data(), selectionBefore);
+  assert.equal((await voting.get()).get("selectionId"), confirmed.selectionId);
+});

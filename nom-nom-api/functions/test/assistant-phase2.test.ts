@@ -5,6 +5,7 @@ import {
   AssistantInterpretation,
   AssistantSessionCommit,
   AssistantSessionConflictError,
+  AssistantSessionDeletion,
   AssistantSessionRecord,
   AssistantSessionRepository,
   AssistantTurnFailure,
@@ -485,10 +486,10 @@ class MemorySessions implements AssistantSessionRepository {
     return structuredClone(this.value);
   }
 
-  async delete(): Promise<boolean> {
-    if (this.value === null) return false;
+  async delete(): Promise<AssistantSessionDeletion> {
+    if (this.value === null) return "not_found";
     this.value = null;
-    return true;
+    return "complete";
   }
 
   // Message paging is exercised against the real repository in the emulator tests.
@@ -1415,7 +1416,7 @@ test("user-controlled deletion removes the authenticated user's session", async 
   const response = await orchestrateAssistantTurn("user-1", {
     action: "delete_session", sessionId,
   }, setup.dependencies);
-  assert.deepEqual(response, {status: "session_deleted", sessionId});
+  assert.deepEqual(response, {status: "session_deleted", sessionId, physicalDeletion: "complete"});
   assert.equal(setup.sessions.value, null);
 });
 

@@ -34,6 +34,7 @@ import {
   AssistantSessionNotFoundError,
   AssistantSessionRepository,
   AssistantStoredMessage,
+  isSessionAvailable,
   isStoredFollowupReference,
   InvalidSessionCursorError,
   decodeSessionCursor,
@@ -543,7 +544,7 @@ async function loadMessagePage(
   now: Date,
 ): Promise<AssistantTurnResponse> {
   const session = await dependencies.sessions.load(userId, request.sessionId);
-  if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+  if (session === null || !isSessionAvailable(session, now)) {
     throw new AssistantSessionNotFoundError();
   }
   const plan = planHistoryPage(session.revision, session.messageSequenceStartRevision, request.beforeTurn);
@@ -613,13 +614,13 @@ export async function orchestrateAssistantTurn(
     return {
       status: "session_list",
       sessions: sessions
-        .filter((session) => session.expiresAt.getTime() > now.getTime())
+        .filter((session) => isSessionAvailable(session, now))
         .map(summary),
     };
   }
   if (request.action === "resume_chat") {
     const session = await dependencies.sessions.load(userId, request.sessionId);
-    if (session === null || session.expiresAt.getTime() <= now.getTime()) {
+    if (session === null || !isSessionAvailable(session, now)) {
       throw new AssistantSessionNotFoundError();
     }
     const savedSession = session;
@@ -650,14 +651,15 @@ export async function orchestrateAssistantTurn(
     return loadMessagePage(userId, request, dependencies, now);
   }
   if (request.action === "delete_session") {
-    const deleted = await dependencies.sessions.delete(userId, request.sessionId);
-    if (!deleted) throw new AssistantSessionNotFoundError();
-    return {status: "session_deleted", sessionId: request.sessionId};
+    // Explicit deletion stays available for expired chats too.
+    const deletion = await dependencies.sessions.delete(userId, request.sessionId, now);
+    if (deletion === "not_found") throw new AssistantSessionNotFoundError();
+    return {status: "session_deleted", sessionId: request.sessionId, physicalDeletion: deletion};
   }
 
   try {
     const loadedSession = await dependencies.sessions.load(userId, request.sessionId);
-    if (loadedSession === null || loadedSession.expiresAt.getTime() <= now.getTime()) {
+    if (loadedSession === null || !isSessionAvailable(loadedSession, now)) {
       throw new AssistantSessionNotFoundError();
     }
     const stored = safeStoredRecommendation(loadedSession.lastRecommendation);

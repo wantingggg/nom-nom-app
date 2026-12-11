@@ -21,6 +21,71 @@ export const ASSISTANT_SESSION_RETENTION_DAYS = 30;
 export class AssistantSessionNotFoundError extends Error {}
 export class AssistantSessionConflictError extends Error {}
 
+/**
+ * Outcome of a user-requested deletion. "pending" means the session is
+ * logically deleted (marked, hidden and closed to writes) but some documents
+ * are still stored; a repeated request or the scheduled cleanup finishes it.
+ */
+export type AssistantSessionDeletion = "not_found" | "complete" | "pending";
+
+/** A session is usable only before it expires and before deletion was requested. */
+export function isSessionAvailable(
+  session: Pick<AssistantSessionRecord, "expiresAt" | "deletedAt">,
+  now: Date,
+): boolean {
+  return session.deletedAt === undefined && session.expiresAt.getTime() > now.getTime();
+}
+
+/**
+ * Current time for a decision made inside a transaction: the later of the
+ * server's read time for [snapshot] and [requestTime], so a slow request can
+ * never act on a session that has expired meanwhile.
+ */
+export function transactionTime(snapshot: unknown, requestTime: Date): Date {
+  const readTime = (snapshot as {readTime?: unknown}).readTime;
+  const server = readTime instanceof Timestamp ? readTime.toMillis() : Date.now();
+  return new Date(Math.max(server, requestTime.getTime()));
+}
+
+/** Deletes one subcollection; injectable so tests can simulate failures. */
+export type DeleteCollection = (collection: FirebaseFirestore.CollectionReference) => Promise<unknown>;
+
+/** True when stored session data carries a deletion marker (any value). */
+export function hasDeletionMarker(data: Record<string, unknown> | undefined): boolean {
+  return data?.deletedAt !== undefined && data?.deletedAt !== null;
+}
+
+/**
+ * Physically deletes a session that is already marked for deletion: every
+ * subcollection first, then the parent in a transaction that confirms it is
+ * still marked and has no messages left. Shared by manual deletion and the
+ * scheduled cleanup. Never throws; "pending" keeps the marked parent so a
+ * later attempt can finish. Safe to run repeatedly or concurrently.
+ */
+export async function purgeMarkedSession(
+  firestore: Firestore,
+  ref: FirebaseFirestore.DocumentReference,
+  deleteCollection: DeleteCollection,
+): Promise<"complete" | "pending"> {
+  try {
+    for (const collection of await ref.listCollections()) {
+      await deleteCollection(collection);
+    }
+    const removed = await firestore.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) return true;
+      if (!hasDeletionMarker(snapshot.data())) return false;
+      const remaining = await tx.get(ref.collection("assistantMessages").limit(1));
+      if (!remaining.empty) return false;
+      tx.delete(ref);
+      return true;
+    });
+    return removed ? "complete" : "pending";
+  } catch (_) {
+    return "pending";
+  }
+}
+
 export interface StoredFollowupReference {
   placeId: string;
   generationId: string;
@@ -70,7 +135,7 @@ export interface AssistantSessionRepository {
     value: AssistantSessionCommit,
   ): Promise<AssistantSessionRecord>;
   rename(userId: string, sessionId: string, title: string, now: Date): Promise<AssistantSessionRecord>;
-  delete(userId: string, sessionId: string): Promise<boolean>;
+  delete(userId: string, sessionId: string, now: Date): Promise<AssistantSessionDeletion>;
   loadTurnRange(userId: string, sessionId: string, fromTurn: number, toTurn: number): Promise<AssistantHistoryPage>;
   loadLegacySegment(userId: string, sessionId: string, legacyTurns: number): Promise<AssistantHistoryPage>;
   /** Point reads inside the given session only; missing or malformed documents are omitted. */
@@ -109,6 +174,9 @@ function record(
     createdAt: date(value.createdAt, "createdAt"),
     updatedAt: date(value.updatedAt, "updatedAt"),
     expiresAt: date(value.expiresAt, "expiresAt"),
+    // Any stored marker counts, even a malformed one: fail closed.
+    ...(value.deletedAt !== undefined && value.deletedAt !== null ? {deletedAt: value.deletedAt instanceof Timestamp ?
+      value.deletedAt.toDate() : value.deletedAt instanceof Date ? value.deletedAt : new Date(0)} : {}),
   };
 }
 
@@ -193,7 +261,10 @@ export function decodeSessionCursor(value: string): SessionCursor {
 /** Firestore persistence scoped below the authenticated user's document. */
 export class FirestoreAssistantSessionRepository implements
   AssistantSessionRepository {
-  constructor(private readonly firestore: Firestore) {}
+  constructor(
+    private readonly firestore: Firestore,
+    private readonly deleteCollection: DeleteCollection = (collection) => firestore.recursiveDelete(collection),
+  ) {}
 
   private sessions(userId: string) {
     return this.firestore.collection("users").doc(userId)
@@ -255,7 +326,7 @@ export class FirestoreAssistantSessionRepository implements
         const candidate: SessionCursor = {seconds: data.updatedAt.seconds, nanos: data.updatedAt.nanoseconds, id: doc.id};
         scanned++;
         const session = record(doc.id, data);
-        if (session.expiresAt.getTime() > now.getTime()) {
+        if (isSessionAvailable(session, now)) {
           if (sessions.length === 20) return {sessions, nextCursor: encodeSessionCursor(lastReturned!)};
           sessions.push(session);
           lastReturned = candidate;
@@ -391,6 +462,10 @@ export class FirestoreAssistantSessionRepository implements
       if (!snapshot.exists) throw new AssistantSessionNotFoundError();
       const persisted = snapshot.data() ?? {};
       const current = record(sessionId, persisted);
+      // A delayed response must not revive an expired or deleting conversation.
+      if (!isSessionAvailable(current, transactionTime(snapshot, value.now))) {
+        throw new AssistantSessionNotFoundError();
+      }
       const boundary = persisted.messageSequenceStartRevision;
       if (boundary !== undefined && (!Number.isSafeInteger(boundary) || (boundary as number) < 1 || (boundary as number) > current.revision)) {
         throw new AssistantSessionConflictError("Message ordering boundary is invalid.");
@@ -465,17 +540,40 @@ export class FirestoreAssistantSessionRepository implements
       const snapshot = await tx.get(ref);
       if (!snapshot.exists) throw new AssistantSessionNotFoundError();
       const current = record(sessionId, snapshot.data() ?? {});
-      if (current.expiresAt.getTime() <= now.getTime()) throw new AssistantSessionNotFoundError();
+      if (!isSessionAvailable(current, transactionTime(snapshot, now))) throw new AssistantSessionNotFoundError();
       tx.update(ref, {title});
       return {...current, title};
     });
   }
 
-  async delete(userId: string, sessionId: string): Promise<boolean> {
+  /**
+   * Deletes a conversation in three steps, each safe to repeat:
+   * 1. Mark: a transaction sets `deletedAt` and moves `expiresAt` no later
+   *    than now. From here every read, rename, commit and Group Dining
+   *    selection treats the session as gone. Commits read the same document
+   *    inside their transaction, so any commit either finished before the
+   *    mark (its messages are deleted in step 2) or is rejected.
+   * 2. Delete every subcollection of the session.
+   * 3. Delete the parent, in a transaction that confirms it is still marked
+   *    and has no messages left.
+   * If step 2 or 3 fails the marked parent is kept, so a repeated request or
+   * the scheduled cleanup can finish; the result is then "pending".
+   */
+  async delete(userId: string, sessionId: string, now: Date): Promise<AssistantSessionDeletion> {
     const ref = this.sessions(userId).doc(sessionId);
-    const snapshot = await ref.get();
-    if (!snapshot.exists) return false;
-    await this.firestore.recursiveDelete(ref);
-    return true;
+    const marked = await this.firestore.runTransaction(async (tx) => {
+      const snapshot = await tx.get(ref);
+      if (!snapshot.exists) return false;
+      const data = snapshot.data() ?? {};
+      if (!hasDeletionMarker(data)) {
+        const at = transactionTime(snapshot, now);
+        const expiresAt = data.expiresAt instanceof Timestamp && data.expiresAt.toMillis() < at.getTime() ?
+          data.expiresAt : Timestamp.fromDate(at);
+        tx.update(ref, {deletedAt: Timestamp.fromDate(at), expiresAt});
+      }
+      return true;
+    });
+    if (!marked) return "not_found";
+    return purgeMarkedSession(this.firestore, ref, this.deleteCollection);
   }
 }

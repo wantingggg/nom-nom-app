@@ -61,7 +61,9 @@ export async function readAssistantSelectionContextInTransaction(
     const sessionData = sessionSnap.data();
     const reference = sessionData?.lastRecommendation;
     const expiresAt = sessionData?.expiresAt;
-    if (!(expiresAt instanceof Timestamp) || expiresAt.toMillis() <= now || !isRecommendationReference(reference) ||
+    // A session marked for deletion is never used for a new selection.
+    const deleting = sessionData?.deletedAt !== undefined && sessionData?.deletedAt !== null;
+    if (deleting || !(expiresAt instanceof Timestamp) || expiresAt.toMillis() <= now || !isRecommendationReference(reference) ||
         reference.generationId !== data.generationId || reference.messageId !== data.messageId ||
         ![...reference.mainPlaceIds, ...reference.alternativePlaceIds].includes(data.placeId as string)) {
       throw new HttpsError("failed-precondition", "Assistant recommendation is unavailable or out of date.");

@@ -4,7 +4,7 @@ import {test} from "node:test";
 import {PublicRecommendationResponse} from "../src/recommendation/index.js";
 import {createRecommendationReference, isRecommendationReference} from "../src/assistant/recommendation-reference.js";
 import {safeStoredRecommendation} from "../src/assistant/stored-safety.js";
-import {Firestore} from "firebase-admin/firestore";
+import {Firestore, Timestamp} from "firebase-admin/firestore";
 import {FirestoreAssistantSessionRepository} from "../src/assistant/session-repository.js";
 
 test("reference keeps only ordered place IDs and generated identifiers", () => {
@@ -25,7 +25,7 @@ test("reference keeps only ordered place IDs and generated identifiers", () => {
 test("Firestore writer associates a new reference once and preserves it across turns", async () => {
   const now = new Date("2026-11-20T00:00:00Z");
   let stored: Record<string, unknown> = {revision: 0, state: {}, lastRecommendation: null,
-    createdAt: now, updatedAt: now, expiresAt: now};
+    createdAt: now, updatedAt: now, expiresAt: new Date(now.getTime() + 86_400_000)};
   let counter = 0;
   const writes: Array<{id: string; value: Record<string, unknown>}> = [];
   const messages = {doc: (id?: string) => ({id: id ?? `generated-${++counter}`})};
@@ -33,7 +33,7 @@ test("Firestore writer associates a new reference once and preserves it across t
   const firestore = {
     collection: () => ({doc: () => ({collection: () => ({doc: () => session})})}),
     runTransaction: async (run: (transaction: unknown) => Promise<unknown>) => run({
-      get: async () => ({exists: true, data: () => stored}),
+      get: async () => ({exists: true, data: () => stored, readTime: Timestamp.fromDate(now)}),
       update: (_ref: unknown, value: Record<string, unknown>) => {
         stored = {...stored, ...value};
       },

@@ -21,7 +21,8 @@ const emulator = process.env.FIRESTORE_EMULATOR_HOST;
 const skip = !emulator;
 const owner = `message-page-test-${process.pid}`;
 const intruder = `message-page-intruder-${process.pid}`;
-const base = Date.parse("2026-12-01T00:00:00Z");
+// Relative to the real clock: commits are checked against server time.
+const base = Math.floor(Date.now() / 1000) * 1000 - 10 * 86_400_000;
 const now = new Date(base + 86_400_000);
 let db: Firestore;
 let repository: FirestoreAssistantSessionRepository;
