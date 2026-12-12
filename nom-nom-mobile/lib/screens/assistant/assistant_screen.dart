@@ -1429,8 +1429,8 @@ class _HistoricalRecommendationSectionState
           const Padding(
             padding: EdgeInsets.only(bottom: 8),
             child: Text(
-              'Earlier recommendations · ranks show the original order; '
-              'restaurant details are current.',
+              'Earlier recommendations · ranks show Nom Nom\'s original '
+              'recommendation order; restaurant details are current.',
               style: _caption,
             ),
           ),

@@ -494,7 +494,10 @@ void main() {
         await tester.pump();
         expect(details.requests, ids('jp', 5));
         expect(
-          find.textContaining('ranks show the original order'),
+          find.text(
+            'Earlier recommendations · ranks show Nom Nom\'s original '
+            'recommendation order; restaurant details are current.',
+          ),
           findsOneWidget,
         );
         for (var i = 1; i <= 5; i++) {

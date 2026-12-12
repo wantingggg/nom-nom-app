@@ -77,7 +77,7 @@ Behind the same flag, Group Dining may select a restaurant from any valid earlie
 
 - **Priority-conflict turns** do not store message references, so only their latest version (through the session's current reference) can be selected for a group.
 - **Feature-state changes** reach earlier and restored cards only on the next activation or refresh, or when a tap is refused with `unavailable`; there is no listener on `systemConfig`, which clients cannot read.
-- **Deployment.** Earlier and restored cards need the `assistantFeature` action: against an older backend the feature state is unknown and they show no menu. `groupVotingV1`, `assistantTurnV1` and `restaurantDetails` should be deployed together, with `ASSISTANT_HISTORY_REFERENCES_ENABLED` set consistently.
+- **Deployment.** Earlier and restored cards need the `assistantFeature` action: against an older backend the feature state is unknown and they show no menu. `groupVotingV1`, `assistantTurnV1` and `restaurantDetails` should be deployed together, with `ASSISTANT_HISTORY_REFERENCES_ENABLED` set consistently. Follow the controlled cutover in `RETENTION_CLEANUP.md`: pinned Firebase CLI 15.23.0, the IAM fence verified after the deploy, and optional deletion of the old revisions before public access returns. Leave the current AI Group Selection switch (`systemConfig/groupAssistantSelection`) unchanged during the cutover; toggling it issues a new `activationId`, which makes confirmed Assistant selections stale.
 
 ## Security
 
@@ -107,4 +107,30 @@ No Firestore TTL is used on `assistantMessages`, so active conversations keep th
   - Whether stored membership, order and grouping of Place IDs count as "content based on Google Maps Content" (§3.2.3(c)) is not addressed by the published text.
 - **Interim position.** Lists are presented as Nom Nom's recommendations. Google data is shown fresh and unaltered, with attribution. No scores, ranks or Google content are persisted.
 - **Phase 3F.2B.** Selecting from an earlier response also relies on these stored Place IDs. It stores nothing new (no restaurant snapshots, scores or explanations) and validates fresh details before any selection, but it is covered by the same open questions.
-- **Status.** The feature, including Phase 3F.2B, stays disabled in production until the outstanding policy decision is made. Formal confirmation can only come from Google.
+- **Assessment (2026-12-12).** The committed implementation was checked against the Terms of Service (last modified 26 Aug 2026), the Service Specific Terms (9 Dec 2026), the Places API policies (9 Dec 2026) and the Place IDs guide (19 Nov 2026). This is an interpretation of the published terms, not legal advice or Google approval.
+  - **Explicitly permitted:**
+    - storing Place IDs (Service Specific Terms §A.3; Places policies: "store place ID values indefinitely")
+    - fetching fresh details when the user interacts, which the Places policies recommend: "Store exempt identifiers such as the place ID to fetch fresh details when a user interacts with a place"
+    - showing Places content without a map, with attribution (§15.1)
+    - treating `NOT_FOUND` as a possibly obsolete ID (Place IDs guide). The 30-day session retention keeps IDs far below the guide's 12-month refresh recommendation.
+  - **Explicit restrictions, and how they are met:**
+    - No other Google Maps content is stored: no names, addresses, ratings, coordinates, photos, Match percentages, scores, snapshots or explanations (§3.2.3(b)).
+    - No coordinates are stored at all (§15.3).
+    - Attribution stays on every historical card.
+    - A Group Dining selection stores only the chosen `placeId`, after fresh validation.
+  - **Remaining interpretive uncertainty:**
+    - Whether the stored membership, order and main/alternative grouping count as "content based on Google Maps Content" (§3.2.3(c)). Google's examples all concern deriving geographic data, and the order is Nom Nom's own ranking rather than Google's search order.
+    - Whether historical Rank labels engage §3.2.3(g). They show positions in Nom Nom's own earlier list, and the caption now reads "ranks show Nom Nom's original recommendation order". Both questions are judged low risk but are not settled by the text.
+  - **Concerns that already existed:** these are app-wide and predate Phase 3F. They are not introduced by it:
+    - re-ranking and filtering Google results under §3.2.3(g)
+    - the recommended disclosure of ranking factors
+    - public Terms of Use and a Privacy Policy that incorporate Google's
+    - attribution across all screens
+    - §3.2.3(c)(vii), which bars using Google Maps Content to train, test or validate AI models
+  - Google support states that it cannot give legal advice or grant exceptions, so formal confirmation would need legal counsel or Google Sales.
+- **Decision.** The project owner accepted this assessment for the narrow design above and decided to activate the feature, in three steps:
+  1. Deploy with `ASSISTANT_HISTORY_REFERENCES_ENABLED` unset, following the controlled cutover in `RETENTION_CLEANUP.md`.
+  2. Complete the baseline smoke tests.
+  3. As a separate step, set the flag to `true` on both `assistantTurnV1` and `groupVotingV1` together.
+
+  The design must stay ID-only (ordered Place IDs, main/alternative grouping, fresh on-demand details, unchanged Group Dining authorization). Any change that stores more Google content needs a new assessment. Turning the flag off on both functions again stops storing new references, and stops stored references from authorizing group selection.

@@ -70,7 +70,7 @@ Example: 200 expired sessions a month × 15 turns ≈ 7,000 reads, 200 writes an
 
 ## Controlled deployment and rollback (future; requires approval)
 
-This is an operational procedure for a planned maintenance window. It is modelled on the Group Dining cutover: pause the incompatible path, drain old writers as far as the platform allows, release, then enable destructive cleanup in a separate step. It adds no new code or infrastructure. It reduces mixed-revision risk but does not eliminate it. The operator must accept the residual risk below before step 5.
+This is an operational procedure for a planned maintenance window. It is modelled on the Group Dining cutover: pause the incompatible path, drain old writers as far as the platform allows, release, then enable destructive cleanup in a separate step. It adds no new code or infrastructure. An optional, separately approved step deletes the old revisions before public access returns. The procedure reduces mixed-revision risk substantially, but it does not guarantee zero overlap. The operator must accept the residual risk below before step 5.
 
 Every production observation and check here belongs to the separately approved **production deployment preflight**. None of them is needed for local sign-off.
 
@@ -86,90 +86,190 @@ Production `assistantTurnV1` and `groupVotingV1` run code from before Phase 3C/3
 | Old manual delete (`recursiveDelete` of the parent) while a new commit runs | The pre-Phase-3D.2 race: the new commit's messages can be left as **orphans** under a deleted parent. These are invisible, and nothing currently cleans them up. |
 | Old `groupVotingV1` selection from a marked session | Usually rejected, because marking sets `expiresAt` to no later than now. But if an old commit pushed `expiresAt` (second row), a group selection could be made from a chat the user deleted. |
 
-**New manual deletion is destructive as soon as the new `assistantTurnV1` serves traffic,** not only once the scheduled cleanup is enabled. So both paths depend on the fence and drain below.
+**New manual deletion is destructive as soon as the new `assistantTurnV1` serves traffic,** not only once the scheduled cleanup is enabled. So both paths depend on the fence, drain and verification steps below.
 
-### Production state observed (read-only, 2026-12-11)
+### Production state observed (read-only)
 
-- `assistantturnv1`: 100% traffic to `assistantturnv1-00015-way`, no revision tags, 45 s timeout, max 3 instances, service-level invoker `allUsers`.
-- `groupvotingv1`: 100% traffic to `groupvotingv1-00004-hit`, no revision tags, 60 s timeout, service-level invoker `allUsers`.
-- No TTL policies and no collection-group index on `assistantSessions.expiresAt`.
+**2026-12-11 (Codex Phase 3H.1C evidence, `manifest.json`).** Serving revisions and settings:
 
-This is a snapshot only. The invoker IAM check setting, project-level bindings and alternative routes were **not** checked. All of these are preflight items.
+| Service | Serving revision | Timeout | Max instances | Flags |
+|---|---|---|---|---|
+| `assistantturnv1` | `assistantturnv1-00015-way` | 45 s | 3 | none set |
+| `groupvotingv1` | `groupvotingv1-00004-hit` | 60 s | — | the three `GROUP_*` flags are `true` |
+| `restaurantdetails` | `restaurantdetails-00004-wam` | 10 s | 3 | none set |
+
+- `ASSISTANT_HISTORY_REFERENCES_ENABLED` and `ASSISTANT_SESSION_CLEANUP_MODE` are unset everywhere.
+- No TTL policies, and no collection-group index on `assistantSessions.expiresAt`.
+
+**2026-12-12 (focused fence preflight; read-only, nothing changed).**
+
+- **Invoker IAM check is enabled** on both services: there is no `invoker-iam-disabled` annotation, and the v2 API's `invokerIamDisabled` is unset. Removing `allUsers` therefore fences them.
+- **Effective invokers.**
+  - Service level: the only `roles/run.invoker` member on `assistantturnv1`, `groupvotingv1` and `restaurantdetails` is `allUsers`.
+  - Project level: no `allUsers` or `allAuthenticatedUsers`, and the custom roles grant no Run, Functions or IAM permissions. `get-ancestors` shows no folder or organization, so nothing is inherited.
+  - Privileged identities that can still invoke a fenced service:
+    - the project owner
+    - three service accounts with `roles/editor`: the default compute account, the App Engine default account, and the Google APIs service agent
+    - `firebase-adminsdk-fbsvc`, through project-wide `roles/iam.serviceAccountTokenCreator`
+
+    No service account has a user-managed key.
+- **Routes.**
+  - Each service answers on three URLs, all with the same IAM: the `cloudfunctions.net` URL, `<service>-34100791186.asia-southeast1.run.app`, and `<service>-32mixc6kfq-as.a.run.app`.
+  - Ingress is `all`, 100% of traffic goes to `LATEST`, and there are no revision tags.
+  - The only Cloud Scheduler job targets `cleanupclosedgroupsv1`, as the compute account; none were found in the other locations checked.
+  - There are no Pub/Sub topics or subscriptions and no Eventarc triggers.
+  - The Hosting site `nom-nom-cp2` has no releases, and its `live` channel has no rewrites.
+  - The API Gateway, Compute Engine (load balancers) and Cloud Tasks APIs are disabled. This is **not** taken as proof that no such front end exists: one could live in another project.
+  - **The real control is IAM.** A front end without a Google identity, such as Hosting or a load balancer without IAP, gets the same `403` as the app. A front end with an identity must appear as an invoker principal above. No function calls another function: the only outbound `fetch` calls go to Google Places.
+- **Firestore Rules.** The live `cloud.firestore` release (ruleset `e228d567-d344-42e7-8217-0e70535a300f`, released 2026-12-09) is byte-identical to `firestore.group-phase1.rules`. Only `(default)` exists.
+  - Clients can write only their own `users/{uid}` document. `assistantSessions`, `assistantMessages`, `voting` and `systemConfig` are not client-writable.
+  - So Firestore offers no client route to the data this cutover protects.
+- **CPU allocation.** Both services use request-based CPU: `cpuIdle: true`, which means CPU is throttled outside requests. Work left running after a request ends barely progresses. It can speed up again only if that instance receives another request, and it stops when the instance shuts down.
+- **Revisions present** (all predate Phases 3C/3D, so all are incompatible):
+  - `assistantturnv1-00001-zev` … `assistantturnv1-00015-way`: 15 revisions
+  - `groupvotingv1-00001-zoj`, `-00002-hek` and `-00004-hit`
+- **Instance count.** `run.googleapis.com/container/instance_count` showed no instances for either service in the hour before the check. The query works, and steps 4 and 7 use it.
+
+### Firebase CLI behaviour (pinned to 15.23.0)
+
+This was established from the local CLI source (`lib/deploy/functions/release/fabricator.js`) with `firebase-functions` 7.4.0, where `onCall` produces a `callableTrigger` endpoint:
+
+- **Creating a callable function** sets `allUsers` as invoker.
+- **Updating a callable function** sets no invoker, so the fence on `assistantTurnV1` and `groupVotingV1` should survive the deploy. `restaurantDetails` is unaffected.
+- **Creating a scheduled function** sets the runtime service account as its only invoker. This applies to the new `cleanupExpiredAssistantSessionsV1`.
+
+Other CLI versions may behave differently. Step 6 therefore checks the policy and does not rely on this.
 
 ### Procedure
 
-All commands use `--project=nom-nom-cp2 --region=asia-southeast1` (`--location` for Scheduler). Cloud Run service names are the lowercase function names. `<url>` means both the `run.app` service URL and the `cloudfunctions.net` function URL.
+All commands use `--project=nom-nom-cp2 --region=asia-southeast1` (`--location` for Scheduler). Cloud Run service names are the lowercase function names. `<url>` means **each** of the three URLs listed above. Record the time and output of every step.
 
-0. **Preflight (before the window)**
+0. **Preflight (before the window).**
    - Run the full backend emulator suite serially and get a passing result.
-   - Create the collection-group index (above) and wait until it is **Enabled**. It is additive and safe ahead of time.
-   - Make sure `ASSISTANT_SESSION_CLEANUP_MODE` is **not** set in `functions/.env.nom-nom-cp2`.
-   - Announce a maintenance window, during which the Assistant and Group Dining selection are unavailable. Coordinate testers so nobody uses the app during it.
-   - **Confirm the fence can work** for `assistantturnv1` and `groupvotingv1`:
-     - The Cloud Run **invoker IAM check is enabled**: `gcloud run services describe <service> --format="value(metadata.annotations)"` must not show `run.googleapis.com/invoker-iam-disabled: 'true'`. If it is disabled, removing `allUsers` blocks nothing, so **stop**. A different fence then needs its own approval.
-     - **Effective invokers:** list the service policy (`gcloud run services get-iam-policy <service>`) and the project policy (`gcloud projects get-iam-policy nom-nom-cp2`). Look for `allUsers` or `allAuthenticatedUsers` on `roles/run.invoker`, `roles/run.servicesInvoker`, or broader roles granted to them. App users authenticate with Firebase, not Google IAM, so only these public principals let app traffic through. Named service accounts and project owners can still invoke the service; that's acceptable because they are operator-controlled.
-     - **Alternative routes:** no revision tags (step 2), and no Firebase Hosting rewrite, API Gateway or load balancer pointing at these services. The repo's `firebase.json` configures no Hosting; confirm in the console. Check the ingress setting so you know which URLs are reachable.
-1. **Baseline rejection check.** Before fencing, an unauthenticated request should reach the function: `curl -s -o /dev/null -w "%{http_code}\n" -X POST <url> -H "Content-Type: application/json" -d '{"data":{}}'` should return the callable's own `401`. That confirms the request reaches the code.
-2. **Record and check routing.** For each service, run `gcloud run services describe <service> --format="yaml(status.traffic,status.url)"` and `gcloud run revisions list --service=<service>`. Confirm 100% of traffic goes to one revision and that **no revision tags exist**, since a tag gives an old revision its own URL. Remove any tag (`gcloud run services update-traffic <service> --remove-tags=<tag>`). Record the revision names.
-3. **Fence and prove rejection.** For both services, run `gcloud run services remove-iam-policy-binding <service> --member=allUsers --role=roles/run.invoker`. IAM changes can take several minutes to propagate. Repeat the step-1 request against every `<url>` until all return the platform's `403`, then once more about 2 minutes later. **Do not continue until every route rejects.**
-4. **Drain, as a safeguard.** In Cloud Monitoring, wait until each service shows no requests for at least **5 minutes** (well past the 45 s and 60 s timeouts), and the old revisions' instance count falls to 0 if possible. Check the logs for no new entries from the old revisions. This is **not proof** that old executions have finished. Cloud Run may keep a container running, and its code processing, after a request times out or the client disconnects, until the instance is shut down.
-5. **Approve and deploy.** The operator records acceptance of the residual risk below. Then, with the cleanup mode unset, run `firebase deploy --only functions:assistantTurnV1,functions:groupVotingV1,functions:cleanupExpiredAssistantSessionsV1 --project nom-nom-cp2`.
-   - **Expect the deploy to end the fence.** Firebase applies public invoker access to callable functions on deploy, so the new revisions are probably publicly reachable as soon as the deploy completes, before step 6. That's intended, because the new code is compatible. But from here the fence is no longer continuous, and the overlap protection rests on steps 3 and 4 having stopped the old revisions' traffic.
-6. **Verify immediately.** Repeat step 2: 100% of traffic to the new revisions, no tags, no traffic to the recorded old revisions. Repeat step 1: the request should return `401` from the new code. **If routing is wrong, re-fence at once** (step 3) and stop.
-7. **Smoke test** with a dedicated test account:
+   - Create the collection-group index (above) and wait until it is **Enabled**. It is additive and safe to do early.
+   - Make sure `ASSISTANT_SESSION_CLEANUP_MODE` is **not** set in `functions/.env.nom-nom-cp2`. The deploy must keep the 2026-12-11 flag values; this cutover changes no flag.
+   - **Pin the CLI:** `firebase --version` must print `15.23.0`. Otherwise use `npx --yes firebase-tools@15.23.0` for every Firebase command below.
+   - **Leave AI Group Selection as it is.** Do not run `assistant-feature-admin.cjs` or edit `systemConfig/groupAssistantSelection`. Disabling and re-enabling it issues a new `activationId`, which makes confirmed Assistant selections stale.
+   - Repeat the 2026-12-12 checks if more than a few days have passed, or if IAM, routes or rules may have changed:
+     - the invoker IAM check
+     - service, project and ancestor policies
+     - tags and URLs
+     - Scheduler, Pub/Sub and Eventarc targets
+     - Hosting rewrites
+     - the live ruleset
+
+     **Stop** if the IAM check is disabled, or if a public principal or an unexpected invoker appears anywhere except the service-level `allUsers` binding.
+   - Announce a maintenance window. During it the Assistant and Group Dining selection are unavailable. Coordinate testers so nobody uses the app.
+1. **Baseline check.** Run `curl -s -o /dev/null -w "%{http_code}\n" -X POST <url> -H "Content-Type: application/json" -d '{"data":{}}'`. It should return the callable's own `401`, which shows the request reaches the code.
+2. **Record routing and the revisions that may be deleted.**
+   - For each service, run `gcloud run services describe <service> --format="yaml(status.traffic,status.url)"` and `gcloud run revisions list --service=<service>`.
+   - Confirm 100% of traffic goes to one revision and that no tags exist. A tag gives an old revision its own URL; remove any with `--remove-tags`.
+   - **Save the complete revision lists of `assistantturnv1` and `groupvotingv1` as the incompatible set.** Only these exact names may ever be deleted in step 7. Never add the new revisions created by step 5, revisions of any other service, or any other service.
+3. **Fence and prove rejection.**
+   - For both services, run `gcloud run services remove-iam-policy-binding <service> --member=allUsers --role=roles/run.invoker`.
+   - IAM can take several minutes to propagate. Repeat the step-1 request against every `<url>` until all return the platform's `403`, then once more about 2 minutes later.
+   - **Do not continue until every route rejects.** The privileged identities listed above can still invoke the services: run nothing as them during the window.
+4. **Drain (quiet window).**
+   - Wait until Cloud Monitoring shows no requests to either service for at least **5 minutes**, well past the 45 s and 60 s timeouts.
+   - Check that the logs show no new entries from the recorded revisions.
+   - Note whether the old revisions' instance count has reached 0. With request-based CPU, an instance left over after a timeout is throttled, but it is not stopped.
+   - This reduces the chance of an old execution still running. It does **not** prove there is none.
+5. **Approve and deploy.**
+   - The operator records acceptance of the residual risk below.
+   - Then, with the cleanup mode unset, run `firebase deploy --only functions:assistantTurnV1,functions:groupVotingV1,functions:restaurantDetails,functions:cleanupExpiredAssistantSessionsV1 --project nom-nom-cp2`.
+   - **From the moment this command starts, treat new-format data as possibly existing.** See *Rollback policy*.
+6. **Verify the fence and routing immediately. Do not assume them.**
+   - **Fence:** run `gcloud run services get-iam-policy <service>` for both services. `allUsers` must still be absent. Repeat the step-1 request against every `<url>`: all must return `403`.
+     - If `allUsers` reappeared (for example, because a different CLI was used), remove it at once (step 3) and wait for `403` again.
+     - Traffic already points only at the new revision, so new requests cannot reach old code. But treat the gap as part of the overlap window.
+   - **Routing:** 100% to the new revision of each service, no tags, and no traffic on any recorded revision. If routing is wrong, keep the services fenced and stop.
+   - **Environment:** the new revisions' environment variables match the 2026-12-11 values, apart from deliberately added keys. `ASSISTANT_*` must stay unset.
+7. **Optional, and needs its own approval: delete the incompatible revisions before restoring access.** This replaces "probably stopped" with a platform-enforced stop for old instances. If it isn't approved, use the fallback below.
+   - **Before each deletion,** check that the name is in the step-2 list, belongs to `assistantturnv1` or `groupvotingv1`, and carries `0%` traffic. Cloud Run refuses to delete a revision that is serving traffic, but don't rely on that.
+   - Delete them one at a time with `gcloud run revisions delete <recorded-revision>`, starting with the previously serving `assistantturnv1-00015-way` and `groupvotingv1-00004-hit`.
+   - **Verify completion:**
+     - `gcloud run revisions describe <revision>` returns `NOT_FOUND` for each deleted name.
+     - `revisions list` shows only the new revision of each service.
+     - Note the time of the last deletion, T.
+   - **Verify the old instances have stopped,** allowing for monitoring delay:
+     - Metrics are sampled every 60 s and can arrive several minutes late. Wait **at least 10 minutes after T**.
+     - Then confirm that `container/instance_count` has data points timestamped after T + 2 minutes, and that none of them belong to a deleted revision. A series that has simply not arrived yet does not count as zero.
+     - Confirm that `gcloud logging read 'resource.type="cloud_run_revision" AND resource.labels.revision_name="<revision>" AND timestamp>="<T>"'` returns nothing after the shutdown grace period.
+   - **Fallback, without deletion:** wait until the instance count shows no instances for any recorded revision for at least **15 minutes**, with data points timestamped inside that period. This reduces the overlap risk but does not eliminate it.
+   - **Never delete:** the new revisions, `restaurantdetails` revisions, revisions of any other service, or any service.
+8. **Restore public access** on both services with `gcloud run services add-iam-policy-binding <service> --member=allUsers --role=roles/run.invoker`. Repeat step 1: every `<url>` should return `401` from the new code.
+9. **Smoke test** with a dedicated test account:
    - Start a new chat, do two turns, then reopen it and page back through it with no incomplete-history notice.
    - Rename it, and check that its `expiresAt` is unchanged.
    - Delete it. The response should be `physicalDeletion: "complete"`, and the chat should be gone from the list.
    - Select an Assistant recommendation for a test group, and confirm an existing confirmed group selection still shows.
-   - Check that the logs show no unexpected errors and no entries from old revisions.
-8. **Dry-run cleanup.** Run `gcloud scheduler jobs run firebase-schedule-cleanupExpiredAssistantSessionsV1-asia-southeast1`. The log entry should show `dryRun: true`, `failed: 0`, no `FAILED_PRECONDITION` (index error), and a plausible `eligible` count. Let at least one scheduled dry run happen on its own.
-9. **Enable destructive cleanup**, as a separate approval:
-   - Set `ASSISTANT_SESSION_CLEANUP_MODE=delete`, redeploy **only** `functions:cleanupExpiredAssistantSessionsV1`, and run it once manually.
-   - `completed` should be close to the dry run's `eligible`, and `pending` and `failed` should be 0 or explained.
-   - A known expired test chat should be gone, and the test account's active chats intact.
+   - Check that the logs show no unexpected errors and no entries from any recorded revision.
+10. **Dry-run cleanup.** Run `gcloud scheduler jobs run firebase-schedule-cleanupExpiredAssistantSessionsV1-asia-southeast1`. The log should show `dryRun: true`, `failed: 0`, no `FAILED_PRECONDITION` (index error), and a plausible `eligible` count. Let at least one scheduled dry run happen on its own.
+11. **Enable destructive cleanup**, as a separate approval:
+    - Set `ASSISTANT_SESSION_CLEANUP_MODE=delete`, redeploy **only** `functions:cleanupExpiredAssistantSessionsV1`, and run it once manually.
+    - `completed` should be close to the dry run's `eligible`, and `pending` and `failed` should be 0 or explained.
+    - A known expired test chat should be gone, and the test account's active chats intact.
 
 ### Residual risk (accepted at step 5)
 
-The fence is only proven for new requests, and only up to the deploy. The drain is a safeguard, not proof. If an old execution overlaps with the new code, any effect in the table above is possible:
+The procedure is meant to keep any Phase 3C/3D write from happening while old code could still run. It **does not guarantee zero overlap.** Known gaps:
+
+- **Fence proof is sampled.** The `403` checks show rejection at the moment they run. IAM propagation is eventually consistent, so repeat them.
+- **Privileged invocations.** The owner and the Editor or token-creator service accounts can still invoke the services while they are fenced. The only automated caller, the `cleanupClosedGroupsV1` job, targets a different service.
+- **Database operations in flight.** A Firestore commit sent just before an old instance stopped can still be applied after it. The drain makes this unlikely, but it is not excluded. Transactions are atomic. The old non-transactional `recursiveDelete` can be left half done.
+- **Shutdown and monitoring timing.**
+  - Without step 7, an idle old instance stops only when Cloud Run decides to stop it.
+  - With step 7, the platform stops it, but the evidence arrives late.
+- **The step 6 gap.** If a different CLI reopens access, the new code can serve requests before step 7.
+
+If an overlap happened, any effect in the table above is possible:
+
 - damaged numbered history in an active chat
-- a marked chat whose physical deletion is postponed and which old readers may still show
+- a marked chat whose physical deletion is postponed
 - orphaned messages from the old manual-delete race
 - a group selection from a deleted chat
 
-No data is deleted from a session the new code considers active: the claim and purge both re-check eligibility in transactions. But that does not rule out every effect above.
+No data is deleted from a session the new code considers active: the claim and purge both re-check eligibility in transactions.
 
-**After the window:** check for late log entries from old revisions. If you find any, inspect the affected users' sessions for incomplete-history notices and for marked sessions with a future `expiresAt`. Fix any you find by hand with the user's consent.
+**After the window:** check for late log entries from any recorded revision. If you find any, inspect the affected users' sessions for incomplete-history notices and for marked sessions with a future `expiresAt`. Fix any you find by hand, with the user's consent.
 
 ### Stop conditions
 
-Stop and do **not** go on to the next step if any of these happen:
+Stop, and do **not** go on to the next step, if any of these happen:
+
 - the invoker IAM check is disabled
-- a public principal remains after fencing
-- any route doesn't return `403` after fencing
+- a public principal or an unexpected invoker remains after fencing
+- any `<url>` doesn't return `403` after fencing, or after the deploy
 - routing shows more than one serving revision or any tag
 - requests don't drain
+- the CLI isn't 15.23.0
 - the deploy fails
-- routing or the `401` check fails after deploy
+- environment variables differ unexpectedly
+- a revision outside the step-2 list would be deleted
+- deletion or instance shutdown can't be confirmed
 - a smoke test fails
 - the dry run reports `failed > 0`, a query or index error, or an implausible `eligible` count
 - after enabling, `pending` or `failed` keeps growing
 
 To stop safely:
-- **Before step 5:** add the `allUsers` invoker binding back to end the window. No code has changed.
-- **Before step 9:** leave the cleanup in dry run. It writes nothing.
-- **After step 9:** pause the job (`gcloud scheduler jobs pause firebase-schedule-cleanupExpiredAssistantSessionsV1-asia-southeast1`), or remove the mode variable and redeploy only the cleanup function, which reverts it to a dry run.
+
+- **Before step 5:** add the `allUsers` binding back to end the window. No code has changed.
+- **From step 5 onwards:** keep the services fenced and roll forward (see *Rollback policy*). This includes a deploy that fails partway, and a failure before step 8.
+- **Before step 11:** leave the cleanup in dry run. It writes nothing.
+- **After step 11:** pause the job (`gcloud scheduler jobs pause firebase-schedule-cleanupExpiredAssistantSessionsV1-asia-southeast1`), or remove the mode variable and redeploy only the cleanup function, which reverts it to a dry run.
 - **If the new Assistant misbehaves:** fence it again (step 3), which takes it offline, rather than restoring old code.
 
 ### Rollback policy
 
 - **Before step 5** nothing has changed: remove the fence to end the window.
-- **After step 5,** once any numbered turn (`messageSequenceStartRevision`) or deletion marker (`deletedAt`) exists, **never** redeploy or route traffic to the pre-Phase-3C/3D `assistantTurnV1` or `groupVotingV1`. Old code ignores markers and writes unnumbered turns. The allowed responses are:
+- **From the start of step 5,** treat numbered turns (`messageSequenceStartRevision`) and deletion markers (`deletedAt`) as possibly existing, whether or not the smoke test has run. A new revision may already have served a request through a privileged identity, an IAM propagation gap or a reopened binding. So **never** redeploy, re-create, or route traffic to the pre-Phase-3C/3D `assistantTurnV1` or `groupVotingV1`. Old code ignores markers and writes unnumbered turns. The allowed responses are:
+  - keep or restore the fence
   - pause the cleanup job
   - set it back to dry run
-  - fence the Assistant
   - roll forward with a fix
   - redeploy a previously tested revision of this same compatible code
-- Deleted chats cannot be restored. That is intended for expired and user-deleted chats, so step 8's dry run comes first.
+- **The Phase 3H.1C source archives are evidence, not rollback targets,** once step 5 has started.
+- **Deleted chats cannot be restored.** That is intended for expired and user-deleted chats, so step 10's dry run comes first.
 
 ## Known limitations
 
@@ -183,4 +283,4 @@ To stop safely:
   - a purge that fails (the session was requeued when claimed, so it waits behind older candidates)
   - an old-revision commit pushing `expiresAt` forward during deployment
 - **Unusually large purges.** The time budget is checked only before starting each session. Purging one very large chat (thousands of messages) is not split up and could run past the 300 s function timeout. The platform then stops the run mid-purge. The claimed parent stays marked, with its remaining messages, and it was already requeued when claimed, so a later destructive run continues it. Such a chat could keep using a whole run each time it is retried. Chats at FYP scale are far below this.
-- **Mixed-revision deployment** carries the residual risk described under *Controlled deployment and rollback*. It is reduced by the procedure, but not eliminated.
+- **Mixed-revision deployment** carries the residual risk described under *Controlled deployment and rollback*. The fence, the drain and the optional old-revision deletion reduce it substantially, but do not eliminate it.
