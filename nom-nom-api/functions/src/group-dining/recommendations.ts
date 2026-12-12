@@ -1,11 +1,14 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {randomUUID} from "node:crypto";
-import {FieldValue, Firestore, Timestamp} from "firebase-admin/firestore";
+import {DocumentData, DocumentReference, FieldValue, Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {orchestrateRecommendation, RecommendationOrchestratorDependencies} from "../standard-recommendation/orchestrator.js";
 import {toPublicRecommendationResponse} from "../standard-recommendation/public-response.js";
 import {readMatchingSnapshot} from "./matching-snapshot.js";
 import {CurrentGroupPlace} from "./current-places.js";
+import {aggregateGroupPreferences} from "./aggregation.js";
+import {GroupAggregationContract} from "./contract.js";
+import {assessCurrentGroupFit, GroupMatchCurrentFit} from "./current-fit.js";
 
 export async function generateGroupRecommendations(
   db: Firestore, groupId: string, uid: string,
@@ -75,7 +78,30 @@ export async function generateGroupRecommendations(
   }
 }
 
-export async function readGroupRecommendationReferences(db: Firestore, groupId: string, uid: string) {
+/**
+ * The group's combined preferences, read in the same transaction that
+ * confirmed the result's groupVersion equals the group's current version.
+ * Every preference write, readiness change or membership change bumps that
+ * version transactionally, so these are the preferences the generation used.
+ * Null when they cannot be read consistently; callers then omit the tooltip.
+ * Server-side only: never returned to clients.
+ */
+async function combinedPreferencesInTransaction(
+  tx: Transaction, ref: DocumentReference,
+  group: DocumentData,
+): Promise<GroupAggregationContract | null> {
+  try {
+    const members = await tx.get(ref.collection("members"));
+    if (members.size < 2 || members.size > 20 || members.size !== group.memberCount) return null;
+    const preferences = await tx.getAll(...members.docs.map((member) => ref.collection("privatePreferences").doc(member.id)));
+    if (preferences.some((snapshot) => !snapshot.exists)) return null;
+    return aggregateGroupPreferences(group.location, preferences.map((snapshot) => snapshot.data()));
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function readGroupRecommendationReferences(db: Firestore, groupId: string, uid: string, withPreferences = false) {
   if (!/^[A-Za-z0-9_-]{20}$/.test(groupId)) throw new HttpsError("invalid-argument", "Invalid group.");
   const ref = db.collection("groups").doc(groupId);
   return db.runTransaction(async (tx) => {
@@ -86,9 +112,10 @@ export async function readGroupRecommendationReferences(db: Firestore, groupId: 
     if (data?.state !== "ready" || data.groupVersion !== current.version || current.allReady !== true || current.memberCount < 2) {
       throw new HttpsError("failed-precondition", "Group recommendations are unavailable or out of date.");
     }
+    const preferences = withPreferences ? await combinedPreferencesInTransaction(tx, ref, current) : null;
     return {status: data.status, generationId: data.generationId, groupVersion: data.groupVersion,
       mainPlaceIds: data.mainPlaceIds, alternativePlaceIds: data.alternativePlaceIds,
-      scores: data.scores, createdAt: data.createdAt};
+      scores: data.scores, createdAt: data.createdAt, preferences};
   });
 }
 
@@ -120,7 +147,7 @@ export async function readGroupRecommendationCards(
   details: (id: string, signal: AbortSignal) => Promise<CurrentGroupPlace | null>,
   scoreSnapshotsEnabled = false,
 ) {
-  const snapshot = await readGroupRecommendationReferences(db, groupId, uid);
+  const snapshot = await readGroupRecommendationReferences(db, groupId, uid, true);
   const ids = [...snapshot.mainPlaceIds, ...snapshot.alternativePlaceIds];
   if (typeof snapshot.generationId !== "string" || ids.length > 60 ||
       ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{5,300}$/.test(id))) {
@@ -139,7 +166,7 @@ export async function readGroupRecommendationCards(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const cards: {placeId: string; details: CurrentGroupPlace | null; detailsStatus: "current" | "unavailable"; matchPercent: number | null; historicalRank: number | null; historicalExplanation: null}[] = [];
+    const cards: {placeId: string; details: CurrentGroupPlace | null; detailsStatus: "current" | "unavailable"; matchPercent: number | null; historicalRank: number | null; historicalExplanation: null; currentFit?: GroupMatchCurrentFit | null}[] = [];
     for (let i = 0; i < ids.length; i += 5) {
       const batch = await Promise.all(ids.slice(i, i + 5).map(async (id) => {
         try {
@@ -159,6 +186,19 @@ export async function readGroupRecommendationCards(
     const latest = await readGroupRecommendationReferences(db, groupId, uid);
     if (latest.generationId !== snapshot.generationId || latest.groupVersion !== snapshot.groupVersion) {
       throw new HttpsError("aborted", "Group recommendations changed. Please try again.");
+    }
+    // Only after the version is confirmed unchanged for the whole read.
+    const preferences = snapshot.preferences;
+    for (const card of cards) {
+      let fit: GroupMatchCurrentFit | null = null;
+      if (preferences && card.details) {
+        try {
+          fit = assessCurrentGroupFit(card.details, preferences);
+        } catch (_) {
+          fit = null;
+        }
+      }
+      card.currentFit = fit;
     }
     return {state: "ready", status: snapshot.status, generationId: snapshot.generationId,
       groupVersion: snapshot.groupVersion, detailsSource: "current_google_places",

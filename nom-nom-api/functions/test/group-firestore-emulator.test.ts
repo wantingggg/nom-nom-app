@@ -1398,3 +1398,63 @@ test("a chat marked for deletion cannot start a new selection; confirmed selecti
   assert.deepEqual((await voting.get()).data(), selectionBefore);
   assert.equal((await voting.get()).get("selectionId"), confirmed.selectionId);
 });
+
+test("current fit is assessed on read for host and members from the generation's preferences, and never stored", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "fit-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const ref = db.collection("groups").doc(id);
+  const code = (await ref.get()).get("code");
+  await groupOperation(db, "fit-guest", "Guest", {action: "join", code}, now);
+  // Combined: japanese + korean, median budget RM30, median distance 3 km.
+  await groupOperation(db, "fit-host", "Host", {action: "preferences", groupId: id, preferences: {cuisineIds: ["japanese"], budgetPerPerson: 40, preferredDistanceKm: 5, halalRequired: false}}, now);
+  await groupOperation(db, "fit-guest", "Guest", {action: "preferences", groupId: id, preferences: {cuisineIds: ["korean"], budgetPerPerson: 20, preferredDistanceKm: 1, halalRequired: false}}, now);
+  const place = (placeId: string) => ({id: placeId, displayName: {text: placeId}, location: {latitude: 3.01, longitude: 101}, primaryType: "restaurant", types: ["restaurant", "japanese_restaurant"], businessStatus: "OPERATIONAL", rating: 4.5, userRatingCount: 10});
+  const placesTransport = {searchNearby: async () => ({places: [place("fit-near")]}), searchText: async () => ({places: []})};
+  await generateGroupRecommendations(db, id, "fit-host", {placesTransport});
+  const myr = (units: number) => ({currencyCode: "MYR", units: String(units), nanos: 0});
+  const details = async (placeId: string) => ({placeId, name: "Current name", address: null, latitude: 3.01, longitude: 101,
+    types: ["japanese_restaurant"], rating: 4, priceRange: {startPrice: myr(10), endPrice: myr(20)}, googleMapsUri: null, photos: [], halalStatus: "halal_unknown" as const});
+
+  const hostRead = await readGroupRecommendationCards(db, id, "fit-host", details);
+  const guestRead = await readGroupRecommendationCards(db, id, "fit-guest", details);
+  assert.deepEqual(hostRead, guestRead, "host and members receive the same assessment");
+  const card = hostRead.mainResults.concat(hostRead.alternatives)[0];
+  assert.deepEqual(card.currentFit, {basis: "current_details", cuisine: "matched", budget: "within", distance: "within"});
+  // Never the combined values, private preferences or amounts.
+  const json = JSON.stringify(hostRead);
+  for (const leaked of ["budgetMedian", "preferredDistance", "budgetPerPerson", "privatePreferences", "korean", "\"preferences\""]) {
+    assert.equal(json.includes(leaked), false, leaked);
+  }
+  // Fresh details beyond the median budget and distance change the codes.
+  const far = await readGroupRecommendationCards(db, id, "fit-guest", async (placeId) => ({...await details(placeId), latitude: 3.04, priceRange: {startPrice: myr(50), endPrice: myr(80)}}));
+  assert.deepEqual(far.mainResults.concat(far.alternatives)[0].currentFit, {basis: "current_details", cuisine: "matched", budget: "over", distance: "beyond"});
+  // Missing details: no assessment.
+  const missing = await readGroupRecommendationCards(db, id, "fit-guest", async () => null);
+  assert.equal(missing.mainResults.concat(missing.alternatives)[0].currentFit, null);
+  // Authorization and isolation are unchanged.
+  await assert.rejects(readGroupRecommendationCards(db, id, "outsider", details), (e: {code?: string}) => e.code === "permission-denied");
+  // Nothing about the assessment is persisted.
+  const stored = JSON.stringify((await ref.collection("recommendations").doc("current").get()).data());
+  assert.equal(stored.includes("currentFit") || stored.includes("current_details"), false);
+
+  // A preference change during a read invalidates it rather than mixing versions.
+  let entered!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const proceed = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const inFlight = readGroupRecommendationCards(db, id, "fit-guest", async (placeId) => {
+    entered();
+    await proceed;
+    return details(placeId);
+  });
+  await started;
+  await groupOperation(db, "fit-guest", "Guest", {action: "preferences", groupId: id, preferences: {cuisineIds: ["korean"], budgetPerPerson: 5, preferredDistanceKm: 0.5, halalRequired: false}}, now);
+  release();
+  await assert.rejects(inFlight, (e: {code?: string}) => e.code === "failed-precondition" || e.code === "aborted");
+  // And the stale result is no longer readable at all.
+  await assert.rejects(readGroupRecommendationCards(db, id, "fit-host", details), (e: {code?: string}) => e.code === "failed-precondition");
+});

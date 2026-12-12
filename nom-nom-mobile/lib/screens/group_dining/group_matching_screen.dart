@@ -10,6 +10,7 @@ import '../../services/group_selection_request.dart';
 import '../../services/restaurant_service.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/group_match_explanation.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../home/restaurant_details_screen.dart';
 import '../directory/directory_recommendation_adapter.dart';
@@ -850,16 +851,24 @@ class _GroupResultCard extends StatelessWidget {
                         color: Colors.white,
                         borderRadius: BorderRadius.circular(18),
                       ),
-                      child: Text(
-                        matchPercent != null || validSavedScore
-                            ? 'Group Match: ${matchPercent ?? card['matchPercent']}%'
-                            : 'Recommended for your group',
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.darkText,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            matchPercent != null || validSavedScore
+                                ? 'Group Match: ${matchPercent ?? card['matchPercent']}%'
+                                : 'Recommended for your group',
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.darkText,
+                            ),
+                          ),
+                          if (groupMatchExplanation(card['currentFit'])
+                              case final explanation?)
+                            GroupMatchInfo(explanation: explanation),
+                        ],
                       ),
                     ),
                   ),
@@ -1108,6 +1117,31 @@ class _GroupResultCard extends StatelessWidget {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The Group Match info icon: a tap shows one sentence in the same Tooltip
+/// the Bite Directory Match badge uses.
+class GroupMatchInfo extends StatelessWidget {
+  const GroupMatchInfo({required this.explanation, super.key});
+  final String explanation;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: explanation,
+      triggerMode: TooltipTriggerMode.tap,
+      showDuration: const Duration(seconds: 6),
+      child: const Padding(
+        padding: EdgeInsets.only(left: 4),
+        child: Icon(
+          Icons.info_outline_rounded,
+          size: 14,
+          color: AppTheme.mutedText,
+          semanticLabel: 'Why this Group Match',
         ),
       ),
     );

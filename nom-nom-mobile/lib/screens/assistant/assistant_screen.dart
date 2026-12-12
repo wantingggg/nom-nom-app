@@ -36,6 +36,25 @@ import 'assistant_history_sheet.dart';
 
 typedef AssistantPhotoUrlLoader = Future<String?> Function(String photoName);
 
+/// Gets one fix of the device's position. With [allowPrompt] false it must
+/// not ask for permission and returns null without existing access.
+typedef AssistantLocationLoader =
+    Future<AssistantCurrentLocation?> Function({required bool allowPrompt});
+
+Future<AssistantCurrentLocation?> _defaultCurrentLocation({
+  required bool allowPrompt,
+}) async {
+  final service = LocationService();
+  if (!allowPrompt && !await service.hasCurrentLocationAccess()) return null;
+  final position = await service.requestCurrentPosition();
+  return AssistantCurrentLocation(
+    latitude: position.latitude,
+    longitude: position.longitude,
+    accuracyMeters: position.accuracy,
+    capturedAt: position.timestamp,
+  );
+}
+
 class AssistantScreen extends StatefulWidget {
   const AssistantScreen({
     super.key,
@@ -47,6 +66,7 @@ class AssistantScreen extends StatefulWidget {
     this.refreshSignal,
     this.photoUrlLoader,
     this.historicalDetailsLoader,
+    this.locationLoader,
   });
   final AssistantService? service;
   final DirectorySharedController? sharedDirectory;
@@ -62,6 +82,10 @@ class AssistantScreen extends StatefulWidget {
   /// Loads fresh details for an earlier recommendation's Place ID. Defaults to
   /// [RestaurantService.getDetails]; tests inject a counting loader.
   final AssistantHistoricalDetailsLoader? historicalDetailsLoader;
+
+  /// Device location for the live request origin and the current distances
+  /// on restored cards. Defaults to [LocationService].
+  final AssistantLocationLoader? locationLoader;
 
   @override
   State<AssistantScreen> createState() => _AssistantScreenState();
@@ -80,6 +104,12 @@ class _AssistantScreenState extends State<AssistantScreen> {
   bool _assistantSessionValid = true;
   final ValueNotifier<bool> _historySessionValid = ValueNotifier(true);
   RecommendationOrigin? _origin;
+
+  /// Latest GPS fix for current distances on restored cards. In memory only.
+  final ValueNotifier<AssistantCurrentLocation?> _currentLocation =
+      ValueNotifier(null);
+  bool _originAttempted = false;
+  bool _locationRefreshing = false;
   String? _startupError;
 
   // Scroll anchoring for prepended history, by stable message identity.
@@ -101,6 +131,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _actionActivity = AssistantGroupActivity(_groupService);
     _hostEligibility = AssistantHostEligibility(_groupService, _actionActivity)
       ..setRefreshSignal(widget.refreshSignal);
+    _actionActivity.addListener(_refreshLocationOnActivation);
     _controller = AssistantController(widget.service ?? AssistantService());
     try {
       final uid = _groupService.uid;
@@ -137,6 +168,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _historySessionValid.value = false;
     _controller.invalidate();
     _origin = null;
+    _currentLocation.value = null;
     _textController.clear();
     if (mounted) setState(() {});
   }
@@ -155,18 +187,56 @@ class _AssistantScreenState extends State<AssistantScreen> {
     if (mounted) setState(() {});
   }
 
+  AssistantLocationLoader get _locationLoader =>
+      widget.locationLoader ?? _defaultCurrentLocation;
+
   Future<void> _loadOrigin() async {
     try {
-      final position = await LocationService().requestCurrentPosition();
+      final location = await _locationLoader(allowPrompt: true);
       if (!_assistantSessionValid || !mounted) return;
-      _origin = RecommendationOrigin(
-        source: RecommendationOriginSource.gps,
-        latitude: position.latitude,
-        longitude: position.longitude,
-        label: 'Current location',
-      );
+      _origin = location == null
+          ? null
+          : RecommendationOrigin(
+              source: RecommendationOriginSource.gps,
+              latitude: location.latitude,
+              longitude: location.longitude,
+              label: 'Current location',
+            );
+      _currentLocation.value = location;
     } catch (_) {
-      if (_assistantSessionValid) _origin = null;
+      if (_assistantSessionValid) {
+        _origin = null;
+        _currentLocation.value = null;
+      }
+    } finally {
+      _originAttempted = true;
+    }
+  }
+
+  /// One location refresh each time the Assistant becomes active again (app
+  /// resumed or destination shown), for current distances only. Never asks
+  /// for permission and leaves the live request origin unchanged. A stale fix
+  /// is dropped first, so distances disappear rather than show an old value.
+  Future<void> _refreshLocationOnActivation() async {
+    if (!_actionActivity.value ||
+        !_originAttempted ||
+        _locationRefreshing ||
+        !_assistantSessionValid) {
+      return;
+    }
+    final previous = _currentLocation.value;
+    if (previous != null && !previous.isReliableAt(DateTime.now())) {
+      _currentLocation.value = null;
+    }
+    _locationRefreshing = true;
+    try {
+      final location = await _locationLoader(allowPrompt: false);
+      if (!_assistantSessionValid || !mounted) return;
+      _currentLocation.value = location;
+    } catch (_) {
+      if (_assistantSessionValid && mounted) _currentLocation.value = null;
+    } finally {
+      _locationRefreshing = false;
     }
   }
 
@@ -177,7 +247,9 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _historySessionValid.dispose();
     _controller.invalidate();
     _hostEligibility.dispose();
+    _actionActivity.removeListener(_refreshLocationOnActivation);
     _actionActivity.dispose();
+    _currentLocation.dispose();
     _textController.dispose();
     _scrollController.dispose();
     _focusNode.dispose();
@@ -424,6 +496,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     loader: widget.photoUrlLoader ?? _loadPhotoUrl,
     child: _HistoricalDetailsScope(
       loader: widget.historicalDetailsLoader ?? _defaultHistoricalDetails,
+      location: _currentLocation,
       child: _buildScaffold(context),
     ),
   );
@@ -894,7 +967,7 @@ class _MessageGroup extends StatelessWidget {
             ),
           if (results.isNotEmpty) ...[
             const SizedBox(height: 10),
-            ...results.take(5).map((item) {
+            ...results.take(assistantRecommendationDisplayLimit).map((item) {
               final explanationContext = RecommendationExplanationContext(
                 item,
                 effectiveContext: recommendation?.explanationContext,
@@ -1399,6 +1472,7 @@ class _HistoricalRecommendationSectionState
       );
     }
     if (references.count == 0) return const SizedBox.shrink();
+    final shown = historicalRecommendationDisplayCount(references);
     final loader = _loader;
     if (loader == null || loader.visibleCount == 0) {
       return Padding(
@@ -1407,8 +1481,8 @@ class _HistoricalRecommendationSectionState
           onPressed: () => _loaderFor().showMore(),
           icon: const Icon(Icons.history_rounded, size: 18),
           label: Text(
-            'View ${references.count} earlier '
-            '${references.count == 1 ? 'recommendation' : 'recommendations'}',
+            'View $shown earlier '
+            '${shown == 1 ? 'recommendation' : 'recommendations'}',
           ),
           style: OutlinedButton.styleFrom(
             foregroundColor: AppTheme.brown,
@@ -1430,7 +1504,8 @@ class _HistoricalRecommendationSectionState
             padding: EdgeInsets.only(bottom: 8),
             child: Text(
               'Earlier recommendations · ranks show Nom Nom\'s original '
-              'recommendation order; restaurant details are current.',
+              'recommendation order; restaurant details and distances are '
+              'current.',
               style: _caption,
             ),
           ),
@@ -1448,6 +1523,9 @@ class _HistoricalRecommendationSectionState
                 onOpen: widget.onOpen,
                 onRetry: loader.canRetry ? () => loader.retry(slot) : null,
                 groupActionFor: widget.groupActionFor,
+                location: context
+                    .getInheritedWidgetOfExactType<_HistoricalDetailsScope>()
+                    ?.location,
               ),
             ),
           ],
@@ -1467,7 +1545,9 @@ class _HistoricalRecommendationSectionState
 }
 
 Future<Restaurant> _defaultHistoricalDetails(String placeId) async {
-  final restaurant = (await RestaurantService().getDetails(placeId)).restaurant;
+  final restaurant = historicalRestaurantFromDetails(
+    await RestaurantService().getDetails(placeId),
+  );
   if (restaurant.id != placeId) {
     throw const AssistantHistoricalPlaceUnavailable();
   }
@@ -1480,9 +1560,13 @@ class _HistoricalPlace extends StatelessWidget {
     required this.onOpen,
     required this.onRetry,
     this.groupActionFor,
+    this.location,
   });
   final HistoricalPlaceSlot slot;
   final void Function(Restaurant restaurant) onOpen;
+
+  /// The screen's current GPS fix; a late or refreshed fix rebuilds the card.
+  final ValueListenable<AssistantCurrentLocation?>? location;
 
   /// Null while the section is at its in-flight limit.
   final VoidCallback? onRetry;
@@ -1493,23 +1577,35 @@ class _HistoricalPlace extends StatelessWidget {
   Widget build(BuildContext context) {
     final restaurant = slot.restaurant;
     if (slot.status == HistoricalPlaceStatus.loaded && restaurant != null) {
-      return _RestaurantCardFrame(
-        onTap: () => onOpen(restaurant),
-        photoName: safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null
-            ? null
-            : restaurant.photoName,
-        name: restaurant.name,
-        details: [
-          if (restaurant.rating != null) '⭐ ${restaurant.rating}',
-          if (slot.isAlternative) 'Alternative',
-        ],
-        badge: slot.rankLabel,
-        trailing: groupActionFor?.call(slot, restaurant),
-        attributions: restaurant.photoAttributions
-            .where((value) => value.displayName.isNotEmpty)
-            .toList(growable: false),
-        photoSource: restaurant.photoGoogleMapsUri,
-      );
+      Widget card(AssistantCurrentLocation? current) {
+        final distance = historicalDistanceLabel(current, restaurant);
+        return _RestaurantCardFrame(
+          onTap: () => onOpen(restaurant),
+          photoName: safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null
+              ? null
+              : restaurant.photoName,
+          name: restaurant.name,
+          details: [
+            if (restaurant.rating != null) '⭐ ${restaurant.rating}',
+            ?distance,
+            if (slot.isAlternative) 'Alternative',
+          ],
+          badge: slot.rankLabel,
+          trailing: groupActionFor?.call(slot, restaurant),
+          attributions: restaurant.photoAttributions
+              .where((value) => value.displayName.isNotEmpty)
+              .toList(growable: false),
+          photoSource: restaurant.photoGoogleMapsUri,
+        );
+      }
+
+      final source = location;
+      return source == null
+          ? card(null)
+          : ValueListenableBuilder<AssistantCurrentLocation?>(
+              valueListenable: source,
+              builder: (context, current, _) => card(current),
+            );
     }
     final (message, retry) = switch (slot.status) {
       HistoricalPlaceStatus.unavailable => (
@@ -1564,8 +1660,13 @@ class _HistoricalPlace extends StatelessWidget {
 }
 
 class _HistoricalDetailsScope extends InheritedWidget {
-  const _HistoricalDetailsScope({required this.loader, required super.child});
+  const _HistoricalDetailsScope({
+    required this.loader,
+    required this.location,
+    required super.child,
+  });
   final AssistantHistoricalDetailsLoader loader;
+  final ValueListenable<AssistantCurrentLocation?> location;
   @override
   bool updateShouldNotify(_HistoricalDetailsScope oldWidget) => false;
 }

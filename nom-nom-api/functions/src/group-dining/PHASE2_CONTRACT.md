@@ -19,6 +19,21 @@ Only Place IDs and generation metadata are retained. Consequently,
 reconstruct the original scores or reasons. The generating caller's immediate
 response is the original pipeline output, not a fresh reconstruction.
 
+Each read card with current details also carries `currentFit` (Phase 4
+Group Match tooltip): `{basis: "current_details", cuisine, budget, distance}`
+with the codes `matched|likely|unconfirmed|none`, `within|possible|over|unknown`
+and `within|beyond|unknown`. It is computed on every read from the fresh details
+and the group's combined preferences, using the pipeline's own cuisine
+(`matchCuisineEvidence`), budget (`classifyBudgetEvidence`) and straight-line
+distance rules. The preferences are read in the same transaction that confirms
+the result's `groupVersion` equals the group's version (every preference,
+readiness or membership change bumps it), and the codes are attached only after
+the end-of-read version check. Host and members receive the same codes. No
+amounts, preference values or member data are returned, and nothing is stored.
+`currentFit` is null without current details or consistent preferences. It
+describes current details, not the reasons for the original score, and it is
+not derived from `matchPercent`.
+
 Unauthenticated callers receive `unauthenticated`; non-members receive
 `permission-denied`. Generation is host-only and requires every member ready.
 Concurrent generation returns `resource-exhausted`; a group or generation

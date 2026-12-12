@@ -1040,6 +1040,143 @@ void main() {
     await service.groups.close();
     await service.people.close();
   });
+  Future<void> openGroupResults(
+    WidgetTester tester,
+    FakeService service, {
+    Map<String, dynamic>? generated,
+  }) async {
+    tester.view.physicalSize = const Size(1200, 3000);
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GroupRecommendationsScreen(
+          service: service,
+          groupId: id,
+          generated: generated,
+          favouriteLoader: () async => [],
+          favouriteUpdater: (_, _) async {},
+        ),
+      ),
+    );
+    await tester.pump();
+    service.groups.add(GroupDoc(group(count: 2, ready: 2, all: true)));
+    await tester.pump();
+    service.people.add(
+      Members([
+        Doc('host', {'name': 'Aina', 'ready': true}),
+        Doc('guest', {'name': 'Ben', 'ready': true}),
+      ]),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  Map<String, dynamic> fitCard(Object? currentFit, {Object? matchPercent}) => {
+    'placeId': 'place1',
+    'matchPercent': matchPercent,
+    'currentFit': currentFit,
+    'details': {
+      'placeId': 'place1',
+      'name': 'Cafe',
+      'address': 'Road',
+      'latitude': 3.0,
+      'longitude': 101.0,
+      'types': <String>[],
+      'photos': <dynamic>[],
+    },
+  };
+
+  const fitSentence =
+      "Based on current details, it matches your group's preferred cuisines "
+      "and budget but is beyond your group's preferred distance.";
+  const beyond = {
+    'basis': 'current_details',
+    'cuisine': 'matched',
+    'budget': 'within',
+    'distance': 'beyond',
+  };
+
+  testWidgets(
+    'host sees the Group Match explanation right after generating, from the one read',
+    (tester) async {
+      final service = FakeService();
+      service.recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'mainResults': [fitCard(beyond)],
+        'alternatives': <dynamic>[],
+      };
+      await openGroupResults(
+        tester,
+        service,
+        generated: {
+          'generationId': 'g1',
+          'groupVersion': 1,
+          'mainResults': [
+            {
+              'restaurant': {'placeId': 'place1'},
+              'relativeCloseness': 0.83,
+            },
+          ],
+        },
+      );
+      expect(find.text('Group Match: 83%'), findsOneWidget);
+      expect(find.text(fitSentence), findsNothing);
+      await tester.tap(find.byIcon(Icons.info_outline_rounded));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(fitSentence), findsOneWidget);
+      // Rebuilds and the tooltip never request the results again.
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      expect(
+        service.recommendationRequests.where((a) => a == 'read'),
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  testWidgets(
+    'members and reopened results see the same explanation with the saved score',
+    (tester) async {
+      final service = FakeService()..currentUid = 'guest';
+      service.recommendationResults = {
+        'generationId': 'g1',
+        'groupVersion': 1,
+        'historicalRankingAvailable': true,
+        'mainResults': [fitCard(beyond, matchPercent: 72)],
+        'alternatives': <dynamic>[],
+      };
+      await openGroupResults(tester, service);
+      expect(find.text('Group Match: 72%'), findsOneWidget);
+      await tester.tap(find.byIcon(Icons.info_outline_rounded));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(fitSentence), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+    },
+  );
+
+  testWidgets('results without an assessment show no info icon', (
+    tester,
+  ) async {
+    final service = FakeService();
+    service.recommendationResults = {
+      'generationId': 'g1',
+      'groupVersion': 1,
+      'historicalRankingAvailable': true,
+      'mainResults': [fitCard(null, matchPercent: 72)],
+      'alternatives': <dynamic>[],
+    };
+    await openGroupResults(tester, service);
+    expect(find.text('Group Match: 72%'), findsOneWidget);
+    expect(find.byIcon(Icons.info_outline_rounded), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await service.groups.close();
+    await service.people.close();
+  });
   test('scores require the exact committed generation, version and place', () {
     final generated = <String, dynamic>{
       'generationId': 'g1',

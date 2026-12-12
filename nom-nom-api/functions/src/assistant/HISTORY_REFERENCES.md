@@ -36,9 +36,19 @@ recommendationPlaces: {
 
 - **Live recommendations are unchanged.** They keep Match percentages, explanations and Select for Group, including new recommendations sent after a conversation is resumed.
 - **Restored recommendation messages:**
-  - They show a compact "View N earlier recommendations" button.
-  - Details are fetched only when the user taps it, at most 5 Place IDs per batch, with "Show more" for the rest. Results are kept in memory only, for as long as the message is shown.
-  - The batch size is also each section's limit on details requests in flight: "Show more" is disabled until the current requests settle (so batches never overlap), and Retry is disabled while 5 requests are in flight. There is no cross-section scheduler; each section enforces its own limit.
+  - **Same restaurants as live.** The live response shows at most `assistantRecommendationDisplayLimit` (5) cards: main results, then alternatives. A restored message shows exactly those, with the same order and rank positions. The backend still stores every main and alternative Place ID, and the cap is applied only on display, so stored references are unchanged.
+  - **Lazy loading.** They show a compact "View N earlier recommendations" button, where N is the same capped number. Details are fetched only when the user taps it, at most 5 Place IDs per batch. Results are kept in memory only, for as long as the message is shown.
+  - **Batch and in-flight limits.** The batch size is also each section's limit on details requests in flight: "Show more" is disabled until the current requests settle (so batches never overlap), and Retry is disabled while 5 requests are in flight. There is no cross-section scheduler; each section enforces its own limit. While the display limit equals the batch size, "Show more" does not appear. It is kept, and tested at loader level, for a future larger limit.
+  - **Selection authorization is unchanged.** The server still accepts any stored Place ID of the message (latest or historical). The app offers only the displayed five.
+  - **Photos.** Cards show the first photo from fresh details whose Google source link passes `safePhotoSourceUri`, through the same thumbnail, photo-URL loader and author attribution as live cards (`historicalRestaurantFromDetails`). Without a valid photo they keep the placeholder.
+  - **Current distance.** Cards show the straight-line distance from the device's current GPS fix to the freshly loaded coordinates, in the live format (`⭐ 4.7  ·  2.3 km`).
+    - The fix is the screen's own `LocationService` GPS position, never a named search area.
+    - It is requested once at startup, the existing request whose permission prompt is unchanged, and refreshed once each time the Assistant becomes active again. A refresh never prompts and does not change the live request origin.
+    - Distance is omitted when there is no fix, when its accuracy is unknown or worse than 1 km, or when it is older than 15 minutes. A stale fix is dropped on reactivation.
+    - A late fix updates the cards. Account changes discard the fix.
+    - Neither distances nor coordinates are stored. A fix that goes stale while the screen stays in the foreground remains shown until the next rebuild or activation.
+  - **Caption.** "Earlier recommendations · ranks show Nom Nom's original recommendation order; restaurant details and distances are current."
+
 - **Rank labels:**
   - Main results are labelled `Rank #n` and alternatives `Alternative rank #n`, numbered within each group from the stored array order.
   - The backend orders each group by TOPSIS rank, but places all main results before alternatives. The stored order therefore does not establish a single global ranking across the two groups, so none is shown.
@@ -120,7 +130,7 @@ No Firestore TTL is used on `assistantMessages`, so active conversations keep th
     - A Group Dining selection stores only the chosen `placeId`, after fresh validation.
   - **Remaining interpretive uncertainty:**
     - Whether the stored membership, order and main/alternative grouping count as "content based on Google Maps Content" (§3.2.3(c)). Google's examples all concern deriving geographic data, and the order is Nom Nom's own ranking rather than Google's search order.
-    - Whether historical Rank labels engage §3.2.3(g). They show positions in Nom Nom's own earlier list, and the caption now reads "ranks show Nom Nom's original recommendation order". Both questions are judged low risk but are not settled by the text.
+    - Whether historical Rank labels engage §3.2.3(g). They show positions in Nom Nom's own earlier list, and the caption now reads "ranks show Nom Nom's original recommendation order; restaurant details and distances are current". Both questions are judged low risk but are not settled by the text.
   - **Concerns that already existed:** these are app-wide and predate Phase 3F. They are not introduced by it:
     - re-ranking and filtering Google results under §3.2.3(g)
     - the recommended disclosure of ranking factors
