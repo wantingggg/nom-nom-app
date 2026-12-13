@@ -53,6 +53,8 @@ export interface RecommendationOrchestratorDependencies {
   halalVerificationRepository?: HalalVerificationRepository;
   halalVerificationTimeoutMs?: number;
   now?: () => Date;
+  /** Group Dining only; set by the server, never by a callable payload. */
+  groupCuisineDiscovery?: boolean;
 }
 
 export type ExplanationCode =
@@ -797,6 +799,8 @@ export async function orchestrateRecommendation(
         searchQuery: input.searchQuery,
         languageCode: "en",
         regionCode: "MY",
+        ...(dependencies.groupCuisineDiscovery === true ?
+          {groupCuisineDiscovery: true} : {}),
       }, dependencies.placesTransport, undefined, signal),
     dependencies.retrievalTimeoutMs ?? 12000);
   } catch (error) {

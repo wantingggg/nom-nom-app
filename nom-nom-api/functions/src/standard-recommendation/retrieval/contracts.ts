@@ -14,6 +14,11 @@ export interface RecommendationRetrievalRequest {
   searchQuery?: string | null;
   languageCode?: string;
   regionCode?: string;
+  /**
+   * Server-side Group Dining opt-in: also retrieve candidates from the soft
+   * cuisine preferences' Google categories. Never set from client input.
+   */
+  groupCuisineDiscovery?: boolean;
 }
 
 export interface RetrievalConfig {
@@ -60,6 +65,8 @@ export interface RetrievalStrategy {
   kind: PlacesSearchKind;
   nearbyBody?: NearbySearchBody;
   textBody?: TextSearchBody;
+  /** Runs within the call budget even after the candidate target is met. */
+  alwaysRun?: boolean;
 }
 
 export interface GooglePlacesPage {

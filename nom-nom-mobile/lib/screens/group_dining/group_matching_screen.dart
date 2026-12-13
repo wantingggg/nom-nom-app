@@ -1,5 +1,6 @@
 import '../../widgets/restaurant_photo_fallback.dart';
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
@@ -1129,12 +1130,42 @@ class GroupMatchInfo extends StatelessWidget {
   const GroupMatchInfo({required this.explanation, super.key});
   final String explanation;
 
+  /// Widest the tooltip may be; narrower on small screens.
+  static const maxTooltipWidth = 260.0;
+
   @override
   Widget build(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
     return Tooltip(
       message: explanation,
       triggerMode: TooltipTriggerMode.tap,
       showDuration: const Duration(seconds: 6),
+      constraints: BoxConstraints(
+        maxWidth: math.max(0, math.min(maxTooltipWidth, screenWidth - 32)),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      preferBelow: true,
+      verticalOffset: 14,
+      decoration: BoxDecoration(
+        color: AppTheme.darkText,
+        borderRadius: BorderRadius.circular(10),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      textStyle: const TextStyle(
+        fontFamily: AppTheme.poppinsFont,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        height: 1.4,
+        color: Colors.white,
+      ),
+      textAlign: TextAlign.start,
       child: const Padding(
         padding: EdgeInsets.only(left: 4),
         child: Icon(

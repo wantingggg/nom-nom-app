@@ -1458,3 +1458,31 @@ test("current fit is assessed on read for host and members from the generation's
   // And the stale result is no longer readable at all.
   await assert.rejects(readGroupRecommendationCards(db, id, "fit-host", details), (e: {code?: string}) => e.code === "failed-precondition");
 });
+
+test("group generation searches the members' shared cuisine and keeps general candidates", async () => {
+  const created = await groupOperation(db, "cuisine-host", "Host", {action: "create", name: "Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const id = created.groupId as string;
+  const code = (await db.collection("groups").doc(id).get()).get("code");
+  await groupOperation(db, "cuisine-guest", "Guest", {action: "join", code}, now);
+  const japanese = {...prefs, halalRequired: false};
+  await groupOperation(db, "cuisine-host", "Host", {action: "preferences", groupId: id, preferences: japanese}, now);
+  await groupOperation(db, "cuisine-guest", "Guest", {action: "preferences", groupId: id, preferences: {...japanese, budgetPerPerson: 30}}, now);
+  const place = (id: string, types: string[], latitude = 3) => ({id, displayName: {text: id}, location: {latitude, longitude: 101}, primaryType: types[0], types, businessStatus: "OPERATIONAL", rating: 4.4, userRatingCount: 50});
+  const general = Array.from({length: 20}, (_, index) => place(`near-${index}`, ["indian_restaurant", "restaurant"]));
+  const sushi = place("sushi", ["sushi_restaurant", "restaurant"], 3.01);
+  const requested: string[][] = [];
+  const placesTransport = {
+    searchNearby: async (body: {includedTypes: string[]; maxResultCount: number}) => {
+      requested.push(body.includedTypes);
+      return {places: [...general, sushi].filter((item) => item.types.some((type) => body.includedTypes.includes(type))).slice(0, body.maxResultCount)};
+    },
+    searchText: async () => ({places: []}),
+  };
+  const response = await generateGroupRecommendations(db, id, "cuisine-host", {placesTransport});
+  assert.deepEqual(requested[0], ["japanese_restaurant", "ramen_restaurant", "sushi_restaurant"]);
+  assert.deepEqual(requested[1], ["restaurant", "cafe"]);
+  assert.ok(requested.length <= 3);
+  const items = [...response.mainResults, ...response.alternatives].sort((a, b) => (a.topsisRank ?? 99) - (b.topsisRank ?? 99));
+  assert.equal(items[0].restaurant.placeId, "sushi");
+  assert.ok(items.some((item) => item.restaurant.placeId.startsWith("near-")));
+});

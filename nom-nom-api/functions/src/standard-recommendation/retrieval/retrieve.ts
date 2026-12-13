@@ -113,10 +113,11 @@ export async function retrieveRecommendationCandidates(
   // Give each strategy one request before spending calls on pagination.
   for (const strategy of strategies) {
     signal?.throwIfAborted();
+    if (callsUsed >= maximumCalls) break;
     if (
-      callsUsed >= maximumCalls ||
-      candidates.size >= config.targetUniqueCandidates
-    ) break;
+      candidates.size >= config.targetUniqueCandidates &&
+      strategy.alwaysRun !== true
+    ) continue;
     const response = await executeCall(strategy, transport, undefined, signal);
     callsUsed += 1;
     const nextPage = recordPage(strategy, 1, response, candidates, calls);

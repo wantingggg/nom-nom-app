@@ -40,7 +40,7 @@ export async function generateGroupRecommendations(
       mode: "ai", origin: {source: "selected_area", ...prefs.sharedLocation},
       chatbot: {soft: {cuisineIds: prefs.cuisineIds, budgetMyr: prefs.budgetMedianMyr,
         preferredDistanceKm: prefs.preferredDistanceMedianKm}, hard: {halalRequired: prefs.halalRequired}},
-    }, {...dependencies, loadProfile: async () => ({exists: false, data: null})});
+    }, {...dependencies, groupCuisineDiscovery: true, loadProfile: async () => ({exists: false, data: null})});
     const response = toPublicRecommendationResponse(internal);
     await db.runTransaction(async (tx) => {
       const votingRef = ref.collection("voting").doc("current");

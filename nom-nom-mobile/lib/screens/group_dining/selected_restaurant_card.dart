@@ -10,6 +10,7 @@ import '../../services/restaurant_service.dart';
 import '../../services/group_dining_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/restaurant_photo_fallback.dart';
 import '../home/restaurant_details_screen.dart';
 import 'group_voting_panel.dart';
 
@@ -169,19 +170,15 @@ class SelectedRestaurantCard extends StatelessWidget {
                                   ),
                                   builder: (context, snapshot) =>
                                       snapshot.data == null
-                                      ? const ColoredBox(
-                                          color: Color(0xFFF1F5F9),
-                                        )
+                                      ? const RestaurantPhotoFallback()
                                       : Image.network(
                                           snapshot.data!,
                                           fit: BoxFit.cover,
                                           errorBuilder: (_, _, _) =>
-                                              const ColoredBox(
-                                                color: Color(0xFFF1F5F9),
-                                              ),
+                                              const RestaurantPhotoFallback(),
                                         ),
                                 )
-                              : const ColoredBox(color: Color(0xFFF1F5F9)),
+                              : const RestaurantPhotoFallback(),
                         ),
                       ),
                       const SizedBox(width: 12),

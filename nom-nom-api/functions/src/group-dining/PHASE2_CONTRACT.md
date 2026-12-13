@@ -41,3 +41,23 @@ change during work returns `aborted`. Reads with stale or missing results return
 `failed-precondition`. Places failures produce unavailable cards rather than
 substituting a different restaurant. Direct client writes are denied by the
 existing rules, and the existing recursive cleanup removes result documents.
+
+Group candidate retrieval is cuisine-aware (server-side opt-in
+`groupCuisineDiscovery`, never accepted from a callable payload). With combined
+cuisines, generation first runs Nearby searches for those cuisines' existing
+Google categories (`cuisineTypeRegistry`), nearest first, within the unchanged
+radius: one search of 20 for one cuisine, or two interleaved searches of 10 for
+two or more. The general nearest search always runs as well, so the pool keeps
+non-cuisine candidates and cuisine stays a soft preference. Halal-required
+groups keep the Halal search first, then add one cuisine search, whose results
+still pass the unchanged Halal eligibility check. The AI call limit (3), Place
+ID deduplication, CBF, AHP, TOPSIS, weights and Match % are unchanged, and so
+are Directory and Assistant retrieval. With three or more cuisines, each cuisine
+is not guaranteed its own slot; places named like a cuisine but not categorised
+as one are found only by the general search.
+
+This change followed a physical-device test where two members chose Japanese
+but received Indian and cafe results. Code tracing and local runs showed that
+group retrieval previously ignored soft cuisines, which explains that outcome.
+The production candidate pool and group location from that test were not
+inspected, so the incident itself is not independently confirmed.

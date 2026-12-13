@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_matching_screen.dart';
+import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/utils/group_match_explanation.dart';
 
 Map<String, Object?> fit({
@@ -118,5 +120,75 @@ void main() {
     await tester.pump(const Duration(seconds: 7));
     await tester.pumpAndSettle();
     expect(find.text(sentence), findsNothing);
+  });
+
+  group('compact tooltip', () {
+    const long =
+        "Based on current details, it likely matches your group's preferred "
+        "cuisines and may fit your group's budget but is beyond your group's "
+        'preferred distance.';
+
+    Future<void> show(WidgetTester tester, double width) async {
+      tester.view.physicalSize = Size(width, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment(0.6, -0.5),
+              child: GroupMatchInfo(explanation: long),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byIcon(Icons.info_outline_rounded));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+
+    testWidgets('solid dark-slate, rounded, white Poppins, max 260 wide', (
+      tester,
+    ) async {
+      await show(tester, 400);
+      final tooltip = tester.widget<Tooltip>(find.byType(Tooltip));
+      final decoration = tooltip.decoration! as BoxDecoration;
+      expect(decoration.color, AppTheme.darkText);
+      expect(decoration.color!.a, 1.0);
+      expect(decoration.borderRadius, BorderRadius.circular(10));
+      expect(tooltip.textStyle!.color, Colors.white);
+      expect(tooltip.textStyle!.fontFamily, AppTheme.poppinsFont);
+      expect(tooltip.constraints!.maxWidth, 260);
+      expect(tooltip.triggerMode, TooltipTriggerMode.tap);
+      expect(tooltip.preferBelow, isTrue);
+
+      final text = find.text(long);
+      expect(text, findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(text).width, lessThanOrEqualTo(260 - 24));
+      // Shown just below the icon, not across the screen.
+      final icon = tester.getRect(find.byIcon(Icons.info_outline_rounded));
+      final box = tester.getRect(text);
+      expect(box.top, greaterThan(icon.bottom));
+      expect(box.top - icon.bottom, lessThan(40));
+      expect(box.left, greaterThanOrEqualTo(16));
+      expect(box.right, lessThanOrEqualTo(400 - 16));
+    });
+
+    testWidgets('narrow screens shrink the tooltip without clipping', (
+      tester,
+    ) async {
+      await show(tester, 240);
+      final tooltip = tester.widget<Tooltip>(find.byType(Tooltip));
+      expect(tooltip.constraints!.maxWidth, 240 - 32);
+      final text = find.text(long);
+      expect(tester.takeException(), isNull);
+      final rect = tester.getRect(text);
+      expect(rect.left, greaterThanOrEqualTo(0));
+      expect(rect.right, lessThanOrEqualTo(240));
+      final paragraph = tester.renderObject<RenderParagraph>(
+        find.descendant(of: text, matching: find.byType(RichText)),
+      );
+      expect(paragraph.didExceedMaxLines, isFalse);
+    });
   });
 }

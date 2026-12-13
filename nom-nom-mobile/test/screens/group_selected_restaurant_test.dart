@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/group_dining/selected_restaurant_card.dart';
 import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
+import 'package:nom_nom_mobile/theme/app_theme.dart';
+import 'package:nom_nom_mobile/widgets/restaurant_photo_fallback.dart';
 
 class RouteCapture extends NavigatorObserver {
   Route<dynamic>? last;
@@ -123,5 +125,78 @@ void main() {
     expect(find.text('Test Cafe'), findsOneWidget);
     expect(find.text('76% Match'), findsOneWidget);
     expect(find.byIcon(Icons.chevron_right), findsNothing);
+  });
+
+  group('photo placeholder', () {
+    Future<void> pumpCard(WidgetTester tester, List<dynamic> photos) =>
+        tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SelectedRestaurantCard(
+                selection: const {'state': 'voting', 'placeId': 'p'},
+                card: {
+                  'placeId': 'p',
+                  'details': {
+                    'placeId': 'p',
+                    'name': 'Cafe',
+                    'address': 'Road',
+                    'latitude': 3.0,
+                    'longitude': 101.0,
+                    'types': <String>[],
+                    'photos': photos,
+                  },
+                },
+              ),
+            ),
+          ),
+        );
+
+    void expectFallback(WidgetTester tester) {
+      expect(find.byType(RestaurantPhotoFallback), findsOneWidget);
+      expect(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is ColoredBox && widget.color == const Color(0xFFF1F5F9),
+        ),
+        findsNothing,
+      );
+      final box = tester.widget<ColoredBox>(
+        find.descendant(
+          of: find.byType(RestaurantPhotoFallback),
+          matching: find.byType(ColoredBox),
+        ),
+      );
+      expect(box.color, const Color(0xFFFFF3D6));
+      final icon = tester.widget<Icon>(find.byIcon(Icons.restaurant_rounded));
+      expect(icon.color, AppTheme.brown);
+    }
+
+    testWidgets('no photo shows the Nom Nom placeholder', (tester) async {
+      await pumpCard(tester, const []);
+      expectFallback(tester);
+    });
+
+    testWidgets('an unsafe or unattributed photo link shows the placeholder', (
+      tester,
+    ) async {
+      await pumpCard(tester, const [
+        {
+          'name': 'places/p/photos/x',
+          'googleMapsUri': 'javascript:alert(1)',
+          'attributions': [
+            {'displayName': 'A'},
+          ],
+        },
+      ]);
+      expectFallback(tester);
+      await pumpCard(tester, const [
+        {
+          'name': 'places/p/photos/x',
+          'googleMapsUri': 'https://maps.google.com/?cid=1',
+          'attributions': <dynamic>[],
+        },
+      ]);
+      expectFallback(tester);
+    });
   });
 }

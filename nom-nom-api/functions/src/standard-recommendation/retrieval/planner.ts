@@ -2,6 +2,7 @@
 import {cuisineTypeRegistry} from "../cuisine.js";
 import {CuisineId, InterpretedPreferences} from "../contracts.js";
 import {
+  NearbySearchBody,
   RecommendationRetrievalRequest,
   RetrievalConfig,
   RetrievalStrategy,
@@ -81,6 +82,25 @@ function includedTypes(preferences: InterpretedPreferences): string[] {
   return cuisineTypes.length > 0 ? cuisineTypes : ["restaurant", "cafe"];
 }
 
+/**
+ * Splits soft cuisines into at most `parts` interleaved Google type lists, so
+ * with two or more cuisines no single cuisine is searched before the others.
+ */
+function softCuisineTypeGroups(
+  preferences: InterpretedPreferences,
+  parts: number,
+): string[][] {
+  const ids = preferences.soft.cuisineIds?.value ?? [];
+  const groups = Array.from(
+    {length: Math.min(parts, ids.length)},
+    () => [] as CuisineId[],
+  );
+  ids.forEach((id, index) => groups[index % groups.length].push(id));
+  return groups.map((group) => unique(group.flatMap(
+    (id) => [...cuisineTypeRegistry[id]],
+  )).slice(0, 50)).filter((types) => types.length > 0);
+}
+
 /** Creates one Directory strategy or bounded complementary AI strategies. */
 export function planRetrieval(
   request: RecommendationRetrievalRequest,
@@ -140,6 +160,39 @@ export function planRetrieval(
 
   if (request.mode === "directory") {
     return [textStrategy ?? nearby("DISTANCE")].slice(0, maximumCalls);
+  }
+
+  if (request.groupCuisineDiscovery === true && query === undefined) {
+    const halal = request.preferences.hard.halalRequired;
+    // Cuisine searches never replace the Halal search: their results still
+    // pass the unchanged Halal eligibility check, so they can only add
+    // Halal-listed places of the preferred cuisines.
+    const cuisineGroups = softCuisineTypeGroups(
+      request.preferences, halal ? 1 : 2,
+    );
+    if (cuisineGroups.length > 0) {
+      const perCall = Math.min(20, config.resultsPerCall);
+      const cuisineCalls = cuisineGroups.map((cuisineTypes, index):
+        RetrievalStrategy => ({
+        id: `nearby-cuisine-${index + 1}`,
+        kind: "nearby",
+        alwaysRun: true,
+        nearbyBody: {
+          ...nearby("DISTANCE").nearbyBody as NearbySearchBody,
+          includedTypes: cuisineTypes,
+          // Two cuisine calls share one call's worth of results equally.
+          maxResultCount: cuisineGroups.length > 1 ?
+            Math.ceil(perCall / 2) : perCall,
+        },
+      }));
+      // The general nearest search always runs too, so the pool keeps
+      // non-cuisine candidates and cuisine remains a soft preference.
+      const general = {...nearby("DISTANCE"), alwaysRun: true};
+      return (halal ?
+        [general, ...cuisineCalls, nearby("POPULARITY")] :
+        [...cuisineCalls, general, nearby("POPULARITY")]
+      ).slice(0, maximumCalls);
+    }
   }
 
   return [
