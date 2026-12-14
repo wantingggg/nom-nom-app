@@ -4,6 +4,7 @@ import {Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {validateGroupPreferences} from "./contract.js";
+import {commitGroupNotifications, noNotifications, prepareGroupNotifications} from "../notifications/events.js";
 
 const maxMembers = 20;
 const joinWindowMs = 15 * 60 * 1000;
@@ -149,11 +150,14 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         return {groupId: id};
       }
       if (group.memberCount >= maxMembers) throw new HttpsError("not-found", "Invitation is invalid or unavailable.");
+      const joined = await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+        {type: "member_joined", groupId: id, key: String(group.version + 1)}, clock());
       if (voting.data()?.source === "assistant") tx.delete(votingRef);
       tx.create(member.ref, {name, ready: false, version: 0, joinedAt: Timestamp.fromMillis(clock())});
       tx.set(membership, {groupId: id});
       tx.update(ref, {memberCount: group.memberCount + 1, allReady: false, version: group.version + 1,
         membershipRevision: (group.membershipRevision ?? 0) + 1});
+      commitGroupNotifications(tx, joined);
       return {groupId: id};
     });
   }
@@ -180,14 +184,19 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       const halalChanged = previousHalal !== preferences.halalRequired;
       const revision = validity.data()?.dietaryRevision ?? 0;
       if (!Number.isSafeInteger(revision) || revision < 0) throw new HttpsError("failed-precondition", "Dietary context is unavailable.");
+      const readyCount = group.readyCount + (member.data()?.ready === true ? 0 : 1);
+      // Only the change that makes every member ready, never later edits.
+      const allReady = group.allReady !== true && group.memberCount >= 2 && readyCount === group.memberCount ?
+        await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+          {type: "all_ready", groupId: id, key: String(group.version + 1)}, clock()) : noNotifications;
       if (halalChanged && selection.data()?.source === "assistant") {
         tx.update(votingRef, {validationState: "pending"});
       }
       if (halalChanged) tx.set(validityRef, {dietaryRevision: revision + 1}, {merge: true});
       tx.set(preferencesRef, preferences);
       tx.update(memberRef, {ready: true, version: (member.data()?.version ?? 0) + 1});
-      const readyCount = group.readyCount + (member.data()?.ready === true ? 0 : 1);
       tx.update(ref, {readyCount, allReady: readyCount === group.memberCount, version: group.version + 1});
+      commitGroupNotifications(tx, allReady);
       return {groupId: id};
     }
     if (action === "unready") {
@@ -201,6 +210,23 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
       return {groupId: id, allReady: group.memberCount >= 2 && group.readyCount === group.memberCount, version: group.version};
     }
     if (action === "leave") {
+      const nextVersion = String(group.version + 1);
+      let notices = [noNotifications];
+      if (group.hostUid === uid) {
+        const members = await tx.get(ref.collection("members"));
+        notices = [await prepareGroupNotifications(db, tx, members.docs.map((doc) => doc.id), uid,
+          {type: "group_closed", groupId: id, key: nextVersion}, clock())];
+      } else {
+        const remaining = group.memberCount - 1;
+        const remainingReady = group.readyCount - (member.data()?.ready === true ? 1 : 0);
+        notices = [await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+          {type: "member_left", groupId: id, key: nextVersion}, clock())];
+        // A not-ready member leaving can make everyone else ready.
+        if (group.allReady !== true && remaining >= 2 && remainingReady === remaining) {
+          notices.push(await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+            {type: "all_ready", groupId: id, key: nextVersion}, clock()));
+        }
+      }
       tx.delete(membership);
       if (group.hostUid === uid) {
         tx.update(ref, {status: "closed", allReady: false, version: group.version + 1, closedAt: Timestamp.fromMillis(clock())});
@@ -216,6 +242,7 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
         tx.update(ref, {memberCount, readyCount, allReady: memberCount > 0 && readyCount === memberCount,
           version: group.version + 1, membershipRevision: (group.membershipRevision ?? 0) + 1});
       }
+      commitGroupNotifications(tx, ...notices);
       return {groupId: id};
     }
     throw new HttpsError("invalid-argument", "Unsupported group action.");

@@ -8,6 +8,7 @@ import {readMatchingSnapshot} from "./matching-snapshot.js";
 import {CurrentGroupPlace} from "./current-places.js";
 import {aggregateGroupPreferences} from "./aggregation.js";
 import {GroupAggregationContract} from "./contract.js";
+import {commitGroupNotifications, prepareGroupNotifications} from "../notifications/events.js";
 import {assessCurrentGroupFit, GroupMatchCurrentFit} from "./current-fit.js";
 
 export async function generateGroupRecommendations(
@@ -50,6 +51,10 @@ export async function generateGroupRecommendations(
           current.allReady !== true || current.memberCount < 2 || result.data()?.token !== token) {
         throw new HttpsError("aborted", "Group changed. Please try again.");
       }
+      // The version check above means these are the members it was generated for.
+      const members = await tx.get(ref.collection("members"));
+      const ready = await prepareGroupNotifications(db, tx, members.docs.map((doc) => doc.id), uid,
+        {type: "recommendations_ready", groupId, key: token}, Date.now());
       // A successful new group generation supersedes an AI decision atomically.
       // Do not remove it when generation merely starts or fails.
       if (voting.data()?.source === "assistant") tx.delete(votingRef);
@@ -63,6 +68,7 @@ export async function generateGroupRecommendations(
             item.relativeCloseness >= 0 && item.relativeCloseness <= 1 ? item.relativeCloseness : null,
         }))} : {}),
         createdAt: FieldValue.serverTimestamp()});
+      commitGroupNotifications(tx, ready);
     });
     return {...response, generationId: token, groupVersion: snapshot.version};
   } catch (error) {

@@ -37,6 +37,7 @@ import 'restaurant_details_screen.dart';
 import 'home_search_coordinator.dart';
 import 'home_preference_policy.dart';
 import 'restaurant_search_matcher.dart';
+import '../../widgets/notification_bell_button.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -1307,6 +1308,10 @@ class _HomeScreenState extends State<HomeScreen> {
           sharedController: _directoryController,
           embedded: true,
           refreshFavourites: _directoryFavouritesRefresh,
+          // The same signal fires whenever Bite Directory becomes active.
+          notificationBell: NotificationBellButton(
+            refreshSignal: _directoryFavouritesRefresh,
+          ),
           onShowMap: () => setState(() => _showMap = true),
         ),
         map: Stack(

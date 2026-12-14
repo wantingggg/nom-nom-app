@@ -1,8 +1,16 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {randomUUID} from "node:crypto";
-import {FieldValue, Firestore} from "firebase-admin/firestore";
+import {DocumentReference, FieldValue, Firestore, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import {assistantFeatureEpoch} from "./assistant-feature.js";
+import {commitGroupNotifications, noNotifications, prepareGroupNotifications} from "../notifications/events.js";
+
+/** Reads every member's ID; call before the transaction's first write. */
+async function selectedNotice(db: Firestore, tx: Transaction, group: DocumentReference, uid: string, selectionId: string, replaced: boolean) {
+  const members = await tx.get(group.collection("members"));
+  return prepareGroupNotifications(db, tx, members.docs.map((doc) => doc.id), uid,
+    {type: "restaurant_selected", groupId: group.id, key: selectionId, source: "group_recommendation", replaced}, Date.now());
+}
 
 /** Select an entry from the current committed recommendation generation. */
 export async function selectGroupRestaurant(db: Firestore, uid: string | null, input: unknown) {
@@ -50,9 +58,11 @@ export async function selectGroupRestaurant(db: Firestore, uid: string | null, i
         throw new HttpsError("aborted", "Selection changed. Please refresh.");
       }
       if (activeAssistant) {
+        const notice = await selectedNotice(db, tx, group, uid, selectionId, true);
         tx.set(selection, {selectionId, placeId: data.placeId, generationId: rec.generationId,
           groupVersion: g.version, state: "voting", votes: {}, selectedAt: FieldValue.serverTimestamp(),
           confirmedAt: null, votingRound: 0, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
+        commitGroupNotifications(tx, notice);
         return {selectionId, generationId: rec.generationId, groupVersion: g.version};
       }
     }
@@ -63,9 +73,11 @@ export async function selectGroupRestaurant(db: Firestore, uid: string | null, i
     }
     const expected = sameContext ? current?.selectionId ?? null : null;
     if (data.expectedSelectionId !== expected) throw new HttpsError("aborted", "Selection changed. Please refresh.");
+    const notice = await selectedNotice(db, tx, group, uid, selectionId, expected !== null);
     tx.set(selection, {selectionId, placeId: data.placeId, generationId: rec.generationId,
       groupVersion: g.version, state: "voting", votes: {}, selectedAt: FieldValue.serverTimestamp(),
       confirmedAt: null, votingRound: 0, requestId: data.requestId, expectedSelectionId: data.expectedSelectionId});
+    commitGroupNotifications(tx, notice);
     return {selectionId, generationId: rec.generationId, groupVersion: g.version};
   });
 }
@@ -133,10 +145,18 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
         return {selectionId: current.selectionId, voteRevision: revision};
       }
       if (data.expectedVoteRevision !== revision) throw new HttpsError("aborted", "Your vote changed. Please refresh.");
+      const members = await tx.get(group.collection("members"));
+      const everyoneVoted = (ballots: Record<string, unknown>) => members.docs.every((member) => ballots[member.id] === "yes" || ballots[member.id] === "no");
+      const before = everyoneVoted(votes);
       votes[uid] = data.vote;
+      // Only the vote that completes the round, never later vote changes.
+      const allVoted = !before && members.size >= 2 && everyoneVoted(votes) ?
+        await prepareGroupNotifications(db, tx, [g.hostUid], uid,
+          {type: "all_voted", groupId: group.id, key: `${current.selectionId}_${round}`}, Date.now()) : noNotifications;
       revisions[uid] = revision + 1;
       requests[uid] = {id: data.requestId, vote: data.vote, expectedRevision: revision};
       tx.update(selection, {votes, voteRevisions: revisions, voteRequests: requests});
+      commitGroupNotifications(tx, allVoted);
       return {selectionId: current.selectionId, voteRevision: revision + 1};
     }
     if (g.hostUid !== uid) throw new HttpsError("permission-denied", "Only the host can confirm.");
@@ -149,7 +169,10 @@ export async function groupVoteOperation(db: Firestore, uid: string | null, inpu
     if (values.some((value) => value !== "yes" && value !== "no") || values.filter((value) => value === "yes").length <= members.size / 2) {
       throw new HttpsError("failed-precondition", "All members must vote and a majority must approve.");
     }
+    const confirmed = await prepareGroupNotifications(db, tx, members.docs.map((member) => member.id), uid,
+      {type: "restaurant_confirmed", groupId: group.id, key: `${current.selectionId}_${round}`}, Date.now());
     tx.update(selection, {state: "confirmed", confirmedAt: FieldValue.serverTimestamp()});
+    commitGroupNotifications(tx, confirmed);
     return {selectionId: current.selectionId, state: "confirmed"};
   });
 }

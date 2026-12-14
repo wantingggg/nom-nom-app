@@ -5,6 +5,7 @@ import {HttpsError} from "firebase-functions/v2/https";
 import {readAssistantSelectionContext, readAssistantSelectionContextInTransaction} from "./assistant-selection-context.js";
 import {CurrentGroupPlace} from "./current-places.js";
 import {AssistantProvenanceOptions} from "./assistant-provenance.js";
+import {commitGroupNotifications, prepareGroupNotifications} from "../notifications/events.js";
 
 /**
  * Internal only: not registered with a callable until source-aware voting,
@@ -69,11 +70,15 @@ export async function selectAssistantRestaurant(
     if (data.expectedSelectionId !== expected) throw new HttpsError("aborted", "Selection changed. Please refresh.");
     if (valid && current.placeId === id) return {selectionId: current.selectionId, source: current.source ?? "group_recommendation", unchanged: true};
     if (valid && current.state === "confirmed") throw new HttpsError("failed-precondition", "Reopen voting before changing the confirmed restaurant.");
+    const members = await tx.get(group.collection("members"));
+    const notice = await prepareGroupNotifications(db, tx, members.docs.map((member) => member.id), uid,
+      {type: "restaurant_selected", groupId: group.id, key: selectionId, source: "assistant", replaced: Boolean(valid)}, Date.now());
     tx.set(selectionRef, {source: "assistant", selectionId, placeId: id, groupVersion: context.groupVersion,
       membershipRevision: context.membershipRevision, activationId: context.activationId,
       validationState: "valid", hasUnknownDietaryRequirements: context.hasUnknownDietaryRequirements,
       state: "voting", votes: {}, votingRound: 0, selectedAt: FieldValue.serverTimestamp(), confirmedAt: null,
       requestId: data.requestId, requestFingerprint});
+    commitGroupNotifications(tx, notice);
     return {selectionId, source: "assistant", unchanged: false, hasUnknownDietaryRequirements: context.hasUnknownDietaryRequirements};
   });
 }

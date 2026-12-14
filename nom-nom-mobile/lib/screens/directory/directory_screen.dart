@@ -127,6 +127,7 @@ class DirectoryScreen extends StatefulWidget {
     this.embedded = false,
     this.onShowMap,
     this.refreshFavourites,
+    this.notificationBell,
   });
 
   final DirectoryLaunchContext? initialContext;
@@ -134,6 +135,7 @@ class DirectoryScreen extends StatefulWidget {
   final bool embedded;
   final VoidCallback? onShowMap;
   final Listenable? refreshFavourites;
+  final Widget? notificationBell;
 
   @override
   State<DirectoryScreen> createState() => _DirectoryScreenState();
@@ -804,6 +806,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                   children: [
                     DirectoryHeader(
                       onShowMap: widget.onShowMap,
+                      notificationBell: widget.notificationBell,
                       locationLabel:
                           widget.sharedController != null &&
                               widget.sharedController!.confirmedOrigin == null
@@ -1022,10 +1025,14 @@ class DirectoryHeader extends StatelessWidget {
     super.key,
     required this.locationLabel,
     this.onShowMap,
+    this.notificationBell,
   });
 
   final String? locationLabel;
   final VoidCallback? onShowMap;
+
+  /// Shown immediately to the left of the Map button.
+  final Widget? notificationBell;
 
   @override
   Widget build(BuildContext context) {
@@ -1084,10 +1091,13 @@ class DirectoryHeader extends StatelessWidget {
             ],
           ),
         ),
-        if (onShowMap != null) ...[
+        if (notificationBell != null || onShowMap != null)
           const SizedBox(width: 12),
+        ?notificationBell,
+        if (notificationBell != null && onShowMap != null)
+          const SizedBox(width: 8),
+        if (onShowMap != null)
           DirectoryViewSwitch(showingMap: false, onPressed: onShowMap!),
-        ],
       ],
     );
   }

@@ -30,6 +30,7 @@ import {generateGroupRecommendations, readGroupRecommendationCards,
   from "./group-dining/recommendations.js";
 import {currentGroupPlaces} from "./group-dining/current-places.js";
 import {assistantVotingOperation} from "./group-dining/assistant-operations.js";
+import {notificationOperation} from "./notifications/operations.js";
 import {
   essentialPlaceFields, malformedPlaceDetails, placeDetailsFailure,
 } from "./place-details-errors.js";
@@ -223,6 +224,13 @@ interface RestaurantDetailsInput {
 interface RestaurantAutocompleteInput {
   query?: unknown;
 }
+
+export const notificationsV1 = onCall(
+  {region: "asia-southeast1", maxInstances: 3, timeoutSeconds: 30},
+  (request) => notificationOperation(
+    firestore, request.auth?.uid ?? null, request.data,
+  ),
+);
 
 export const deleteAccountV1 = onCall(
   {
