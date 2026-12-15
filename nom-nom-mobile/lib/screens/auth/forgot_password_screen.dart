@@ -91,7 +91,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   shape: BoxShape.circle,
                   border: Border.all(color: const Color(0xFFF4D998)),
                 ),
-                child: const NomNomResetMascot(size: 112),
+                child: const NomNomForgotPasswordMascot(size: 112),
               ),
               const SizedBox(height: 24),
               const Text(
@@ -176,7 +176,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                           height: 20,
                           child: CircularProgressIndicator(
                             strokeWidth: 2,
-                            color: Colors.white,
+                            color: AppTheme.brown,
+                            backgroundColor: Colors.white,
                           ),
                         )
                       : const Text('Send reset link'),

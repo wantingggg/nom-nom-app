@@ -11,6 +11,20 @@ class AuthException implements Exception {
   String toString() => message;
 }
 
+/// The outcome of [AuthService.signUp]: the account was created, and the
+/// verification email request either was accepted by Firebase or failed.
+class SignUpResult {
+  const SignUpResult({
+    required this.user,
+    required this.verificationEmailRequested,
+    this.verificationEmailError,
+  });
+
+  final User user;
+  final bool verificationEmailRequested;
+  final String? verificationEmailError;
+}
+
 /// Keeps Firebase Authentication calls out of the screen widgets.
 class AuthService {
   AuthService({FirebaseAuth? auth}) : _auth = auth ?? FirebaseAuth.instance;
@@ -21,28 +35,51 @@ class AuthService {
 
   User? get currentUser => _auth.currentUser;
 
-  Future<User> signUp({
+  /// Creates the account and asks Firebase to send the verification email.
+  ///
+  /// Account creation and the email request are reported separately: once the
+  /// account exists, a failed email request does not throw (the account
+  /// cannot be created twice), it is returned in [SignUpResult] so the app can
+  /// offer a resend. A successful request only means Firebase accepted it, not
+  /// that the email reached the inbox.
+  Future<SignUpResult> signUp({
     required String username,
     required String email,
     required String password,
   }) async {
+    final User user;
     try {
       final credential = await _auth.createUserWithEmailAndPassword(
         email: email.trim(),
         password: password,
       );
-      final user = credential.user;
+      final created = credential.user;
 
-      if (user == null) {
+      if (created == null) {
         throw const AuthException('Unable to create your account.');
       }
 
-      await user.updateDisplayName(username.trim());
-      await user.sendEmailVerification();
-
-      return user;
+      await created.updateDisplayName(username.trim());
+      user = created;
     } on FirebaseAuthException catch (error) {
       throw AuthException(_messageFor(error));
+    }
+
+    try {
+      await user.sendEmailVerification();
+      return SignUpResult(user: user, verificationEmailRequested: true);
+    } on FirebaseAuthException catch (error) {
+      return SignUpResult(
+        user: user,
+        verificationEmailRequested: false,
+        verificationEmailError: _messageFor(error),
+      );
+    } catch (_) {
+      return SignUpResult(
+        user: user,
+        verificationEmailRequested: false,
+        verificationEmailError: 'Something went wrong. Please try again.',
+      );
     }
   }
 

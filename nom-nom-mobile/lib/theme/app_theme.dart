@@ -10,6 +10,7 @@ class AppTheme {
   static const darkText = Color(0xFF1E293B);
   static const mutedText = Color(0xFF64748B);
   static const brown = Color(0xFF92400E);
+  static const switchOffTrack = Color(0xFFD1D5DB);
 
   static const splashDescription = TextStyle(
     fontFamily: poppinsFont,
@@ -75,8 +76,25 @@ class AppTheme {
     fontWeight: FontWeight.w500,
   );
 
+  /// OFF state only; each switch sets its own ON colours. On iOS and macOS,
+  /// Switch.adaptive ignores this, so those switches repeat the OFF colours.
+  static final _switchTheme = SwitchThemeData(
+    trackColor: _whenOff(switchOffTrack),
+    thumbColor: _whenOff(Colors.white),
+    trackOutlineColor: _whenOff(Colors.transparent),
+    // An empty icon draws nothing, but gives OFF the same thumb size as ON.
+    thumbIcon: const WidgetStatePropertyAll(Icon(null)),
+  );
+
+  static WidgetStateProperty<Color?> _whenOff(Color color) =>
+      WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected) ? null : color,
+      );
+
   static ThemeData get light => ThemeData(
     useMaterial3: true,
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: brown),
+    switchTheme: _switchTheme,
     fontFamily: bodyFont,
     textTheme: const TextTheme(
       displayLarge: TextStyle(

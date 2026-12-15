@@ -4,16 +4,36 @@ import '../../widgets/nom_nom_mascot.dart';
 import 'login_screen.dart';
 import '../../services/auth_service.dart';
 import '../../services/user_profile_service.dart';
+import '../../widgets/nom_nom_message_dialog.dart';
+import 'verify_email_screen.dart';
+
+/// Creates the account and requests the verification email. Throws
+/// [AuthException] when the account could not be created.
+typedef RegisterAccount =
+    Future<SignUpResult> Function({
+      required String username,
+      required String email,
+      required String password,
+    });
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({
     this.initialCuisinePreferences = const [],
     this.initialHalalRequired = false,
+    this.registerAccount,
+    this.saveInitialPreferences,
     super.key,
   });
 
   final List<String> initialCuisinePreferences;
   final bool initialHalalRequired;
+
+  /// Test seam; defaults to [AuthService.signUp].
+  final RegisterAccount? registerAccount;
+
+  /// Test seam; defaults to saving the preferences chosen before sign-up with
+  /// [UserProfileService.saveFoodPreferences].
+  final Future<void> Function()? saveInitialPreferences;
 
   @override
   State<SignupScreen> createState() => _SignupScreenState();
@@ -28,6 +48,8 @@ class _SignupScreenState extends State<SignupScreen> {
   bool _isPasswordObscured = true;
   bool _isConfirmPasswordObscured = true;
   bool _rememberMe = false;
+  bool _submitting = false;
+  bool _showingError = false;
 
   @override
   void dispose() {
@@ -39,38 +61,74 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Future<void> _signUp() async {
+    if (_submitting || _showingError) return;
     if (!_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
+    final email = _emailController.text.trim();
+    setState(() => _submitting = true);
 
+    final SignUpResult result;
     try {
-      await AuthService().signUp(
+      result = await (widget.registerAccount ?? AuthService().signUp)(
         username: _usernameController.text,
-        email: _emailController.text,
+        email: email,
         password: _passwordController.text,
       );
-
-      await UserProfileService().saveFoodPreferences(
-        halalRequired: widget.initialHalalRequired,
-        cuisinePreferences: widget.initialCuisinePreferences,
-        dietaryPreferences: const [],
-      );
-
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Account created. Please check your email to verify it.',
-          ),
-        ),
-      );
     } on AuthException catch (error) {
-      if (!mounted) return;
+      _showError(error.message);
+      return;
+    } catch (_) {
+      _showError('Something went wrong. Please try again.');
+      return;
+    }
 
-      ScaffoldMessenger.of(
+    // The account now exists, so the user always continues to verification,
+    // even if saving the starting preferences fails (they can be set again
+    // from Profile).
+    try {
+      await (widget.saveInitialPreferences ?? _saveInitialPreferences)();
+    } catch (_) {}
+
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => VerifyEmailScreen(
+          email: result.user.email ?? email,
+          reason: result.verificationEmailRequested
+              ? VerifyEmailReason.registered
+              : VerifyEmailReason.registeredSendFailed,
+        ),
+      ),
+      (route) => route.isFirst,
+    );
+  }
+
+  Future<void> _saveInitialPreferences() {
+    return UserProfileService().saveFoodPreferences(
+      halalRequired: widget.initialHalalRequired,
+      cuisinePreferences: widget.initialCuisinePreferences,
+      dietaryPreferences: const [],
+    );
+  }
+
+  /// One dialog at a time; OK only closes it and the form keeps its input.
+  Future<void> _showError(String message) async {
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    if (_showingError) return;
+    _showingError = true;
+    try {
+      await showNomNomMessageDialog(
         context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+        title: 'Registration failed',
+        message: message,
+        buttonLabel: 'OK',
+      );
+    } finally {
+      _showingError = false;
     }
   }
 
@@ -111,6 +169,7 @@ class _SignupScreenState extends State<SignupScreen> {
                         isPasswordObscured: _isPasswordObscured,
                         isConfirmPasswordObscured: _isConfirmPasswordObscured,
                         rememberMe: _rememberMe,
+                        isSubmitting: _submitting,
                         onTogglePasswordVisibility: () {
                           setState(() {
                             _isPasswordObscured = !_isPasswordObscured;
@@ -274,6 +333,7 @@ class _SignUpForm extends StatelessWidget {
     required this.isPasswordObscured,
     required this.isConfirmPasswordObscured,
     required this.rememberMe,
+    required this.isSubmitting,
     required this.onTogglePasswordVisibility,
     required this.onToggleConfirmPasswordVisibility,
     required this.onRememberMeChanged,
@@ -288,6 +348,7 @@ class _SignUpForm extends StatelessWidget {
   final bool isPasswordObscured;
   final bool isConfirmPasswordObscured;
   final bool rememberMe;
+  final bool isSubmitting;
   final VoidCallback onTogglePasswordVisibility;
   final VoidCallback onToggleConfirmPasswordVisibility;
   final ValueChanged<bool?> onRememberMeChanged;
@@ -495,17 +556,30 @@ class _SignUpForm extends StatelessWidget {
             width: double.infinity,
             height: 48,
             child: FilledButton(
-              onPressed: onSignUp,
+              key: const Key('sign-up-button'),
+              onPressed: isSubmitting ? null : onSignUp,
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.brown,
                 foregroundColor: Colors.white,
+                disabledBackgroundColor: AppTheme.brown.withValues(alpha: 0.6),
+                disabledForegroundColor: Colors.white,
                 elevation: 3,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(22),
                 ),
                 textStyle: AppTheme.primaryButtonLabel,
               ),
-              child: const Text('Sign Up'),
+              child: isSubmitting
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppTheme.brown,
+                        backgroundColor: Colors.white,
+                      ),
+                    )
+                  : const Text('Sign Up'),
             ),
           ),
           const SizedBox(height: 12),

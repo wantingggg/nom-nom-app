@@ -162,3 +162,78 @@ class NomNomDistanceMascot extends StatelessWidget {
     );
   }
 }
+
+class NomNomNotificationMascot extends StatelessWidget {
+  const NomNomNotificationMascot({super.key, this.size = 92});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_notification.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
+class NomNomSleepingMascot extends StatelessWidget {
+  const NomNomSleepingMascot({super.key, this.size = 92});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_sleeping.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
+class NomNomChatHistoryMascot extends StatelessWidget {
+  const NomNomChatHistoryMascot({super.key, this.size = 92});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_chat_history.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
+class NomNomForgotPasswordMascot extends StatelessWidget {
+  const NomNomForgotPasswordMascot({super.key, this.size = 112});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_forgot_password.svg',
+      width: size,
+      height: size,
+    );
+  }
+}
+
+class NomNomVerifyEmailMascot extends StatelessWidget {
+  const NomNomVerifyEmailMascot({super.key, this.size = 112});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      'assets/images/nom_nom_mascot_verify_email.svg',
+      width: size,
+      height: size,
+    );
+  }
+}

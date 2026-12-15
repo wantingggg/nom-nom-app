@@ -15,6 +15,11 @@ void main() {
                 NomNomAiGuideMascot(size: 60),
                 NomNomFavouriteMascot(size: 60),
                 NomNomResetMascot(size: 60),
+                NomNomNotificationMascot(size: 60),
+                NomNomSleepingMascot(size: 60),
+                NomNomChatHistoryMascot(size: 60),
+                NomNomForgotPasswordMascot(size: 60),
+                NomNomVerifyEmailMascot(size: 60),
                 NomNomEmptyMascot(size: 60),
                 NomNomLocationMascot(width: 100),
                 NomNomBudgetMascot(width: 100),
@@ -34,6 +39,11 @@ void main() {
     expect(find.byType(NomNomAiGuideMascot), findsOneWidget);
     expect(find.byType(NomNomFavouriteMascot), findsOneWidget);
     expect(find.byType(NomNomResetMascot), findsOneWidget);
+    expect(find.byType(NomNomNotificationMascot), findsOneWidget);
+    expect(find.byType(NomNomSleepingMascot), findsOneWidget);
+    expect(find.byType(NomNomChatHistoryMascot), findsOneWidget);
+    expect(find.byType(NomNomForgotPasswordMascot), findsOneWidget);
+    expect(find.byType(NomNomVerifyEmailMascot), findsOneWidget);
     expect(find.byType(NomNomEmptyMascot), findsOneWidget);
     expect(find.byType(NomNomLocationMascot), findsOneWidget);
     expect(find.byType(NomNomBudgetMascot), findsOneWidget);

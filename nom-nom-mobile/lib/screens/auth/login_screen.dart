@@ -1,6 +1,8 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_message_dialog.dart';
 import '../../services/auth_service.dart';
 import '../../services/location_service.dart';
 import '../../services/user_profile_service.dart';
@@ -8,9 +10,22 @@ import '../enable_location_screen.dart';
 import '../home/home_screen.dart';
 import 'forgot_password_screen.dart';
 import 'signup_screen.dart';
+import 'verify_email_screen.dart';
+
+/// Signs in and returns the user. Throws [AuthException] with a message that
+/// is ready to show.
+typedef SignInAction =
+    Future<User> Function({required String email, required String password});
+
+/// AuthService's message for wrong credentials. The Login dialog adds advice
+/// to it; other messages (network, too many attempts…) are shown as they are.
+const _credentialErrorMessage = 'Incorrect email or password.';
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key});
+  const LoginScreen({super.key, this.signIn});
+
+  /// Test seam; defaults to [AuthService.signIn].
+  final SignInAction? signIn;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -21,6 +36,8 @@ class _LoginScreenState extends State<LoginScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _isPasswordObscured = true;
+  bool _submitting = false;
+  bool _showingError = false;
   // bool _rememberMe = false;
 
   @override
@@ -31,12 +48,14 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _login() async {
+    if (_submitting || _showingError) return;
     if (!_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
+    _submitting = true;
 
     try {
-      final user = await AuthService().signIn(
+      final user = await (widget.signIn ?? AuthService().signIn)(
         email: _emailController.text,
         password: _passwordController.text,
       );
@@ -46,10 +65,14 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
 
       if (!user.emailVerified) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Please verify your email before continuing.'),
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+            builder: (_) => VerifyEmailScreen(
+              email: user.email ?? _emailController.text.trim(),
+              reason: VerifyEmailReason.unverifiedLogin,
+            ),
           ),
+          (route) => route.isFirst,
         );
         return;
       }
@@ -57,12 +80,12 @@ class _LoginScreenState extends State<LoginScreen> {
       final profile = await UserProfileService().getCurrentUserProfile();
       final hasCompletedOnboarding = profile['onboardingCompleted'] == true;
       final usesCurrentLocation = profile['useCurrentLocation'] == true;
-      final hasCurrentLocationAccess = await LocationService()
-          .hasCurrentLocationAccess();
+      // Intentional: while current location is off, or its permission is
+      // missing, every login offers it. Skip keeps the saved preferences.
       final shouldShowLocationScreen =
           !hasCompletedOnboarding ||
           !usesCurrentLocation ||
-          !hasCurrentLocationAccess;
+          !await _hasLocationAccess();
 
       if (!mounted) return;
 
@@ -74,11 +97,38 @@ class _LoginScreenState extends State<LoginScreen> {
         ),
       );
     } on AuthException catch (error) {
-      if (!mounted) return;
+      _submitting = false;
+      await _showLoginError(error.message);
+    } finally {
+      _submitting = false;
+    }
+  }
 
-      ScaffoldMessenger.of(
+  /// An unreadable permission counts as not granted, so it cannot stop login.
+  Future<bool> _hasLocationAccess() async {
+    try {
+      return await LocationService().hasCurrentLocationAccess();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// One dialog at a time. Try Again only closes it; the email stays filled
+  /// in and nothing is sent again.
+  Future<void> _showLoginError(String message) async {
+    if (!mounted || _showingError) return;
+    _showingError = true;
+    try {
+      await showNomNomMessageDialog(
         context,
-      ).showSnackBar(SnackBar(content: Text(error.message)));
+        title: 'Login failed',
+        message: message == _credentialErrorMessage
+            ? '$message Please check your details and try again.'
+            : message,
+        buttonLabel: 'Try Again',
+      );
+    } finally {
+      _showingError = false;
     }
   }
 
@@ -537,7 +587,7 @@ class _LoginForm extends StatelessWidget {
       focusedErrorBorder: border.copyWith(
         borderSide: const BorderSide(color: Color(0xFFB91C1C), width: 1.5),
       ),
-      errorStyle: const TextStyle(fontSize: 12),
+      errorStyle: const TextStyle(fontFamily: AppTheme.poppinsFont, fontSize: 12),
     );
   }
 }
