@@ -1,0 +1,14 @@
+{
+  "name": "nom-nom-hosting",
+  "private": true,
+  "type": "module",
+  "description": "Nom Nom password reset page (Firebase Hosting) and its tests.",
+  "scripts": {
+    "test": "node --test test/unit/*.test.mjs",
+    "test:emulators": "node test/run-emulator-tests.mjs"
+  },
+  "devDependencies": {
+    "@firebase/app": "0.16.8",
+    "@firebase/auth": "1.13.12"
+  }
+}

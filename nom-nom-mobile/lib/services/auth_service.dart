@@ -64,10 +64,15 @@ class AuthService {
     }
   }
 
+  /// Sends a password reset email. The project has email enumeration
+  /// protection, so Firebase normally succeeds for unknown addresses; a
+  /// `user-not-found` reply is treated the same way so the app never reveals
+  /// whether an account exists.
   Future<void> sendPasswordReset(String email) async {
     try {
       await _auth.sendPasswordResetEmail(email: email.trim());
     } on FirebaseAuthException catch (error) {
+      if (error.code == 'user-not-found') return;
       throw AuthException(_messageFor(error));
     }
   }

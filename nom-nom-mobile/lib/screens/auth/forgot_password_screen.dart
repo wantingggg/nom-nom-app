@@ -1,10 +1,18 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
+import '../../services/auth_service.dart';
 import '../../widgets/nom_nom_mascot.dart';
-import 'reset_code_screen.dart';
+import 'check_email_screen.dart';
+
+/// Sends a password reset email for [email]. Throws [AuthException] with a
+/// message that is ready to show.
+typedef PasswordResetSender = Future<void> Function(String email);
 
 class ForgotPasswordScreen extends StatefulWidget {
-  const ForgotPasswordScreen({super.key});
+  const ForgotPasswordScreen({super.key, this.sendReset});
+
+  /// Test seam; defaults to [AuthService.sendPasswordReset].
+  final PasswordResetSender? sendReset;
 
   @override
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
@@ -13,6 +21,8 @@ class ForgotPasswordScreen extends StatefulWidget {
 class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
+  bool _sending = false;
+  String? _error;
 
   @override
   void dispose() {
@@ -20,13 +30,36 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     super.dispose();
   }
 
-  void _continueToCode() {
-    if (!_formKey.currentState!.validate()) return;
+  PasswordResetSender get _sender =>
+      widget.sendReset ?? AuthService().sendPasswordReset;
+
+  Future<void> _sendLink() async {
+    if (_sending || !_formKey.currentState!.validate()) return;
 
     FocusScope.of(context).unfocus();
-    Navigator.of(context).push(
+    final email = _emailController.text.trim();
+    final sender = _sender;
+    setState(() {
+      _sending = true;
+      _error = null;
+    });
+    try {
+      await sender(email);
+    } on AuthException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+      return;
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Something went wrong. Please try again.');
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
+    if (!mounted) return;
+    Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => ResetCodeScreen(email: _emailController.text.trim()),
+        builder: (_) => CheckEmailScreen(email: email, sendReset: sender),
       ),
     );
   }
@@ -70,7 +103,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
               const SizedBox(
                 width: 290,
                 child: Text(
-                  'Enter your email address and we will send you a 6-digit code.',
+                  'Enter your email address and we will send you a link to reset your password.',
                   textAlign: TextAlign.center,
                   style: AppTheme.splashDescription,
                 ),
@@ -83,7 +116,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   keyboardType: TextInputType.emailAddress,
                   textInputAction: TextInputAction.done,
                   autovalidateMode: AutovalidateMode.onUserInteraction,
-                  onFieldSubmitted: (_) => _continueToCode(),
+                  enabled: !_sending,
+                  onFieldSubmitted: (_) => _sendLink(),
                   style: const TextStyle(
                     fontFamily: AppTheme.poppinsFont,
                     fontSize: 15,
@@ -105,21 +139,47 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                   ),
                 ),
               ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  _error!,
+                  key: const Key('forgot-password-error'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 13,
+                    color: Color(0xFFB3261E),
+                  ),
+                ),
+              ],
               const SizedBox(height: 18),
               SizedBox(
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _continueToCode,
+                  onPressed: _sending ? null : _sendLink,
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(22),
                     ),
+                    disabledBackgroundColor: AppTheme.brown.withValues(
+                      alpha: 0.6,
+                    ),
+                    disabledForegroundColor: Colors.white,
                     textStyle: AppTheme.primaryButtonLabel,
                   ),
-                  child: const Text('Send code'),
+                  child: _sending
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Text('Send reset link'),
                 ),
               ),
               const Spacer(flex: 2),
