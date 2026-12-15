@@ -1865,6 +1865,9 @@ class AssistantComposer extends StatelessWidget {
               controller: controller,
               focusNode: focusNode,
               enabled: enabled,
+              // Autofill must stay off: on web, disabling an autofill field
+              // after the browser lost focus leaves it unable to accept text.
+              autofillHints: null,
               minLines: 1,
               maxLines: 4,
               maxLength: 1000,
