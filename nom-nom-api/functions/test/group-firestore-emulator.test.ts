@@ -658,6 +658,23 @@ test("cleanup keeps active groups and removes closed group descendants after sev
   await cleanupClosedGroups(db, now + 8 * 86400000);
 });
 
+test("cleanup reports aggregate counts only and they match what it deleted", {skip: !emulatorEnabled}, async () => {
+  const created = await groupOperation(db, "report-host", "Report Host", {action: "create", name: "Report Dinner", location: {latitude: 3, longitude: 101, label: "Area"}}, now);
+  const ref = db.collection("groups").doc(created.groupId as string);
+  const code = (await ref.get()).get("code") as string;
+  await groupOperation(db, "report-host", "Host", {action: "leave", groupId: ref.id}, now);
+  await db.collection("groupJoinLimits").doc("report-old").set({expiresAt: Timestamp.fromMillis(now - 1), count: 1});
+  const report = await cleanupClosedGroups(db, now + 7 * 86400000);
+  assert.deepEqual(Object.keys(report).sort(), ["groupsDeleted", "groupsFound", "groupsSkipped", "joinLimitsDeleted", "joinLimitsFound"]);
+  for (const value of Object.values(report)) assert.ok(Number.isSafeInteger(value) && value >= 0);
+  assert.equal((await ref.get()).exists, false);
+  assert.equal((await db.collection("groupJoinLimits").doc("report-old").get()).exists, false);
+  assert.ok(report.groupsDeleted >= 1 && report.joinLimitsDeleted >= 1);
+  assert.equal(report.groupsDeleted + report.groupsSkipped, report.groupsFound);
+  assert.ok(report.joinLimitsDeleted <= report.joinLimitsFound);
+  const logged = JSON.stringify(report);
+  for (const forbidden of [ref.id, code, "report-host", "Report"]) assert.equal(logged.includes(forbidden), false);
+});
 test("cleanup resumes after a forced partial deletion failure", {skip: !emulatorEnabled}, async () => {
   const past = now - 20 * 86400000;
   const request = {action: "create", name: "Retry", location: {latitude: 3, longitude: 101, label: "Area"}};

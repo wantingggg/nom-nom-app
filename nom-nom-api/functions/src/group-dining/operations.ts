@@ -1,6 +1,6 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {createHash, randomBytes, randomInt} from "node:crypto";
-import {Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
+import {FieldPath, FieldValue, Firestore, Timestamp, Transaction} from "firebase-admin/firestore";
 import {HttpsError} from "firebase-functions/v2/https";
 import * as logger from "firebase-functions/logger";
 import {validateGroupPreferences} from "./contract.js";
@@ -75,6 +75,91 @@ async function activeMembership(db: Firestore, tx: Transaction, uid: string, gro
   if (ids.length > 1) throw new HttpsError("failed-precondition", "Multiple active groups require reconciliation.");
   // Reading the lock serializes new create/join operations even for new accounts.
   return ids[0] ?? null;
+}
+
+/**
+ * The "leave" transaction body, shared by the callable and account deletion.
+ * A host leaving closes the group; a member leaving updates counts and
+ * readiness. With accountDeletion, it also removes what a normal leave keeps
+ * until closed-group cleanup: the host's member record, private preferences
+ * and name, and a departing member's entries in the current votes.
+ */
+async function leaveGroup(db: Firestore, tx: Transaction, uid: string, ref: FirebaseFirestore.DocumentReference, now: number, accountDeletion: boolean): Promise<void> {
+  const id = ref.id;
+  const memberRef = ref.collection("members").doc(uid);
+  const votingRef = ref.collection("voting").doc("current");
+  const preferencesRef = ref.collection("privatePreferences").doc(uid);
+  const membership = db.collection("groupActiveMemberships").doc(uid);
+  const [snapshot, member] = await tx.getAll(ref, memberRef);
+  const voting = await tx.get(votingRef);
+  const group = snapshot.data();
+  if (!active(group) || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
+  const nextVersion = String(group.version + 1);
+  let notices = [noNotifications];
+  if (group.hostUid === uid) {
+    const members = await tx.get(ref.collection("members"));
+    notices = [await prepareGroupNotifications(db, tx, members.docs.map((doc) => doc.id), uid,
+      {type: "group_closed", groupId: id, key: nextVersion}, now)];
+  } else {
+    const remaining = group.memberCount - 1;
+    const remainingReady = group.readyCount - (member.data()?.ready === true ? 1 : 0);
+    notices = [await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+      {type: "member_left", groupId: id, key: nextVersion}, now)];
+    // A not-ready member leaving can make everyone else ready.
+    if (group.allReady !== true && remaining >= 2 && remainingReady === remaining) {
+      notices.push(await prepareGroupNotifications(db, tx, [group.hostUid], uid,
+        {type: "all_ready", groupId: id, key: nextVersion}, now));
+    }
+  }
+  tx.delete(membership);
+  if (group.hostUid === uid) {
+    tx.update(ref, {status: "closed", allReady: false, version: group.version + 1, closedAt: Timestamp.fromMillis(now),
+      ...(accountDeletion ? {hostName: FieldValue.delete()} : {})});
+    tx.delete(db.collection("groupInvitations").doc(group.code));
+    tx.delete(ref.collection("recommendations").doc("current"));
+    tx.delete(votingRef);
+    if (accountDeletion) {
+      tx.delete(memberRef);
+      tx.delete(preferencesRef);
+    }
+  } else {
+    if (voting.data()?.source === "assistant") {
+      tx.delete(votingRef);
+    } else if (accountDeletion && voting.exists) {
+      // The membership change already makes this selection stale; this only
+      // removes the departed account's ballot data.
+      tx.update(votingRef, new FieldPath("votes", uid), FieldValue.delete(),
+        new FieldPath("voteRevisions", uid), FieldValue.delete(),
+        new FieldPath("voteRequests", uid), FieldValue.delete());
+    }
+    tx.delete(memberRef);
+    tx.delete(preferencesRef);
+    const memberCount = group.memberCount - 1;
+    const readyCount = group.readyCount - (member.data()?.ready === true ? 1 : 0);
+    tx.update(ref, {memberCount, readyCount, allReady: memberCount > 0 && readyCount === memberCount,
+      version: group.version + 1, membershipRevision: (group.membershipRevision ?? 0) + 1});
+  }
+  commitGroupNotifications(tx, ...notices);
+}
+
+/**
+ * Account deletion: finds the active group with the same server-authoritative
+ * lookup as the "active" action and leaves it in the same transaction. Throws,
+ * and so blocks deletion, whenever membership cannot be resolved. Idempotent:
+ * once the user has left, a retry finds no active group and changes nothing
+ * but the (already removed) membership lock.
+ */
+export async function leaveActiveGroupForAccountDeletion(db: Firestore, uid: string, now = Date.now()): Promise<{groupId: string | null}> {
+  const groups = await candidateGroups(db);
+  return db.runTransaction(async (tx) => {
+    const id = await activeMembership(db, tx, uid, groups);
+    if (!id) {
+      tx.delete(db.collection("groupActiveMemberships").doc(uid));
+      return {groupId: null};
+    }
+    await leaveGroup(db, tx, uid, db.collection("groups").doc(id), now, true);
+    return {groupId: id};
+  });
 }
 
 export async function groupOperation(db: Firestore, uid: string, name: string, input: unknown, now?: number, generateCode?: () => string, sixDigitEnabled = false, membershipWritesEnabled = true): Promise<Record<string, unknown>> {
@@ -164,10 +249,15 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
   const id = groupId(data.groupId);
   const ref = db.collection("groups").doc(id);
   const memberRef = ref.collection("members").doc(uid);
+  if (action === "leave") {
+    return db.runTransaction(async (tx) => {
+      await leaveGroup(db, tx, uid, ref, clock(), false);
+      return {groupId: id};
+    });
+  }
   return db.runTransaction(async (tx) => {
     const votingRef = ref.collection("voting").doc("current");
     const [snapshot, member] = await tx.getAll(ref, memberRef);
-    const voting = action === "leave" ? await tx.get(votingRef) : null;
     const group = snapshot.data();
     if (!active(group) || !member.exists) throw new HttpsError("permission-denied", "Group is unavailable.");
     if (action === "preferences") {
@@ -208,42 +298,6 @@ export async function groupOperation(db: Firestore, uid: string, name: string, i
     if (action === "matchingEligibility") {
       if (group.hostUid !== uid) throw new HttpsError("permission-denied", "Only the host can start matching.");
       return {groupId: id, allReady: group.memberCount >= 2 && group.readyCount === group.memberCount, version: group.version};
-    }
-    if (action === "leave") {
-      const nextVersion = String(group.version + 1);
-      let notices = [noNotifications];
-      if (group.hostUid === uid) {
-        const members = await tx.get(ref.collection("members"));
-        notices = [await prepareGroupNotifications(db, tx, members.docs.map((doc) => doc.id), uid,
-          {type: "group_closed", groupId: id, key: nextVersion}, clock())];
-      } else {
-        const remaining = group.memberCount - 1;
-        const remainingReady = group.readyCount - (member.data()?.ready === true ? 1 : 0);
-        notices = [await prepareGroupNotifications(db, tx, [group.hostUid], uid,
-          {type: "member_left", groupId: id, key: nextVersion}, clock())];
-        // A not-ready member leaving can make everyone else ready.
-        if (group.allReady !== true && remaining >= 2 && remainingReady === remaining) {
-          notices.push(await prepareGroupNotifications(db, tx, [group.hostUid], uid,
-            {type: "all_ready", groupId: id, key: nextVersion}, clock()));
-        }
-      }
-      tx.delete(membership);
-      if (group.hostUid === uid) {
-        tx.update(ref, {status: "closed", allReady: false, version: group.version + 1, closedAt: Timestamp.fromMillis(clock())});
-        tx.delete(db.collection("groupInvitations").doc(group.code));
-        tx.delete(ref.collection("recommendations").doc("current"));
-        tx.delete(ref.collection("voting").doc("current"));
-      } else {
-        if (voting?.data()?.source === "assistant") tx.delete(votingRef);
-        tx.delete(memberRef);
-        tx.delete(ref.collection("privatePreferences").doc(uid));
-        const memberCount = group.memberCount - 1;
-        const readyCount = group.readyCount - (member.data()?.ready === true ? 1 : 0);
-        tx.update(ref, {memberCount, readyCount, allReady: memberCount > 0 && readyCount === memberCount,
-          version: group.version + 1, membershipRevision: (group.membershipRevision ?? 0) + 1});
-      }
-      commitGroupNotifications(tx, ...notices);
-      return {groupId: id};
     }
     throw new HttpsError("invalid-argument", "Unsupported group action.");
   });

@@ -1,11 +1,13 @@
 # Group Dining invitations
 
-By default new rooms receive the existing 32-character hexadecimal code. The
-server-only environment variable `GROUP_INVITATION_SIX_DIGIT_ENABLED=true`
-enables cryptographically random six-digit codes, including leading zeroes.
-Creation reserves the code transactionally and retries collisions. The mapping
-is removed when the host closes the room. Previously issued 32-character
-hexadecimal codes remain accepted while their rooms are open.
+New rooms receive a cryptographically random six-digit code, including leading
+zeroes, when the server-only environment variable
+`GROUP_INVITATION_SIX_DIGIT_ENABLED=true` is set. This is the production setting
+on `groupDiningV1`. Without it, the server falls back to the original
+32-character hexadecimal code. Creation reserves the code transactionally and
+retries collisions. The mapping is removed when the host closes the room. The
+server still accepts previously issued 32-character codes while their rooms are
+open.
 
 Every join attempt consumes a Firestore-backed budget before code validation:
 five attempts per authenticated user and 100 attempts across the project in
@@ -25,7 +27,8 @@ guessing despite the limits. Production security alerts are not currently
 configured. Future work could add adaptive rate limiting, abuse monitoring and
 optional invitation-code rotation.
 
-The currently released mobile client accepts only legacy codes. Release a
-compatible client before enabling the environment variable, or old clients will
-be unable to join newly created rooms. A backend configuration deployment is
-needed to enable the switch; do not enable it until compatible clients are ready.
+The current mobile client accepts only six-digit codes (`^[0-9]{6}$` in
+`group_dining_screen.dart`). It cannot join a room that still has a legacy
+32-character code. On 2026-12-15 the only open room used a six-digit code.
+Keep the variable enabled: turning it off would give new rooms codes that the
+current app cannot enter.

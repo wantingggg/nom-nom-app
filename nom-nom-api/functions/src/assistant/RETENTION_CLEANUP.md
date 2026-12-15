@@ -271,6 +271,47 @@ To stop safely:
 - **The Phase 3H.1C source archives are evidence, not rollback targets,** once step 5 has started.
 - **Deleted chats cannot be restored.** That is intended for expired and user-deleted chats, so step 10's dry run comes first.
 
+## Activation record (step 11)
+
+**2026-12-15. Destructive cleanup enabled** (Final Backend Review finding I3). This was approved before the first eligible dry run, on the following evidence:
+- The deployed code is byte-identical to the tested source, and the full emulator suite passed (477/477).
+- Three scheduled dry runs (12-12 to 12-14) succeeded with `failed: 0`.
+- No session could become eligible before 2026-12-19 12:26 UTC.
+
+**Deployment:**
+- `cleanupexpiredassistantsessionsv1-00002-qip` replaces `-00001-mif`, which is retained. Only this function was deployed.
+- **Unchanged:** runtime nodejs24, 256Mi, 300 s timeout, `maxInstances` 1, service account, invoker IAM, and the Scheduler job (every 24 hours UTC, about 07:06, OIDC as the compute service account).
+- **Env from the shared file:**
+  - `ASSISTANT_SESSION_CLEANUP_MODE` changed from `dry-run` to `delete`.
+  - `ASSISTANT_HISTORY_REFERENCES_ENABLED` changed from `false` to `true`, and `IN_APP_NOTIFICATIONS_ENABLED=true` was added. Neither is read by this function.
+
+**Verification:**
+- **Before the manual run:**
+  - 35 sessions and 122 messages.
+  - 0 eligible and 0 marked; the earliest expiry is 2026-12-19 11:26 UTC.
+- **Manual run:** started through the existing Scheduler job at 2026-12-15 01:15 UTC. It logged `dryRun: false`, `inspected 0`, `eligible 0`, `completed 0`, `pending 0`, `skipped 0`, `failed 0`, `stoppedBy: done`.
+- **After the run:**
+  - All 157 Assistant documents are unchanged.
+  - The other functions, Rules, indexes, TTL, Scheduler jobs, Hosting and Auth configuration are unchanged.
+  - No warnings.
+
+**Required follow-up: verify the first scheduled deletion.** The first session becomes eligible at about 2026-12-19 12:26 UTC, so the first destructive run is the scheduled one on **2026-12-20 at about 07:06 UTC**. After it:
+
+1. Read its log: `gcloud logging read 'resource.labels.service_name="cleanupexpiredassistantsessionsv1" AND jsonPayload.message="Assistant session cleanup finished"' --project nom-nom-cp2 --limit 1`. Expect `dryRun: false`, `eligible 1`, `completed 1`, `pending 0` and `failed 0`.
+2. Confirm that the session count dropped by exactly one, with its messages. No session with a future `expiresAt` may be missing.
+3. If `failed`, `pending` or an error appears, pause the job (below) and investigate before the next run.
+
+Check the following runs the same way while the next expiries fall due: 12-22, 12-23, 12-24, then from 12-29.
+
+**Rollback:**
+
+- **Immediate:** stop all further runs with `gcloud scheduler jobs pause firebase-schedule-cleanupExpiredAssistantSessionsV1-asia-southeast1 --location asia-southeast1 --project nom-nom-cp2`. Resume with `jobs resume`.
+- **Back to dry run:**
+  1. Set `ASSISTANT_SESSION_CLEANUP_MODE=dry-run` in `functions/.env.nom-nom-cp2`.
+  2. Redeploy only `functions:cleanupExpiredAssistantSessionsV1`.
+  3. Alternatively, route traffic back to `cleanupexpiredassistantsessionsv1-00001-mif`, which has the dry-run env. A later deploy moves traffic to the latest revision again.
+- **Deleted chats cannot be restored.** By policy, only expired or user-deleted chats are eligible.
+
 ## Known limitations
 
 - **Account deletion race (for the Final Backend Review).** `deleteAccountV1` runs `recursiveDelete(users/{uid})` without marking sessions first. An Assistant turn committing during that window can leave orphaned messages under the deleted user. It is unchanged here.

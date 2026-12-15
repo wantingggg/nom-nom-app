@@ -9,6 +9,9 @@ test("deletes only the authenticated user data and auth account", async () => {
     authTimeSeconds: 900,
   }, {
     nowSeconds: () => 1000,
+    leaveActiveGroup: async (userId) => {
+      calls.push(`group:${userId}`);
+    },
     deleteUserData: async (userId) => {
       calls.push(`data:${userId}`);
     },
@@ -18,6 +21,7 @@ test("deletes only the authenticated user data and auth account", async () => {
   });
 
   assert.deepEqual(calls, [
+    "group:authenticated-user",
     "data:authenticated-user",
     "auth:authenticated-user",
   ]);
@@ -27,6 +31,7 @@ test("deletes only the authenticated user data and auth account", async () => {
 test("rejects missing and stale authentication", async () => {
   const dependencies = {
     nowSeconds: () => 1000,
+    leaveActiveGroup: async () => undefined,
     deleteUserData: async () => undefined,
     deleteAuthUser: async () => undefined,
   };
@@ -50,6 +55,7 @@ test("does not expose internal deletion errors", async () => {
       authTimeSeconds: 1000,
     }, {
       nowSeconds: () => 1000,
+      leaveActiveGroup: async () => undefined,
       deleteUserData: async () => {
         throw new Error("private database failure");
       },
@@ -59,4 +65,26 @@ test("does not expose internal deletion errors", async () => {
       error.code === "internal" &&
       !error.message?.includes("private database failure"),
   );
+});
+
+test("a failed group cleanup deletes nothing", async () => {
+  const calls: string[] = [];
+  await assert.rejects(
+    handleAccountDeletion({userId: "user", authTimeSeconds: 1000}, {
+      nowSeconds: () => 1000,
+      leaveActiveGroup: async () => {
+        throw new Error("Multiple active groups require reconciliation.");
+      },
+      deleteUserData: async () => {
+        calls.push("data");
+      },
+      deleteAuthUser: async () => {
+        calls.push("auth");
+      },
+    }),
+    (error: {code?: string; message?: string}) =>
+      error.code === "internal" &&
+      !error.message?.includes("reconciliation"),
+  );
+  assert.deepEqual(calls, []);
 });

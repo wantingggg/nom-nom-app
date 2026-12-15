@@ -22,7 +22,10 @@ import {toPublicRecommendationResponse}
 import {photoMetadata} from "./standard-recommendation/photo-metadata.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
-import {groupOperation} from "./group-dining/operations.js";
+import {
+  groupOperation,
+  leaveActiveGroupForAccountDeletion,
+} from "./group-dining/operations.js";
 import {cleanupClosedGroups} from "./group-dining/cleanup.js";
 import {cleanupExpiredAssistantSessions} from "./assistant/cleanup.js";
 import {generateGroupRecommendations, readGroupRecommendationCards,
@@ -72,7 +75,8 @@ const halalVerifications = new FirestoreHalalVerificationRepository(firestore);
 export const cleanupClosedGroupsV1 = onSchedule(
   {region: "asia-southeast1", schedule: "every 24 hours", maxInstances: 1},
   async () => {
-    await cleanupClosedGroups(firestore);
+    const report = await cleanupClosedGroups(firestore);
+    logger.info("Closed group cleanup finished", report);
   },
 );
 
@@ -243,6 +247,9 @@ export const deleteAccountV1 = onCall(
     authTimeSeconds: typeof request.auth?.token.auth_time === "number" ?
       request.auth.token.auth_time : null,
   }, {
+    leaveActiveGroup: async (userId) => {
+      await leaveActiveGroupForAccountDeletion(firestore, userId);
+    },
     deleteUserData: async (userId) => {
       const userDocument = firestore.collection("users").doc(userId);
       await firestore.recursiveDelete(userDocument);

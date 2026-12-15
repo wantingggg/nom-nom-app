@@ -110,9 +110,17 @@ Verified read-only on 2026-12-14: `nom-nom-cp2` has one Firestore release, `clou
 
 ## Account deletion
 
-`deleteAccountV1` runs `recursiveDelete(users/{uid})`, which removes the user's notifications.
+See also [ACCOUNT_DELETION.md](../ACCOUNT_DELETION.md) for the deployment record, rollback and limitations.
 
-**For the Final Backend Review.** If a group action commits a notification for a user while their account is being deleted, or after it is deleted, that document can remain under the deleted user's path. Account deletion does not remove group memberships (a gap that predates Phase 5), so a deleted user can keep receiving group events until the group closes. TTL deletes such documents within 30 days; they hold only a group ID and an event type.
+`deleteAccountV1` first leaves the user's active group, using the same transaction as the "leave" action (`leaveActiveGroupForAccountDeletion`). Then it runs `recursiveDelete(users/{uid})`, which removes the user's notifications, and finally deletes the Auth account.
+
+- A deleted host closes the group. Remaining members get `group_closed` once. The host's member record, private preferences and name on the group are removed.
+- A deleted member leaves as usual. The host gets `member_left`, and `all_ready` if that member was the only one not ready. Their entries in the current votes are removed.
+- After the leave, the account is not a member of any group, so no new group notification targets it.
+- If the active group cannot be resolved, for example because of a legacy conflict or the 200-open-group limit, nothing is deleted and the user can retry.
+- A retry after a later failure finds no active group, so it repeats no leave and sends no notification.
+
+Remaining risk: the user's ID token stays valid for up to an hour. A request made with it after the leave, such as joining a group again, is not blocked. The app signs out right after deletion.
 
 ## Deployment order
 

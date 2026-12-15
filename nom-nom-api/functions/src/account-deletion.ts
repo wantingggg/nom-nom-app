@@ -1,6 +1,12 @@
 import {HttpsError} from "firebase-functions/v2/https";
+import * as logger from "firebase-functions/logger";
 
 export interface AccountDeletionDependencies {
+  /**
+   * Leaves or closes the user's active group. Runs first; if it fails,
+   * nothing is deleted, so the request can be retried.
+   */
+  leaveActiveGroup: (userId: string) => Promise<void>;
   deleteUserData: (userId: string) => Promise<void>;
   deleteAuthUser: (userId: string) => Promise<void>;
   nowSeconds?: () => number;
@@ -41,11 +47,20 @@ export async function handleAccountDeletion(
     );
   }
 
+  let stage = "group";
   try {
+    await dependencies.leaveActiveGroup(request.userId);
+    stage = "data";
     await dependencies.deleteUserData(request.userId);
+    stage = "auth";
     await dependencies.deleteAuthUser(request.userId);
     return {status: "deleted"};
   } catch (_) {
+    // Stage only: no user ID or error details.
+    logger.warn("Account deletion failed", {
+      event: "account_deletion_failed",
+      stage,
+    });
     throw new HttpsError(
       "internal",
       "Your account could not be deleted. Please try again.",
