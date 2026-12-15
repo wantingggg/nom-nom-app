@@ -63,10 +63,12 @@ class GooglePhotoAttributionLabel extends StatelessWidget {
     final authors = attributions.where(
       (value) => value.displayName.trim().isNotEmpty,
     );
+    if (authors.isEmpty) return const SizedBox.shrink();
     return Padding(
       key: const ValueKey('google-photo-attribution'),
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Wrap(
+        spacing: 2,
         children: authors.map((author) {
           final uri = Uri.tryParse(author.uri ?? '');
           final safe =
@@ -76,7 +78,7 @@ class GooglePhotoAttributionLabel extends StatelessWidget {
                 ? () => launchUrl(uri, mode: LaunchMode.externalApplication)
                 : null,
             child: Text(
-              'Photo by ${author.displayName} ',
+              'Photo by ${author.displayName}',
               style: TextStyle(
                 fontFamily: AppTheme.bodyFont,
                 fontSize: 8,

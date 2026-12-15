@@ -7,6 +7,7 @@ import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
 import 'package:nom_nom_mobile/screens/notifications/notification_centre_screen.dart';
 import 'package:nom_nom_mobile/services/notification_service.dart';
 import 'package:nom_nom_mobile/utils/notification_text.dart';
+import 'package:nom_nom_mobile/widgets/nom_nom_mascot.dart';
 import 'package:nom_nom_mobile/widgets/notification_bell_button.dart';
 
 Map<String, Object?> item(
@@ -296,15 +297,28 @@ void main() {
     }) async {
       await tester.pumpWidget(
         MaterialApp(
-          home: NotificationCentreScreen(
-            service: notifications,
-            activeGroupLoader: activeGroup ?? () async => 'group-1',
-            groupBuilder: (_) => const Scaffold(body: Text('Group room')),
-            now: () => DateTime(2026, 12, 14, 12),
+          home: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => NotificationCentreScreen(
+                    service: notifications,
+                    activeGroupLoader: activeGroup ?? () async => 'group-1',
+                    groupBuilder: (_) =>
+                        const Scaffold(body: Text('Group room')),
+                    now: () => DateTime(2026, 12, 14, 12),
+                  ),
+                ),
+              ),
+              child: const Text('open notifications'),
+            ),
           ),
         ),
       );
+      // Opened from another screen, as the bell does in the app.
+      await tester.tap(find.text('open notifications'));
       await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
     }
 
     testWidgets('lists, filters, pages, refreshes and marks read', (
@@ -381,10 +395,109 @@ void main() {
       await tester.tap(find.text('Try again'));
       await tester.pump();
       expect(find.text('No notifications yet'), findsOneWidget);
+      expect(
+        find.text('Your group dining updates will appear here.'),
+        findsOneWidget,
+      );
+      expect(find.byType(NomNomSleepingMascot), findsOneWidget);
       await tester.tap(find.text('Unread'));
       await tester.pump();
-      expect(find.text('You’re all caught up'), findsOneWidget);
+      expect(find.text('You’re all caught up!'), findsOneWidget);
+      expect(find.text('There are no unread notifications.'), findsOneWidget);
+      expect(find.byType(NomNomSleepingMascot), findsOneWidget);
     });
+
+    testWidgets('header, filters and unread presentation', (tester) async {
+      final transport = FakeTransport(
+        (data) => {
+          'items': [
+            item('a'),
+            item('b', type: 'restaurant_confirmed', read: true),
+          ],
+          'nextCursor': null,
+        },
+      );
+      await pumpCentre(tester, service(transport));
+
+      expect(find.text('Notifications'), findsOneWidget);
+      expect(
+        find.text('Stay updated on your group dining activities.'),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Back'), findsOneWidget);
+      // No mascot in the header or in a populated list.
+      expect(find.byType(NomNomSleepingMascot), findsNothing);
+      expect(find.byType(NomNomNotificationMascot), findsNothing);
+
+      final all = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'All'),
+      );
+      final unread = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, 'Unread'),
+      );
+      expect(all.selected, isTrue);
+      expect(all.selectedColor, const Color(0xFF92400E));
+      expect(all.labelStyle!.color, Colors.white);
+      expect(unread.selected, isFalse);
+      expect(unread.backgroundColor, Colors.white);
+
+      // Exactly one unread card: pale yellow with a dot; the read one is white.
+      expect(find.byKey(const Key('unread-dot')), findsOneWidget);
+      Color cardColour(String title) => tester
+          .widget<Material>(
+            find
+                .ancestor(of: find.text(title), matching: find.byType(Material))
+                .first,
+          )
+          .color!;
+      expect(cardColour('New member'), const Color(0xFFFFF9EB));
+      expect(cardColour('Restaurant confirmed'), Colors.white);
+    });
+
+    testWidgets('Mark all as read is disabled without unread items', (
+      tester,
+    ) async {
+      final transport = FakeTransport(
+        (data) => {
+          'items': [item('b', read: true)],
+          'nextCursor': null,
+        },
+      );
+      await pumpCentre(tester, service(transport));
+      final button = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, 'Mark all as read'),
+      );
+      expect(button.onPressed, isNull);
+    });
+
+    for (final scale in [1.0, 1.6]) {
+      testWidgets('filter row stays readable at 320 px (text x$scale)', (
+        tester,
+      ) async {
+        tester.view.physicalSize = const Size(960, 1800);
+        tester.view.devicePixelRatio = 3;
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final transport = FakeTransport(
+          (data) => {
+            'items': [item('a')],
+            'nextCursor': null,
+          },
+        );
+        await pumpCentre(tester, service(transport));
+        expect(tester.takeException(), isNull);
+        final unread = tester.getRect(find.text('Unread'));
+        final markAll = tester.getRect(find.text('Mark all as read'));
+        expect(unread.overlaps(markAll), isFalse);
+        expect(markAll.right <= 320, isTrue);
+        // Text is not shrunk to fit.
+        expect(
+          tester.getSize(find.text('Mark all as read')).height,
+          greaterThanOrEqualTo(12 * scale),
+        );
+      });
+    }
 
     testWidgets('a slow reply for the previous filter is ignored', (
       tester,

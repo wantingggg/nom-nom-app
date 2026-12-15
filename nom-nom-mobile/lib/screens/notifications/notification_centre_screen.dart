@@ -1,15 +1,16 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
-
 import '../../models/app_notification.dart';
 import '../../services/group_dining_service.dart';
 import '../../services/notification_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/notification_text.dart';
+import '../../widgets/nom_nom_empty_state.dart';
+import '../../widgets/nom_nom_mascot.dart';
 import '../group_dining/group_dining_screen.dart';
 
 const _unavailableMessage = 'This group is no longer available.';
+const _warmBorder = Color(0xFFE5E0DA);
 
 class NotificationCentreScreen extends StatefulWidget {
   const NotificationCentreScreen({
@@ -199,10 +200,6 @@ class _NotificationCentreScreenState extends State<NotificationCentreScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       appBar: AppBar(
-        backgroundColor: AppTheme.background,
-        surfaceTintColor: Colors.transparent,
-        foregroundColor: AppTheme.brown,
-        centerTitle: false,
         title: Text(
           'Notifications',
           style: AppTheme.brandName.copyWith(
@@ -210,45 +207,76 @@ class _NotificationCentreScreenState extends State<NotificationCentreScreen> {
             fontWeight: FontWeight.w400,
           ),
         ),
-        actions: [
-          TextButton(
-            onPressed: _markingAll || _loading || !hasUnread ? null : _markAll,
-            style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
-            child: const Text(
-              'Mark all as read',
-              style: TextStyle(
-                fontFamily: AppTheme.poppinsFont,
-                fontSize: 12,
-                fontWeight: FontWeight.w600,
+        backgroundColor: AppTheme.background,
+      ),
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 0),
+              child: Text(
+                'Stay updated on your group dining activities.',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
               ),
             ),
-          ),
-          const SizedBox(width: 8),
-        ],
-      ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
-            child: Row(
-              children: [
-                _FilterChip(
-                  label: 'All',
-                  selected: !_unreadOnly,
-                  onSelected: () => _setFilter(false),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
+              // On narrow screens or with large text, Mark all as read moves
+              // below the filters instead of squeezing them.
+              child: SizedBox(
+                width: double.infinity,
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  runSpacing: 4,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        _FilterChip(
+                          label: 'All',
+                          selected: !_unreadOnly,
+                          onSelected: () => _setFilter(false),
+                        ),
+                        _FilterChip(
+                          label: 'Unread',
+                          selected: _unreadOnly,
+                          onSelected: () => _setFilter(true),
+                        ),
+                      ],
+                    ),
+                    TextButton(
+                      onPressed: _markingAll || _loading || !hasUnread
+                          ? null
+                          : _markAll,
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.brown,
+                        // Text ends in line with the cards below.
+                        padding: const EdgeInsets.only(left: 12),
+                      ),
+                      child: const Text(
+                        'Mark all as read',
+                        style: TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-                _FilterChip(
-                  label: 'Unread',
-                  selected: _unreadOnly,
-                  onSelected: () => _setFilter(true),
-                ),
-              ],
+              ),
             ),
-          ),
-          Expanded(child: _body()),
-        ],
+            Expanded(child: _body()),
+          ],
+        ),
       ),
     );
   }
@@ -278,15 +306,15 @@ class _NotificationCentreScreenState extends State<NotificationCentreScreen> {
           ? ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               children: [
-                const SizedBox(height: 80),
-                _Message(
-                  icon: Icons.notifications_none_rounded,
+                const SizedBox(height: 60),
+                NomNomEmptyState(
+                  mascot: const NomNomSleepingMascot(size: 92),
                   title: _unreadOnly
-                      ? 'You’re all caught up'
+                      ? 'You’re all caught up!'
                       : 'No notifications yet',
-                  subtitle: _unreadOnly
+                  message: _unreadOnly
                       ? 'There are no unread notifications.'
-                      : 'Group Dining updates will appear here.',
+                      : 'Your group dining updates will appear here.',
                 ),
               ],
             )
@@ -346,12 +374,11 @@ class NotificationTile extends StatelessWidget {
     final text = notificationText(notification);
     final unread = !notification.read;
     return Material(
-      color: Colors.white,
+      // Unread: a very pale yellow card with a brown dot; read: plain white.
+      color: unread ? const Color(0xFFFFF9EB) : Colors.white,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: unread ? const Color(0xFFF4D998) : const Color(0xFFE2E8F0),
-        ),
+        side: BorderSide(color: unread ? const Color(0xFFF4D998) : _warmBorder),
       ),
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
@@ -362,11 +389,11 @@ class NotificationTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 38,
-                height: 38,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFFFF3D6),
-                  shape: BoxShape.circle,
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF3D6),
+                  borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(text.icon, size: 20, color: AppTheme.brown),
               ),
@@ -379,12 +406,13 @@ class NotificationTile extends StatelessWidget {
                       text.title,
                       style: TextStyle(
                         fontFamily: AppTheme.poppinsFont,
-                        fontSize: 14,
+                        fontSize: 13,
                         fontWeight: unread ? FontWeight.w700 : FontWeight.w500,
                         color: AppTheme.darkText,
+                        letterSpacing: 0.4,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 3),
                     Text(
                       text.body,
                       style: const TextStyle(
@@ -405,6 +433,27 @@ class NotificationTile extends StatelessWidget {
                     ),
                   ],
                 ),
+              ),
+              // Level with the Mark as read icon (a 48 px button). The space
+              // stays when read, so the text does not move.
+              SizedBox(
+                width: 14,
+                height: 48,
+                child: unread
+                    ? const Align(
+                        alignment: Alignment.centerRight,
+                        child: SizedBox.square(
+                          key: Key('unread-dot'),
+                          dimension: 8,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: AppTheme.brown,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                        ),
+                      )
+                    : null,
               ),
               if (onMarkRead != null)
                 IconButton(
@@ -446,6 +495,7 @@ class _FilterChip extends StatelessWidget {
     labelStyle: TextStyle(
       fontFamily: AppTheme.poppinsFont,
       fontSize: 12,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
       color: selected ? Colors.white : AppTheme.mutedText,
     ),
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
@@ -461,13 +511,13 @@ class _FilterChip extends StatelessWidget {
 
 class _Message extends StatelessWidget {
   const _Message({
-    required this.icon,
+    this.icon,
     required this.title,
     required this.subtitle,
     this.action,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String title;
   final String subtitle;
   final Widget? action;
@@ -479,16 +529,17 @@ class _Message extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 64,
-            height: 64,
-            decoration: const BoxDecoration(
-              color: Color(0xFFFFF3D6),
-              shape: BoxShape.circle,
+          if (icon != null)
+            Container(
+              width: 64,
+              height: 64,
+              decoration: const BoxDecoration(
+                color: Color(0xFFFFF3D6),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: AppTheme.brown, size: 30),
             ),
-            child: Icon(icon, color: AppTheme.brown, size: 30),
-          ),
-          const SizedBox(height: 14),
+          if (icon != null) const SizedBox(height: 14),
           Text(
             title,
             textAlign: TextAlign.center,

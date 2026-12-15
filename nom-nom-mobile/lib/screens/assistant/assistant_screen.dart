@@ -262,11 +262,42 @@ class _AssistantScreenState extends State<AssistantScreen> {
     _anchor = null;
     _textController.clear();
     final request = _controller.sendMessage(message, origin: _origin);
+    final epoch = _controller.conversationEpoch;
     setState(() {});
     await request;
     if (!mounted) return;
+    final failed = _controller.failedMessage;
+    if (failed != null && _textController.text.isEmpty) {
+      // Ready to retry by hand; nothing is sent again automatically.
+      _textController.value = TextEditingValue(
+        text: failed,
+        selection: TextSelection.collapsed(offset: failed.length),
+      );
+    }
     setState(() {});
+    _restoreComposerFocus(epoch);
     await _scrollToBottom();
+  }
+
+  /// The input is disabled while waiting, which drops its focus. Desktop gets
+  /// it back; on phones that would open the keyboard over the reply. Skipped
+  /// if the user has left this conversation or page, or focused elsewhere.
+  void _restoreComposerFocus(int epoch) {
+    if (!_isDesktopPlatform) return;
+    // After the frame that enables the input again.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          !_assistantSessionValid ||
+          !_actionActivity.value ||
+          _controller.isBusy ||
+          _controller.conversationEpoch != epoch ||
+          !(ModalRoute.of(context)?.isCurrent ?? true)) {
+        return;
+      }
+      final focused = FocusManager.instance.primaryFocus;
+      if (focused != null && focused is! FocusScopeNode) return;
+      _focusNode.requestFocus();
+    });
   }
 
   Future<void> _loadOlderMessages() async {
@@ -470,20 +501,29 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
   }
 
+  bool _historyOpen = false;
+
+  /// Opens Chat History as a full-screen page above the navigation bar.
+  /// Back leaves the current conversation as it is; choosing a conversation
+  /// resumes it before the page closes.
   Future<void> _showHistory() async {
-    if (!_assistantSessionValid) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: Colors.white,
-      showDragHandle: true,
-      builder: (_) => AssistantHistorySheet(
-        controller: _controller,
-        sessionValid: _historySessionValid,
-        onChanged: () {
-          if (mounted) setState(() {});
-        },
-      ),
-    );
+    if (!_assistantSessionValid || _historyOpen) return;
+    _historyOpen = true;
+    try {
+      await Navigator.of(context, rootNavigator: true).push(
+        MaterialPageRoute<void>(
+          builder: (_) => AssistantHistoryScreen(
+            controller: _controller,
+            sessionValid: _historySessionValid,
+            onChanged: () {
+              if (mounted) setState(() {});
+            },
+          ),
+        ),
+      );
+    } finally {
+      _historyOpen = false;
+    }
   }
 
   RestaurantService? _photoService;
@@ -1483,6 +1523,11 @@ class _HistoricalRecommendationSectionState
           label: Text(
             'View $shown earlier '
             '${shown == 1 ? 'recommendation' : 'recommendations'}',
+            style: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              color: AppTheme.brown,
+            )
           ),
           style: OutlinedButton.styleFrom(
             foregroundColor: AppTheme.brown,
@@ -1770,6 +1815,11 @@ class _PromptStrip extends StatelessWidget {
   );
 }
 
+bool get _isDesktopPlatform =>
+    defaultTargetPlatform == TargetPlatform.macOS ||
+    defaultTargetPlatform == TargetPlatform.windows ||
+    defaultTargetPlatform == TargetPlatform.linux;
+
 class AssistantComposer extends StatelessWidget {
   const AssistantComposer({
     super.key,
@@ -1793,11 +1843,7 @@ class AssistantComposer extends StatelessWidget {
           child: Focus(
             canRequestFocus: false,
             onKeyEvent: (node, event) {
-              final desktop =
-                  defaultTargetPlatform == TargetPlatform.macOS ||
-                  defaultTargetPlatform == TargetPlatform.windows ||
-                  defaultTargetPlatform == TargetPlatform.linux;
-              if (!desktop ||
+              if (!_isDesktopPlatform ||
                   event.logicalKey != LogicalKeyboardKey.enter ||
                   HardwareKeyboard.instance.isShiftPressed ||
                   HardwareKeyboard.instance.isControlPressed ||

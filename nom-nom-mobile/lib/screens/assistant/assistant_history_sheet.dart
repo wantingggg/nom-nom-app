@@ -3,23 +3,36 @@ import 'package:flutter/foundation.dart';
 
 import '../../models/assistant_models.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/nom_nom_empty_state.dart';
+import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_page_header.dart';
 import 'assistant_controller.dart';
 
-class AssistantHistorySheet extends StatefulWidget {
-  const AssistantHistorySheet({
+const _destructiveRed = Color(0xFFBA4E49);
+const _warmBorder = Color(0xFFE5E0DA);
+
+/// Chat History as a full-screen page over the AI Guide. Choosing a
+/// conversation resumes it and closes the page; Back closes the page and
+/// leaves the current conversation untouched.
+class AssistantHistoryScreen extends StatefulWidget {
+  const AssistantHistoryScreen({
     super.key,
     required this.controller,
     required this.sessionValid,
     required this.onChanged,
+    this.now,
   });
   final AssistantController controller;
   final ValueListenable<bool> sessionValid;
   final VoidCallback onChanged;
+
+  /// Test seam for the Today and Yesterday headings.
+  final DateTime Function()? now;
   @override
-  State<AssistantHistorySheet> createState() => _AssistantHistorySheetState();
+  State<AssistantHistoryScreen> createState() => _AssistantHistoryScreenState();
 }
 
-class _AssistantHistorySheetState extends State<AssistantHistorySheet> {
+class _AssistantHistoryScreenState extends State<AssistantHistoryScreen> {
   bool loading = true;
   bool busy = false;
   String? error;
@@ -134,15 +147,15 @@ class _AssistantHistorySheetState extends State<AssistantHistorySheet> {
       context: context,
       builder: (dialogContext) => _HistoryDialog(
         title: 'Delete chat?',
-        content: const Text(
+        content: Text(
           'This conversation will be deleted.',
-          style: TextStyle(
-            fontFamily: AppTheme.poppinsFont,
-            fontSize: 12,
-            color: AppTheme.mutedText,
+          style: AppTheme.splashDescription.copyWith(
+            fontSize: 14,
+            height: 1.55,
           ),
         ),
         confirm: 'Delete',
+        destructive: true,
         onConfirm: () => Navigator.pop(dialogContext, true),
       ),
     );
@@ -186,128 +199,323 @@ class _AssistantHistorySheetState extends State<AssistantHistorySheet> {
     }
   }
 
-  String _date(DateTime time) {
+  static const _months = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ];
+
+  String _day(DateTime time) {
     final value = time.toLocal();
-    return '${value.day}/${value.month}/${value.year} ${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+    final now = (widget.now ?? DateTime.now)().toLocal();
+    final day = DateTime(value.year, value.month, value.day);
+    final today = DateTime(now.year, now.month, now.day);
+    final difference = today.difference(day).inDays;
+    if (difference == 0) return 'Today';
+    if (difference == 1) return 'Yesterday';
+    return '${value.day} ${_months[value.month - 1]} ${value.year}';
   }
 
+  String _time(DateTime time) {
+    final value = time.toLocal();
+    return '${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}';
+  }
+
+  static const _note = TextStyle(
+    fontFamily: AppTheme.poppinsFont,
+    fontSize: 12,
+    color: AppTheme.mutedText,
+  );
+
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
-    valueListenable: widget.sessionValid,
-    builder: (context, valid, _) => SafeArea(
-      child: SizedBox(
-        height: 390,
-        child: Column(
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.background,
+    body: SafeArea(
+      child: ValueListenableBuilder<bool>(
+        valueListenable: widget.sessionValid,
+        builder: (context, valid, _) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const Text(
-              'Chat History',
-              style: TextStyle(
-                fontFamily: AppTheme.displayFont,
-                fontSize: 22,
-                color: AppTheme.darkText,
+            const NomNomPageHeader(
+              title: 'Chat History',
+              subtitle: 'Revisit your previous conversations.',
+            ),
+            const SizedBox(height: 12),
+            Expanded(child: _content(valid)),
+          ],
+        ),
+      ),
+    ),
+  );
+
+  Widget _content(bool valid) {
+    if (!valid) {
+      return const Center(
+        child: Text('Please sign in to view chat history.', style: _note),
+      );
+    }
+    if (loading) {
+      return const Center(
+        child: CircularProgressIndicator(color: AppTheme.brown),
+      );
+    }
+    if (error != null && widget.controller.sessions.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(error!, textAlign: TextAlign.center, style: _note),
+              TextButton(
+                onPressed: pageError ? _loadMore : _load,
+                style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    final sessions = widget.controller.sessions;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Row(
+              children: [
+                Expanded(child: Text(error!, style: _note)),
+                TextButton(
+                  onPressed: busy ? null : (pageError ? _loadMore : _load),
+                  style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
+                  child: const Text('Retry'),
+                ),
+              ],
+            ),
+          ),
+        if (busy)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 20),
+            child: Text('Please wait...', style: _note),
+          ),
+        Expanded(
+          child: sessions.isEmpty
+              ? const Center(
+                  child: SingleChildScrollView(
+                    child: NomNomEmptyState(
+                      mascot: NomNomChatHistoryMascot(size: 92),
+                      title: 'No conversations yet',
+                      message:
+                          'Your conversations with Nom Nom will appear here '
+                          'once you start chatting.',
+                    ),
+                  ),
+                )
+              : ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+                  children: _listItems(sessions),
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// Conversations in their existing order, with a heading whenever the day
+  /// changes.
+  List<Widget> _listItems(List<AssistantSessionSummary> sessions) {
+    final items = <Widget>[];
+    String? lastDay;
+    for (var index = 0; index < sessions.length; index++) {
+      final session = sessions[index];
+      final day = _day(session.updatedAt);
+      if (day != lastDay) {
+        items.add(
+          Padding(
+            padding: EdgeInsets.only(top: lastDay == null ? 4 : 16, bottom: 8),
+            child: Text(
+              day,
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.3,
+                color: AppTheme.mutedText,
               ),
             ),
-            const SizedBox(height: 8),
-            if (!valid)
-              const Expanded(
-                child: Center(
-                  child: Text('Please sign in to view chat history.'),
+          ),
+        );
+        lastDay = day;
+      } else {
+        items.add(const SizedBox(height: 10));
+      }
+      items.add(
+        _ConversationCard(
+          title: session.title?.trim().isNotEmpty == true
+              ? session.title!
+              : 'Chat ${sessions.length - index}',
+          time: _time(session.updatedAt),
+          busy: busy,
+          onOpen: () => _open(session),
+          onRename: () => _rename(session),
+          onDelete: () => _delete(session),
+        ),
+      );
+    }
+    if (widget.controller.nextSessionCursor != null) {
+      items.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 12),
+          child: Center(
+            child: TextButton(
+              onPressed: busy ? null : _loadMore,
+              child: Text(
+                busy && widget.controller.isLoadingMoreSessions
+                    ? 'Loading...'
+                    : 'Load More Conversations',
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppTheme.brown,
                 ),
-              )
-            else if (loading)
-              const Expanded(
-                child: Center(
-                  child: CircularProgressIndicator(color: AppTheme.brown),
-                ),
-              )
-            else if (error != null && widget.controller.sessions.isEmpty)
-              Expanded(
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(error!),
-                      TextButton(
-                        onPressed: pageError ? _loadMore : _load,
-                        child: const Text('Retry'),
-                      ),
-                    ],
-                  ),
-                ),
-              )
-            else ...[
-              if (error != null)
-                Row(
-                  children: [
-                    Expanded(child: Text(error!)),
-                    TextButton(
-                      onPressed: busy ? null : (pageError ? _loadMore : _load),
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
-              if (busy)
-                const Text(
-                  'Please wait...',
-                  style: TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 12,
-                    color: AppTheme.mutedText,
-                  ),
-                ),
-              Expanded(
-                child: widget.controller.sessions.isEmpty
-                    ? const Center(child: Text('No chats yet.'))
-                    : ListView.builder(
-                        itemCount: widget.controller.sessions.length,
-                        itemBuilder: (_, index) {
-                          final session = widget.controller.sessions[index];
-                          return ListTile(
-                            leading: const Icon(
-                              Icons.chat_bubble_outline_rounded,
-                            ),
-                            title: Text(
-                              session.title?.trim().isNotEmpty == true
-                                  ? session.title!
-                                  : 'Chat ${widget.controller.sessions.length - index}',
-                            ),
-                            subtitle: Text(_date(session.updatedAt)),
-                            trailing: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton(
-                                  tooltip: 'Rename chat',
-                                  onPressed: busy
-                                      ? null
-                                      : () => _rename(session),
-                                  icon: const Icon(Icons.edit_outlined),
-                                ),
-                                IconButton(
-                                  tooltip: 'Delete chat',
-                                  onPressed: busy
-                                      ? null
-                                      : () => _delete(session),
-                                  icon: const Icon(
-                                    Icons.delete_outline_rounded,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            onTap: busy ? null : () => _open(session),
-                          );
-                        },
-                      ),
               ),
-              if (widget.controller.nextSessionCursor != null)
-                TextButton(
-                  onPressed: busy ? null : _loadMore,
+            ),
+          ),
+        ),
+      );
+    }
+    return items;
+  }
+}
+
+enum _ChatAction { rename, delete }
+
+class _ConversationCard extends StatelessWidget {
+  const _ConversationCard({
+    required this.title,
+    required this.time,
+    required this.busy,
+    required this.onOpen,
+    required this.onRename,
+    required this.onDelete,
+  });
+
+  final String title;
+  final String time;
+  final bool busy;
+  final VoidCallback onOpen;
+  final VoidCallback onRename;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.white,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: const BorderSide(color: _warmBorder),
+    ),
+    child: InkWell(
+      borderRadius: BorderRadius.circular(16),
+      onTap: busy ? null : onOpen,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 4, 12),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFF3D6),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                Icons.chat_bubble_outline_rounded,
+                size: 20,
+                color: AppTheme.brown,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.darkText,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    time,
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 11,
+                      color: AppTheme.mutedText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            PopupMenuButton<_ChatAction>(
+              tooltip: 'Chat options',
+              enabled: !busy,
+              style: IconButton.styleFrom(minimumSize: const Size(48, 48)),
+              icon: Icon(
+                Icons.more_vert_rounded,
+                color: busy ? const Color(0xFFC7B8AE) : AppTheme.brown,
+              ),
+              color: Colors.white,
+              surfaceTintColor: Colors.transparent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+                side: const BorderSide(color: _warmBorder),
+              ),
+              onSelected: (action) => switch (action) {
+                _ChatAction.rename => onRename(),
+                _ChatAction.delete => onDelete(),
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(
+                  value: _ChatAction.rename,
                   child: Text(
-                    busy && widget.controller.isLoadingMoreSessions
-                        ? 'Loading...'
-                        : 'Load More Conversations',
+                    'Rename',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 14,
+                      color: AppTheme.darkText,
+                    ),
                   ),
                 ),
-            ],
+                PopupMenuItem(
+                  value: _ChatAction.delete,
+                  child: Text(
+                    'Delete',
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 14,
+                      color: _destructiveRed,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -315,75 +523,90 @@ class _AssistantHistorySheetState extends State<AssistantHistorySheet> {
   );
 }
 
+/// Rename and Delete dialogs, styled like the Log out confirmation dialog.
 class _HistoryDialog extends StatelessWidget {
   const _HistoryDialog({
     required this.title,
     required this.content,
     required this.confirm,
     required this.onConfirm,
+    this.destructive = false,
   });
   final String title;
   final Widget content;
   final String confirm;
   final VoidCallback onConfirm;
+  final bool destructive;
   @override
-  Widget build(BuildContext context) => AlertDialog(
+  Widget build(BuildContext context) => Dialog(
     backgroundColor: Colors.white,
     surfaceTintColor: Colors.transparent,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-    title: Text(
-      title,
-      style: const TextStyle(
-        fontFamily: AppTheme.displayFont,
-        fontSize: 25,
-        color: AppTheme.darkText,
-      ),
-    ),
-    content: SingleChildScrollView(
-      child: SizedBox(width: double.infinity, child: content),
-    ),
-    actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-    actions: [
-      Row(
+    insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: TextButton(
-              onPressed: () => Navigator.pop(context),
-              style: TextButton.styleFrom(
-                backgroundColor: const Color(0xFFF3F0EB),
-                foregroundColor: AppTheme.darkText,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: Text(
-                'Cancel',
-                style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-              ),
+          Text(
+            title,
+            style: AppTheme.brandName.copyWith(
+              fontSize: 30,
+              fontWeight: FontWeight.w600,
             ),
           ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: FilledButton(
-              onPressed: onConfirm,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.brown,
-                foregroundColor: Colors.white,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+          const SizedBox(height: 18),
+          SizedBox(width: double.infinity, child: content),
+          const SizedBox(height: 28),
+          Row(
+            children: [
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: OutlinedButton(
+                    onPressed: () => Navigator.pop(context),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.darkText,
+                      side: const BorderSide(color: _warmBorder),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      textStyle: AppTheme.primaryButtonLabel.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: const Text('Cancel'),
+                  ),
                 ),
               ),
-              child: Text(
-                confirm,
-                style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+              const SizedBox(width: 12),
+              Expanded(
+                child: SizedBox(
+                  height: 48,
+                  child: FilledButton(
+                    onPressed: onConfirm,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: destructive
+                          ? _destructiveRed
+                          : AppTheme.brown,
+                      foregroundColor: Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      textStyle: AppTheme.primaryButtonLabel.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: Text(confirm),
+                  ),
+                ),
               ),
-            ),
+            ],
           ),
         ],
       ),
-    ],
+    ),
   );
 }
 

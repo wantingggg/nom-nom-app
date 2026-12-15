@@ -5,6 +5,7 @@ import 'package:nom_nom_mobile/models/assistant_models.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_controller.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_history_sheet.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
+import 'package:nom_nom_mobile/widgets/nom_nom_mascot.dart';
 
 class _Auth implements AssistantAuthState {
   @override
@@ -88,7 +89,7 @@ Future<void> _mount(
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
-        body: AssistantHistorySheet(
+        body: AssistantHistoryScreen(
           controller: controller,
           sessionValid: valid,
           onChanged: () {},
@@ -98,6 +99,65 @@ Future<void> _mount(
   );
   await tester.pump();
 }
+
+class _ResumeController extends _Controller {
+  final resumed = <String>[];
+  @override
+  Future<void> resume(String sessionId) async => resumed.add(sessionId);
+}
+
+AssistantSessionSummary _at(String id, DateTime updatedAt, {String? title}) =>
+    AssistantSessionSummary(
+      sessionId: id,
+      revision: 1,
+      updatedAt: updatedAt,
+      expiresAt: updatedAt.add(const Duration(days: 30)),
+      title: title,
+    );
+
+/// A placeholder AI Guide that opens Chat History as a full page.
+Future<void> _mountAsPage(
+  WidgetTester tester,
+  _Controller controller,
+  ValueNotifier<bool> valid, {
+  VoidCallback? onChanged,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => AssistantHistoryScreen(
+                  controller: controller,
+                  sessionValid: valid,
+                  onChanged: onChanged ?? () {},
+                ),
+              ),
+            ),
+            child: const Text('AI Guide'),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.tap(find.text('AI Guide'));
+  await tester.pumpAndSettle();
+}
+
+/// Opens the conversation's ⋮ menu and chooses [item].
+Future<void> _menu(WidgetTester tester, String item) async {
+  await tester.tap(find.byTooltip('Chat options'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(item).last);
+  await tester.pumpAndSettle();
+}
+
+PopupMenuButton<Object?> _menuButton(WidgetTester tester) =>
+    tester.widget<PopupMenuButton<Object?>>(
+      find.byWidgetPredicate((widget) => widget is PopupMenuButton),
+    );
 
 void main() {
   testWidgets('loading, failure, retry and empty states', (tester) async {
@@ -113,7 +173,7 @@ void main() {
     controller.pending = null;
     await tester.tap(find.text('Retry'));
     await tester.pumpAndSettle();
-    expect(find.text('No chats yet.'), findsOneWidget);
+    expect(find.text('No conversations yet'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     valid.dispose();
   });
@@ -124,8 +184,7 @@ void main() {
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Rename chat'));
-    await tester.pumpAndSettle();
+    await _menu(tester, 'Rename');
     await tester.enterText(find.byType(TextField), '   ');
     await tester.tap(find.text('Save'));
     await tester.pump();
@@ -144,13 +203,11 @@ void main() {
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Delete chat'));
-    await tester.pumpAndSettle();
+    await _menu(tester, 'Delete');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(controller.deletes, 0);
-    await tester.tap(find.byTooltip('Delete chat'));
-    await tester.pumpAndSettle();
+    await _menu(tester, 'Delete');
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(controller.deletes, 1);
@@ -165,8 +222,7 @@ void main() {
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
     controller.fail = true;
-    await tester.tap(find.byTooltip('Rename chat'));
-    await tester.pumpAndSettle();
+    await _menu(tester, 'Rename');
     await tester.enterText(find.byType(TextField), 'New name');
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
@@ -184,23 +240,12 @@ void main() {
       final valid = ValueNotifier(true);
       await _mount(tester, controller, valid);
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Rename chat'));
-      await tester.pumpAndSettle();
+      await _menu(tester, 'Rename');
       await tester.enterText(find.byType(TextField), 'New name');
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       expect(controller.renames, 1);
-      expect(
-        tester
-            .widget<IconButton>(
-              find.ancestor(
-                of: find.byIcon(Icons.edit_outlined),
-                matching: find.byType(IconButton),
-              ),
-            )
-            .onPressed,
-        isNull,
-      );
+      expect(_menuButton(tester).enabled, isFalse);
       valid.value = false;
       await tester.pump();
       controller.renamePending!.complete(true);
@@ -219,25 +264,14 @@ void main() {
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Delete chat'));
-    await tester.pumpAndSettle();
+    await _menu(tester, 'Delete');
     await tester.tap(find.text('Delete'));
     await tester.pumpAndSettle();
     expect(controller.deletes, 1);
-    expect(
-      tester
-          .widget<IconButton>(
-            find.ancestor(
-              of: find.byIcon(Icons.delete_outline_rounded),
-              matching: find.byType(IconButton),
-            ),
-          )
-          .onPressed,
-      isNull,
-    );
+    expect(_menuButton(tester).enabled, isFalse);
     controller.deletePending!.complete();
     await tester.pumpAndSettle();
-    expect(find.text('No chats yet.'), findsOneWidget);
+    expect(find.text('No conversations yet'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     valid.dispose();
   });
@@ -275,6 +309,154 @@ void main() {
     valid.value = false;
     await tester.pump();
     expect(find.text('Lunch'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('groups by day, shows only the time in each card', (
+    tester,
+  ) async {
+    final now = DateTime(2026, 12, 15, 18);
+    final controller = _Controller()
+      ..sessions = [
+        _at('a', DateTime(2026, 12, 15, 14, 32), title: 'Ramen tonight'),
+        _at('b', DateTime(2026, 12, 15, 9, 5), title: 'Breakfast'),
+        _at('c', DateTime(2026, 12, 14, 20, 0), title: 'Late supper'),
+        _at('d', DateTime(2026, 12, 2, 12, 0)),
+      ];
+    final valid = ValueNotifier(true);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AssistantHistoryScreen(
+          controller: controller,
+          sessionValid: valid,
+          onChanged: () {},
+          now: () => now,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chat History'), findsOneWidget);
+    expect(find.text('Revisit your previous conversations.'), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
+    expect(find.text('2 Dec 2026'), findsOneWidget);
+    expect(find.text('14:32'), findsOneWidget);
+    expect(find.text('09:05'), findsOneWidget);
+    expect(find.textContaining('15/12/2026'), findsNothing);
+    // Existing order and the existing fallback title are kept.
+    final ramen = tester.getTopLeft(find.text('Ramen tonight')).dy;
+    final breakfast = tester.getTopLeft(find.text('Breakfast')).dy;
+    final supper = tester.getTopLeft(find.text('Late supper')).dy;
+    expect(ramen < breakfast && breakfast < supper, isTrue);
+    expect(find.text('Chat 1'), findsOneWidget);
+    // No mascot in a populated list.
+    expect(find.byType(NomNomChatHistoryMascot), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('long titles fit a 320 px phone and the menu is 48 px', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(960, 1800);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    final controller = _Controller()
+      ..sessions = [
+        _at(
+          'a',
+          DateTime.utc(2026),
+          title:
+              'A very long conversation title about halal Japanese '
+              'restaurants near Sunway Pyramid for a birthday dinner',
+        ),
+      ];
+    final valid = ValueNotifier(true);
+    await _mount(tester, controller, valid);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final menu = tester.getSize(find.byTooltip('Chat options'));
+    expect(menu.width >= 48 && menu.height >= 48, isTrue);
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('empty history shows the chat-history mascot', (tester) async {
+    final controller = _Controller();
+    final valid = ValueNotifier(true);
+    await _mount(tester, controller, valid);
+    await tester.pumpAndSettle();
+    expect(find.byType(NomNomChatHistoryMascot), findsOneWidget);
+    expect(
+      tester
+          .widget<NomNomChatHistoryMascot>(find.byType(NomNomChatHistoryMascot))
+          .size,
+      92,
+    );
+    expect(
+      find.text(
+        'Your conversations with Nom Nom will appear here once you start '
+        'chatting.',
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('choosing a conversation resumes it and closes the page', (
+    tester,
+  ) async {
+    final controller = _ResumeController()..sessions = [_session];
+    final valid = ValueNotifier(true);
+    var changes = 0;
+    await _mountAsPage(tester, controller, valid, onChanged: () => changes++);
+    await tester.tap(find.text('Lunch'));
+    await tester.pumpAndSettle();
+    expect(controller.resumed, ['a']);
+    expect(changes, 1);
+    expect(find.byType(AssistantHistoryScreen), findsNothing);
+    expect(find.text('AI Guide'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('Back closes the page without resuming anything', (tester) async {
+    final controller = _ResumeController()..sessions = [_session];
+    final valid = ValueNotifier(true);
+    var changes = 0;
+    await _mountAsPage(tester, controller, valid, onChanged: () => changes++);
+    await tester.tap(find.byTooltip('Back'));
+    await tester.pumpAndSettle();
+    expect(controller.resumed, isEmpty);
+    expect(changes, 0);
+    expect(find.byType(AssistantHistoryScreen), findsNothing);
+    expect(find.text('AI Guide'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    valid.dispose();
+  });
+
+  testWidgets('Delete chat confirmation uses the destructive red', (
+    tester,
+  ) async {
+    final controller = _Controller()..sessions = [_session];
+    final valid = ValueNotifier(true);
+    await _mount(tester, controller, valid);
+    await tester.pumpAndSettle();
+    await _menu(tester, 'Delete');
+    final button = tester.widget<FilledButton>(
+      find.widgetWithText(FilledButton, 'Delete'),
+    );
+    expect(
+      button.style!.backgroundColor!.resolve(<WidgetState>{}),
+      const Color(0xFFBA4E49),
+    );
+    expect(find.text('This conversation will be deleted.'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(controller.deletes, 0);
     await tester.pumpWidget(const SizedBox());
     valid.dispose();
   });

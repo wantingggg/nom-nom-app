@@ -105,6 +105,11 @@ class AssistantController {
   int _localIds = 0;
   bool _liveRecommendationSinceLoad = false;
 
+  /// The last message, when sending it failed. Nothing resends it.
+  String? get failedMessage => _failedMessage;
+  String? _failedMessage;
+  Set<String> _failedEntryIds = const {};
+
   /// Changes whenever the open conversation is replaced or cleared.
   int get conversationEpoch => _conversationEpoch;
 
@@ -117,6 +122,12 @@ class AssistantController {
     historyIncomplete = null;
     savedRecommendation = null;
     _liveRecommendationSinceLoad = false;
+    _clearFailedMessage();
+  }
+
+  void _clearFailedMessage() {
+    _failedMessage = null;
+    _failedEntryIds = const {};
   }
 
   String _localId() => 'local:${++_localIds}';
@@ -473,9 +484,16 @@ class AssistantController {
     final generation = _begin();
     final sessionId = session!.sessionId;
     final revision = session!.revision;
+    // Retrying the same message replaces its failed attempt.
+    final replaced = message == _failedMessage
+        ? _failedEntryIds
+        : const <String>{};
+    _clearFailedMessage();
+    final userEntryId = _localId();
     entries = [
-      ...entries,
-      AssistantChatEntry(id: _localId(), role: 'user', text: message),
+      for (final entry in entries)
+        if (!replaced.contains(entry.id)) entry,
+      AssistantChatEntry(id: userEntryId, role: 'user', text: message),
     ];
     try {
       final response = await service.send(
@@ -507,10 +525,13 @@ class AssistantController {
       return true;
     } on AssistantServiceException catch (error) {
       if (_current(generation) && session?.sessionId == sessionId) {
+        final errorEntryId = _localId();
+        _failedMessage = message;
+        _failedEntryIds = {userEntryId, errorEntryId};
         entries = [
           ...entries,
           AssistantChatEntry(
-            id: _localId(),
+            id: errorEntryId,
             role: 'assistant',
             text: error.message,
             isError: true,
