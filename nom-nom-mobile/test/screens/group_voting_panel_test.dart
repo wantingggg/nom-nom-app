@@ -94,9 +94,9 @@ void main() {
     expect(find.text('0 Yes'), findsOneWidget);
     expect(find.text('0 No'), findsOneWidget);
     expect(find.text('2 Pending'), findsOneWidget);
-    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.check), findsNothing);
+    expect(find.byIcon(Icons.check), findsOneWidget);
+    expect(find.byIcon(Icons.close), findsOneWidget);
+    expect(find.byIcon(Icons.check_rounded), findsNothing);
     await tester.tap(find.text('Yes'));
     await tester.pump();
     expect(service.requests, hasLength(1));

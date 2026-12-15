@@ -15,6 +15,7 @@ import '../../utils/group_match_explanation.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../home/restaurant_details_screen.dart';
 import '../directory/directory_recommendation_adapter.dart';
+import 'group_session.dart';
 
 Map<String, int> matchingGenerationScores(
   Map<String, dynamic>? generated,
@@ -111,16 +112,18 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
   String? error;
   bool busy = false;
   bool polling = false;
+  late final GroupSession _session;
 
   @override
   void initState() {
     super.initState();
+    _session = GroupSession(widget.service);
     refresh();
     timer = Timer.periodic(const Duration(seconds: 5), (_) => refresh());
   }
 
   Future<void> refresh({bool clearError = true}) async {
-    if (polling || busy) return;
+    if (polling || busy || !_session.isCurrent) return;
     polling = true;
     try {
       final data = await widget.service.recommendations(
@@ -143,7 +146,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
   }
 
   Future<void> generate() async {
-    if (busy) return;
+    if (busy || !_session.isCurrent) return;
     setState(() {
       busy = true;
       error = null;
@@ -183,6 +186,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
     body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: group,
       builder: (context, groupSnap) {
+        if (!_session.isCurrent) return const SizedBox.shrink();
         if (groupSnap.hasError) {
           return const Center(child: Text('Group unavailable.'));
         }
@@ -198,6 +202,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: members,
           builder: (context, memberSnap) {
+            if (!_session.isCurrent) return const SizedBox.shrink();
             if (memberSnap.hasError) {
               return const Center(child: Text('Group unavailable.'));
             }
@@ -205,7 +210,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
               return const Center(child: CircularProgressIndicator());
             }
             final list = memberSnap.data!.docs;
-            if (!list.any((member) => member.id == widget.service.uid)) {
+            if (!list.any((member) => member.id == _session.uid)) {
               return const Center(
                 child: Text('You are no longer a member of this group.'),
               );
@@ -218,7 +223,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                 list.every((member) => member.data()['ready'] == true) &&
                 data['readyCount'] == list.length &&
                 data['allReady'] == true;
-            final host = data['hostUid'] == widget.service.uid;
+            final host = data['hostUid'] == _session.uid;
             return ListView(
               padding: const EdgeInsets.all(20),
               children: [
@@ -324,7 +329,7 @@ class _GroupRecommendationsScreenState
   final favourites = <String>{};
   final updatingFavourites = <String>{};
   bool favouritesLoaded = false;
-  late final String initialUid = widget.service.uid;
+  late final GroupSession _session;
   late Future<Map<String, dynamic>> result = widget.service.recommendations(
     'read',
     widget.groupId,
@@ -332,17 +337,10 @@ class _GroupRecommendationsScreenState
   late final group = widget.service.group(widget.groupId);
   late final members = widget.service.members(widget.groupId);
   StreamSubscription<String?>? accountSubscription;
-  bool sessionValid = true;
   bool selecting = false;
   GroupSelectionRequest? retryRequest;
 
-  bool get currentSession {
-    try {
-      return mounted && sessionValid && widget.service.uid == initialUid;
-    } catch (_) {
-      return false;
-    }
-  }
+  bool get currentSession => mounted && _session.isCurrent;
 
   Future<void> selectForGroup(Map card, Map<String, dynamic> data) async {
     if (selecting || !currentSession) return;
@@ -502,8 +500,11 @@ class _GroupRecommendationsScreenState
   @override
   void initState() {
     super.initState();
+    _session = GroupSession(widget.service);
     accountSubscription = widget.service.accountChanges.listen((uid) {
-      if (uid != initialUid) sessionValid = false;
+      if (uid == _session.uid) return;
+      _session.end();
+      if (mounted) setState(() {});
     });
     loadFavourites();
   }
@@ -513,7 +514,7 @@ class _GroupRecommendationsScreenState
       final ids =
           await (widget.favouriteLoader?.call() ??
               UserProfileService().getFavouriteIds());
-      if (mounted && widget.service.uid == initialUid) {
+      if (currentSession) {
         setState(() {
           favourites.addAll(ids);
           favouritesLoaded = true;
@@ -525,10 +526,7 @@ class _GroupRecommendationsScreenState
   }
 
   Future<void> toggleFavourite(Restaurant restaurant) async {
-    if (updatingFavourites.contains(restaurant.id) ||
-        widget.service.uid != initialUid) {
-      return;
-    }
+    if (updatingFavourites.contains(restaurant.id) || !currentSession) return;
     final wasFavourite = favourites.contains(restaurant.id);
     setState(() {
       updatingFavourites.add(restaurant.id);
@@ -544,7 +542,7 @@ class _GroupRecommendationsScreenState
           await profile.saveFavouriteRestaurant(restaurant);
         }
       }
-      if (mounted && widget.service.uid == initialUid) {
+      if (currentSession) {
         setState(() {
           if (wasFavourite) {
             favourites.remove(restaurant.id);
@@ -554,7 +552,7 @@ class _GroupRecommendationsScreenState
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted && currentSession) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Unable to update favourite. Please try again.'),
@@ -582,6 +580,7 @@ class _GroupRecommendationsScreenState
     body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: group,
       builder: (context, snapshot) {
+        if (!currentSession) return const SizedBox.shrink();
         if (snapshot.hasError ||
             (snapshot.hasData && snapshot.data!.data()?['status'] != 'open')) {
           return const Center(
@@ -594,15 +593,14 @@ class _GroupRecommendationsScreenState
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: members,
           builder: (context, memberSnap) {
+            if (!currentSession) return const SizedBox.shrink();
             if (memberSnap.hasError) {
               return const Center(child: Text('Group unavailable.'));
             }
             if (!memberSnap.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
-            if (!memberSnap.data!.docs.any(
-              (item) => item.id == widget.service.uid,
-            )) {
+            if (!memberSnap.data!.docs.any((item) => item.id == _session.uid)) {
               return const Center(
                 child: Text('You are no longer a member of this group.'),
               );
@@ -619,12 +617,15 @@ class _GroupRecommendationsScreenState
                           'Recommendations are unavailable or out of date.',
                         ),
                         TextButton(
-                          onPressed: () => setState(
-                            () => result = widget.service.recommendations(
-                              'read',
-                              widget.groupId,
-                            ),
-                          ),
+                          onPressed: () {
+                            if (!currentSession) return;
+                            setState(
+                              () => result = widget.service.recommendations(
+                                'read',
+                                widget.groupId,
+                              ),
+                            );
+                          },
                           child: const Text('Try again'),
                         ),
                       ],
@@ -665,19 +666,43 @@ class _GroupRecommendationsScreenState
                     : null;
                 final localizations = MaterialLocalizations.of(context);
                 return ListView(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
                   children: [
                     if (generatedAt != null)
                       Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.only(bottom: 10),
                         child: Text(
-                          'Generated ${localizations.formatMediumDate(generatedAt)} at ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(generatedAt))}',
+                          '🕒 Generated ${localizations.formatShortMonthDay(generatedAt)}, ${localizations.formatTimeOfDay(TimeOfDay.fromDateTime(generatedAt))}',
                           style: AppTheme.splashDescription,
                         ),
                       ),
-                    const Text(
-                      'Restaurant details are current and may have changed since matching.',
-                      style: AppTheme.splashDescription,
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        border: Border.all(color: const Color(0xFFF4D998)),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(Icons.info_outline_rounded, color: AppTheme.brown, size: 18),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Restaurant details are current and may have changed since matching.',
+                              style: TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 11,
+                                height: 1.4,
+                                color: AppTheme.brown,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                     ...cards.whereType<Map>().map(
                       (card) => _GroupResultCard(
@@ -695,7 +720,7 @@ class _GroupRecommendationsScreenState
                             !updatingFavourites.contains(card['placeId']),
                         onFavourite: toggleFavourite,
                         onSelect:
-                            snapshot.data!.data()?['hostUid'] == initialUid &&
+                            snapshot.data!.data()?['hostUid'] == _session.uid &&
                                 card['placeId'] is String
                             ? () => selectForGroup(card, data)
                             : null,
@@ -794,330 +819,334 @@ class _GroupResultCard extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         side: const BorderSide(color: Color(0xFFE2E8F0)),
       ),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Stack(
-              children: [
-                if (restaurant.photoName != null &&
-                    safePhotoSourceUri(restaurant.photoGoogleMapsUri) != null &&
-                    restaurant.photoAttributions.isNotEmpty)
-                  FutureBuilder<String?>(
-                    future: RestaurantService().getPhotoUrl(
-                      restaurant.photoName!,
+      child: InkWell(
+        key: ValueKey('group-result-card-${restaurant.id}'),
+        borderRadius: BorderRadius.circular(16),
+        onTap: () => Navigator.push(
+          context,
+          MaterialPageRoute(
+            builder: (_) => RestaurantDetailsScreen(
+              restaurant: restaurant,
+              distanceKm: distance,
+              halalStatus: halal as String?,
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(
+                children: [
+                  if (restaurant.photoName != null &&
+                      safePhotoSourceUri(restaurant.photoGoogleMapsUri) !=
+                          null &&
+                      restaurant.photoAttributions.isNotEmpty)
+                    FutureBuilder<String?>(
+                      future: RestaurantService().getPhotoUrl(
+                        restaurant.photoName!,
+                      ),
+                      builder: (context, snap) => ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: SizedBox(
+                          width: double.infinity,
+                          height: 176,
+                          child: snap.data == null
+                              ? const RestaurantPhotoFallback()
+                              : Image.network(
+                                  snap.data!,
+                                  fit: BoxFit.cover,
+                                  loadingBuilder: (context, child, progress) =>
+                                      progress == null
+                                      ? child
+                                      : const RestaurantPhotoFallback(),
+                                  errorBuilder: (_, _, _) =>
+                                      const RestaurantPhotoFallback(),
+                                ),
+                        ),
+                      ),
                     ),
-                    builder: (context, snap) => ClipRRect(
+                  if (restaurant.photoName == null ||
+                      safePhotoSourceUri(restaurant.photoGoogleMapsUri) ==
+                          null ||
+                      restaurant.photoAttributions.isEmpty)
+                    ClipRRect(
                       borderRadius: BorderRadius.circular(12),
-                      child: SizedBox(
+                      child: const SizedBox(
                         width: double.infinity,
                         height: 176,
-                        child: snap.data == null
-                            ? const RestaurantPhotoFallback()
-                            : Image.network(
-                                snap.data!,
-                                fit: BoxFit.cover,
-                                loadingBuilder: (context, child, progress) =>
-                                    progress == null
-                                    ? child
-                                    : const RestaurantPhotoFallback(),
-                                errorBuilder: (_, _, _) =>
-                                    const RestaurantPhotoFallback(),
-                              ),
+                        child: RestaurantPhotoFallback(),
                       ),
                     ),
-                  ),
-                if (restaurant.photoName == null ||
-                    safePhotoSourceUri(restaurant.photoGoogleMapsUri) == null ||
-                    restaurant.photoAttributions.isEmpty)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(12),
-                    child: const SizedBox(
-                      width: double.infinity,
-                      height: 176,
-                      child: RestaurantPhotoFallback(),
+                  if (singleCandidate ||
+                      matchPercent != null ||
+                      validSavedScore)
+                    Positioned(
+                      top: 10,
+                      right: 10,
+                      child: Builder(
+                        builder: (context) {
+                          final explanation = groupMatchExplanation(
+                            card['currentFit'],
+                          );
+                          final badge = Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  matchPercent != null || validSavedScore
+                                      ? 'Group Match: ${matchPercent ?? card['matchPercent']}%'
+                                      : 'Recommended for your group',
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.poppinsFont,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.darkText,
+                                  ),
+                                ),
+                                if (explanation != null)
+                                  const Padding(
+                                    padding: EdgeInsets.only(left: 4),
+                                    child: Icon(
+                                      Icons.info_outline_rounded,
+                                      size: 14,
+                                      color: AppTheme.mutedText,
+                                      semanticLabel: 'Why this Group Match',
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                          if (explanation == null) {
+                            return GestureDetector(onTap: () {}, child: badge);
+                          }
+                          return GroupMatchInfo(
+                            explanation: explanation,
+                            child: badge,
+                          );
+                        },
+                      ),
                     ),
-                  ),
-                if (singleCandidate || matchPercent != null || validSavedScore)
-                  Positioned(
-                    top: 10,
-                    right: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            matchPercent != null || validSavedScore
-                                ? 'Group Match: ${matchPercent ?? card['matchPercent']}%'
-                                : 'Recommended for your group',
-                            style: const TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.darkText,
+                  if (favouriteEnabled)
+                    Positioned(
+                      right: 10,
+                      bottom: 10,
+                      child: Material(
+                        color: Colors.white.withValues(alpha: 0.9),
+                        shape: const CircleBorder(
+                          side: BorderSide(color: Color(0xFFE2E8F0)),
+                        ),
+                        elevation: 2,
+                        child: SizedBox(
+                          width: 32,
+                          height: 32,
+                          child: IconButton(
+                            tooltip: isFavourite
+                                ? 'Remove favourite'
+                                : 'Add favourite',
+                            onPressed: () => onFavourite(restaurant),
+                            padding: EdgeInsets.zero,
+                            icon: Icon(
+                              isFavourite
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              size: 16,
+                              color: isFavourite
+                                  ? const Color(0xFFFF2D6F)
+                                  : AppTheme.mutedText,
                             ),
                           ),
-                          if (groupMatchExplanation(card['currentFit'])
-                              case final explanation?)
-                            GroupMatchInfo(explanation: explanation),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                if (favouriteEnabled)
-                  Positioned(
-                    right: 10,
-                    bottom: 10,
-                    child: Material(
-                      color: Colors.white.withValues(alpha: 0.9),
-                      shape: const CircleBorder(
-                        side: BorderSide(color: Color(0xFFE2E8F0)),
-                      ),
-                      elevation: 2,
-                      child: SizedBox(
-                        width: 32,
-                        height: 32,
-                        child: IconButton(
-                          tooltip: isFavourite
-                              ? 'Remove favourite'
-                              : 'Add favourite',
-                          onPressed: () => onFavourite(restaurant),
-                          padding: EdgeInsets.zero,
-                          icon: Icon(
-                            isFavourite
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
-                            size: 16,
-                            color: isFavourite
-                                ? const Color(0xFFFF2D6F)
-                                : AppTheme.mutedText,
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (restaurant.photoAttributions.isNotEmpty)
+                          GooglePhotoAttributionLabel(
+                            attributions: restaurant.photoAttributions,
                           ),
+                        GooglePhotoSourceLink(
+                          source: restaurant.photoGoogleMapsUri,
                         ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const GoogleMapsAttribution(),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      restaurant.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
+                        fontSize: 14,
+                        height: 1.25,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.darkText,
                       ),
                     ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (restaurant.photoAttributions.isNotEmpty)
-                        GooglePhotoAttributionLabel(
-                          attributions: restaurant.photoAttributions,
+                  if (restaurant.priceRange?.label != null ||
+                      restaurant.priceLevel != null) ...[
+                    const SizedBox(width: 12),
+                    Flexible(
+                      child: Text(
+                        restaurant.priceLabel,
+                        textAlign: TextAlign.right,
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.mutedText,
                         ),
-                      GooglePhotoSourceLink(
-                        source: restaurant.photoGoogleMapsUri,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 5),
+              Text(
+                [
+                  if (restaurant.types.isNotEmpty)
+                    RestaurantCuisineClassifier.classify(restaurant).label,
+                  if (restaurant.address.isNotEmpty) restaurant.address,
+                ].join(' · '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 11,
+                  fontStyle: FontStyle.italic,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+              if (halal == 'google_listed_halal')
+                const Text('Google-listed Halal; not official certification.'),
+              if (halal == 'officially_verified')
+                const Text('Official Halal evidence verified.'),
+              if (details['rating'] is num ||
+                  details['userRatingCount'] is int ||
+                  distance != null) ...[
+                const SizedBox(height: 9),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    if (details['rating'] is num) ...[
+                      const Icon(
+                        Icons.star_rounded,
+                        size: 20,
+                        color: Color(0xFFFFB000),
+                      ),
+                      Text(
+                        'Rating: ${details['rating']}',
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFFC45100),
+                        ),
                       ),
                     ],
-                  ),
+                    if (details['userRatingCount'] is int &&
+                        details['userRatingCount'] >= 0)
+                      Text(
+                        '(${details['userRatingCount']} reviews)',
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    if (distance != null) ...[
+                      const Icon(
+                        Icons.location_on_outlined,
+                        size: 15,
+                        color: AppTheme.mutedText,
+                      ),
+                      Text(
+                        '${distance.toStringAsFixed(1)} km',
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(width: 8),
-                const GoogleMapsAttribution(),
               ],
-            ),
-            const SizedBox(height: 8),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
+              if (restaurant.types.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(18),
+                  ),
                   child: Text(
-                    restaurant.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                    RestaurantCuisineClassifier.classify(restaurant).label,
                     style: const TextStyle(
                       fontFamily: AppTheme.poppinsFont,
-                      fontSize: 14,
-                      height: 1.25,
-                      fontWeight: FontWeight.w700,
-                      color: AppTheme.darkText,
+                      fontSize: 10,
+                      color: Color(0xFF475569),
                     ),
                   ),
                 ),
-                if (restaurant.priceRange?.label != null ||
-                    restaurant.priceLevel != null) ...[
-                  const SizedBox(width: 12),
-                  Flexible(
-                    child: Text(
-                      restaurant.priceLabel,
-                      textAlign: TextAlign.right,
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.mutedText,
-                      ),
-                    ),
-                  ),
-                ],
               ],
-            ),
-            const SizedBox(height: 5),
-            Text(
-              [
-                if (restaurant.types.isNotEmpty)
-                  RestaurantCuisineClassifier.classify(restaurant).label,
-                if (restaurant.address.isNotEmpty) restaurant.address,
-              ].join(' · '),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontFamily: AppTheme.poppinsFont,
-                fontSize: 11,
-                fontStyle: FontStyle.italic,
-                color: AppTheme.mutedText,
-              ),
-            ),
-            if (halal == 'google_listed_halal')
-              const Text('Google-listed Halal; not official certification.'),
-            if (halal == 'officially_verified')
-              const Text('Official Halal evidence verified.'),
-            if (details['rating'] is num ||
-                details['userRatingCount'] is int ||
-                distance != null) ...[
-              const SizedBox(height: 9),
-              Wrap(
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 6,
-                runSpacing: 4,
-                children: [
-                  if (details['rating'] is num) ...[
-                    const Icon(
-                      Icons.star_rounded,
-                      size: 20,
-                      color: Color(0xFFFFB000),
-                    ),
-                    Text(
-                      'Rating: ${details['rating']}',
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFFC45100),
+              if (onSelect != null) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  height: 40,
+                  child: FilledButton(
+                    onPressed: selecting ? null : onSelect,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.brown,
+                      foregroundColor: Colors.white,
+                      shape: const StadiumBorder(),
+                      textStyle: AppTheme.primaryButtonLabel.copyWith(
+                        fontSize: 13,
                       ),
                     ),
-                  ],
-                  if (details['userRatingCount'] is int &&
-                      details['userRatingCount'] >= 0)
-                    Text(
-                      '(${details['userRatingCount']} reviews)',
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 11,
-                        color: AppTheme.mutedText,
-                      ),
-                    ),
-                  if (distance != null) ...[
-                    const Icon(
-                      Icons.location_on_outlined,
-                      size: 15,
-                      color: AppTheme.mutedText,
-                    ),
-                    Text(
-                      '${distance.toStringAsFixed(1)} km',
-                      style: const TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 11,
-                        color: AppTheme.mutedText,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ],
-            if (restaurant.types.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9),
-                  borderRadius: BorderRadius.circular(18),
-                ),
-                child: Text(
-                  RestaurantCuisineClassifier.classify(restaurant).label,
-                  style: const TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 10,
-                    color: Color(0xFF475569),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: SizedBox(
-                    height: 40,
-                    child: OutlinedButton(
-                      onPressed: () => Navigator.push(
-                        context,
-                        MaterialPageRoute(
-                          builder: (_) => RestaurantDetailsScreen(
-                            restaurant: restaurant,
-                            distanceKm: distance,
-                            halalStatus: halal as String?,
-                          ),
-                        ),
-                      ),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppTheme.brown,
-                        side: const BorderSide(color: AppTheme.brown),
-                        shape: const StadiumBorder(),
-                        textStyle: AppTheme.primaryButtonLabel.copyWith(
-                          fontSize: 13,
-                        ),
-                      ),
-                      child: const FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('View Details'),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        selecting ? 'Selecting...' : 'Select for Group',
                       ),
                     ),
                   ),
                 ),
-                if (onSelect != null) ...[
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: SizedBox(
-                      height: 40,
-                      child: FilledButton(
-                        onPressed: selecting ? null : onSelect,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppTheme.brown,
-                          foregroundColor: Colors.white,
-                          shape: const StadiumBorder(),
-                          textStyle: AppTheme.primaryButtonLabel.copyWith(
-                            fontSize: 13,
-                          ),
-                        ),
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            selecting ? 'Selecting...' : 'Select for Group',
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
               ],
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1127,8 +1156,9 @@ class _GroupResultCard extends StatelessWidget {
 /// The Group Match info icon: a tap shows one sentence in the same Tooltip
 /// the Bite Directory Match badge uses.
 class GroupMatchInfo extends StatelessWidget {
-  const GroupMatchInfo({required this.explanation, super.key});
+  const GroupMatchInfo({required this.explanation, this.child, super.key});
   final String explanation;
+  final Widget? child;
 
   /// Widest the tooltip may be; narrower on small screens.
   static const maxTooltipWidth = 260.0;
@@ -1166,15 +1196,17 @@ class GroupMatchInfo extends StatelessWidget {
         color: Colors.white,
       ),
       textAlign: TextAlign.start,
-      child: const Padding(
-        padding: EdgeInsets.only(left: 4),
-        child: Icon(
-          Icons.info_outline_rounded,
-          size: 14,
-          color: AppTheme.mutedText,
-          semanticLabel: 'Why this Group Match',
-        ),
-      ),
+      child:
+          child ??
+          const Padding(
+            padding: EdgeInsets.only(left: 4),
+            child: Icon(
+              Icons.info_outline_rounded,
+              size: 14,
+              color: AppTheme.mutedText,
+              semanticLabel: 'Why this Group Match',
+            ),
+          ),
     );
   }
 }

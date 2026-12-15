@@ -10,6 +10,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../home/location_picker_screen.dart';
 import 'group_matching_screen.dart';
+import 'group_session.dart';
 import 'selected_restaurant_card.dart';
 
 String groupError(Object error) {
@@ -217,90 +218,57 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                     ),
                     const SizedBox(height: 16),
                     SizedBox(
-                      height: 44,
+                      height: 48,
                       child: TextField(
+                        key: const Key('group-name-field'),
                         controller: name,
                         maxLength: 60,
                         textAlignVertical: TextAlignVertical.center,
                         style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
-                          fontSize: 12,
+                          fontSize: 14,
                           color: AppTheme.darkText,
                         ),
-                        decoration: _entryInputDecoration(
-                          'Enter group name',
-                          const Color(0xFFFFD66B),
-                        ),
+                        decoration: _entryInputDecoration('Enter group name'),
                       ),
                     ),
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: TextButton(
-                        onPressed: busy
-                            ? null
-                            : () async {
-                                final selected = await Navigator.of(context)
-                                    .push<LocationPickerSelection>(
-                                      MaterialPageRoute(
-                                        builder: (_) => LocationPickerScreen(
-                                          selectedArea: area?.name ?? '',
-                                          useCurrentLocation: false,
-                                        ),
+                    const SizedBox(height: 10),
+                    _LocationField(
+                      label: area?.name,
+                      onTap: busy
+                          ? null
+                          : () async {
+                              final selected = await Navigator.of(context)
+                                  .push<LocationPickerSelection>(
+                                    MaterialPageRoute(
+                                      builder: (_) => LocationPickerScreen(
+                                        selectedArea: area?.name ?? '',
+                                        useCurrentLocation: false,
                                       ),
-                                    );
-
-                                if (selected?.area != null && mounted) {
-                                  setState(() => area = selected!.area);
-                                }
-
-                                if (selected?.useCurrentLocation == true &&
-                                    mounted) {
-                                  setState(
-                                    () => error =
-                                        'Please choose an area for the shared location.',
+                                    ),
                                   );
-                                }
-                              },
-                        style: ButtonStyle(
-                          padding: const WidgetStatePropertyAll(
-                            EdgeInsets.zero,
-                          ),
-                          overlayColor: const WidgetStatePropertyAll(
-                            Colors.transparent,
-                          ),
-                          foregroundColor: WidgetStateProperty.resolveWith((
-                            states,
-                          ) {
-                            if (states.contains(WidgetState.disabled)) {
-                              return AppTheme.mutedText;
-                            }
-                            if (states.contains(WidgetState.hovered)) {
-                              return const Color(0xFF6B2C0B);
-                            }
-                            return AppTheme.brown;
-                          }),
-                          textStyle: const WidgetStatePropertyAll(
-                            TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                        child: Text(
-                          '📍 ${area?.name ?? ' Choose shared location'}',
-                        ),
-                      ),
+
+                              if (selected?.area != null && mounted) {
+                                setState(() => area = selected!.area);
+                              }
+
+                              if (selected?.useCurrentLocation == true &&
+                                  mounted) {
+                                setState(
+                                  () => error =
+                                      'Please choose an area for the shared location.',
+                                );
+                              }
+                            },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     _entryButton(
                       busy ? 'Please wait...' : 'Create Group',
                       busy ? null : () => _submit(true),
                     ),
                   ],
                 ),
-                const Color(0xFFFFD66B),
+                _entryCardBorder,
               ),
               const SizedBox(height: 14),
               _card(
@@ -311,12 +279,13 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                       'Join a Table',
                       'Enter a room code to join an existing group.',
                       Icons.confirmation_number_outlined,
-                      const Color(0xFFE6FAEF),
+                      const Color(0xFFFFF3D6),
                     ),
                     const SizedBox(height: 16),
                     SizedBox(
-                      height: 44,
+                      height: 48,
                       child: TextField(
+                        key: const Key('group-code-field'),
                         controller: code,
                         keyboardType: TextInputType.number,
                         inputFormatters: [
@@ -326,24 +295,21 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                         textAlignVertical: TextAlignVertical.center,
                         style: const TextStyle(
                           fontFamily: AppTheme.poppinsFont,
-                          fontSize: 12,
+                          fontSize: 14,
                           color: AppTheme.darkText,
                         ),
-                        decoration: _entryInputDecoration(
-                          'Enter 6-digit code',
-                          const Color(0xFF9CEBC9),
-                        ),
+                        decoration: _entryInputDecoration('Enter 6-digit code'),
                       ),
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                     _entryButton(
                       busy ? 'Please wait...' : 'Join Group',
                       busy ? null : () => _submit(false),
-                      color: const Color(0xFF008059),
+                      outlined: true,
                     ),
                   ],
                 ),
-                const Color(0xFF9CEBC9),
+                _entryCardBorder,
               ),
             ],
           ),
@@ -360,62 +326,147 @@ Widget _card(Widget child, [Color border = const Color(0xFFE3EAF1)]) =>
       ),
       child: Material(color: Colors.transparent, child: child),
     );
-InputDecoration _entryInputDecoration(String hint, Color border) =>
-    InputDecoration(
-      hintText: hint,
-      hintStyle: const TextStyle(
-        fontFamily: AppTheme.poppinsFont,
-        fontSize: 14,
-        color: Color(0xFF8FA4C5),
-      ),
-      counterText: '',
-      isDense: true,
-      contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      filled: true,
-      fillColor: Colors.white,
-      border: OutlineInputBorder(borderRadius: BorderRadius.circular(16)),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: border),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(16),
-        borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
-      ),
-    );
 
+/// The warm neutral border of the Host and Join cards. The group room keeps
+/// [_card]'s default border.
+const _entryCardBorder = Color(0xFFE5E0DA);
+
+/// The Login screen's input style: pale yellow border, brown when focused.
+InputDecoration _entryInputDecoration(String hint) {
+  final border = OutlineInputBorder(
+    borderRadius: BorderRadius.circular(20),
+    borderSide: const BorderSide(color: Color(0xFFF4D998)),
+  );
+  return InputDecoration(
+    hintText: hint,
+    hintStyle: const TextStyle(
+      fontFamily: AppTheme.poppinsFont,
+      fontSize: 14,
+      color: AppTheme.mutedText,
+    ),
+    counterText: '',
+    isDense: true,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    filled: true,
+    fillColor: AppTheme.background,
+    border: border,
+    enabledBorder: border,
+    focusedBorder: border.copyWith(
+      borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+    ),
+  );
+}
+
+/// Create Group is solid brown; Join Group is outlined brown.
 Widget _entryButton(
   String text,
   VoidCallback? onPressed, {
-  Color color = const Color(0xFF773009),
-}) => SizedBox(
-  width: double.infinity,
-  height: 40,
-  child: FilledButton(
-    onPressed: onPressed,
-    style: FilledButton.styleFrom(
-      backgroundColor: color,
-      foregroundColor: Colors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-      textStyle: const TextStyle(
-        fontFamily: AppTheme.poppinsFont,
-        fontSize: 13,
-        fontWeight: FontWeight.w700,
+  bool outlined = false,
+}) {
+  final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(22));
+  final label = Text(
+    text,
+    style: AppTheme.primaryButtonLabel.copyWith(fontSize: 14),
+  );
+  return SizedBox(
+    width: double.infinity,
+    height: 48,
+    child: outlined
+        ? OutlinedButton(
+            onPressed: onPressed,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.brown,
+              side: BorderSide(
+                color: onPressed == null
+                    ? AppTheme.brown.withValues(alpha: 0.4)
+                    : AppTheme.brown,
+                width: 1.5,
+              ),
+              shape: shape,
+            ),
+            child: label,
+          )
+        : FilledButton(
+            onPressed: onPressed,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.brown,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: AppTheme.brown.withValues(alpha: 0.6),
+              disabledForegroundColor: Colors.white,
+              shape: shape,
+            ),
+            child: label,
+          ),
+  );
+}
+
+/// Choose shared location: a tappable field showing the chosen area.
+class _LocationField extends StatelessWidget {
+  const _LocationField({required this.label, required this.onTap});
+
+  final String? label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: const Color(0xFFFFFCF7),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(20),
+      side: const BorderSide(color: _entryCardBorder),
+    ),
+    child: InkWell(
+      key: const Key('choose-shared-location'),
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTap,
+      child: SizedBox(
+        height: 48,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.location_on_outlined,
+                size: 20,
+                color: AppTheme.brown,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  label ?? 'Choose shared location',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 13,
+                    fontWeight: label == null
+                        ? FontWeight.w500
+                        : FontWeight.w600,
+                    color: label == null
+                        ? AppTheme.mutedText
+                        : AppTheme.darkText,
+                  ),
+                ),
+              ),
+              Icon(
+                Icons.chevron_right_rounded,
+                size: 22,
+                color: onTap == null ? const Color(0xFFC7B8AE) : AppTheme.brown,
+              ),
+            ],
+          ),
+        ),
       ),
     ),
-    child: Text(
-      text,
-      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-    ),
-  ),
-);
+  );
+}
 
 Widget _heading(String title, String description, IconData icon, Color color) =>
     Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Container(
-          padding: const EdgeInsets.all(10),
+          width: 44,
+          height: 44,
           decoration: BoxDecoration(
             color: color,
             borderRadius: BorderRadius.circular(12),
@@ -474,32 +525,30 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
   Timer? matchTimer;
   bool? _destinationVisible;
   bool _foreground = true;
-  bool _sessionValid = true;
   int _statusGeneration = 0;
   StreamSubscription<String?>? _accountSubscription;
-  late final String _initialUid = widget.service.uid;
+  late final GroupSession _session;
   late final groupStream = widget.service.group(widget.groupId);
   late final memberStream = widget.service.members(widget.groupId);
 
   @override
   void initState() {
     super.initState();
+    _session = GroupSession(widget.service);
     WidgetsBinding.instance.addObserver(this);
     _foreground =
         WidgetsBinding.instance.lifecycleState == null ||
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-    _accountSubscription = widget.service.accountChanges.listen(
-      (uid) {
-        if (uid != _initialUid) {
-          _sessionValid = false;
-          _updatePolling();
-        }
-      },
-      onError: (_) {
-        _sessionValid = false;
-        _updatePolling();
-      },
-    );
+    _accountSubscription = widget.service.accountChanges.listen((uid) {
+      if (uid != _session.uid) _endSession();
+    }, onError: (_) => _endSession());
+  }
+
+  /// Hides the room and stops its requests. Splash is opened by Home.
+  void _endSession() {
+    _session.end();
+    _updatePolling();
+    if (mounted) setState(() {});
   }
 
   @override
@@ -520,7 +569,10 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
   }
 
   bool get _canPoll =>
-      mounted && _sessionValid && _foreground && _destinationVisible == true;
+      mounted &&
+      _session.isCurrent &&
+      _foreground &&
+      _destinationVisible == true;
 
   void _updatePolling() {
     _statusGeneration++;
@@ -569,6 +621,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
     Map<String, dynamic> group, {
     Map<String, dynamic>? generated,
   }) async {
+    if (!_session.isCurrent) return;
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -584,7 +637,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
   }
 
   Future<void> generateRecommendations(Map<String, dynamic> group) async {
-    if (matching) return;
+    if (matching || !_session.isCurrent) return;
     setState(() {
       matching = true;
       matchError = null;
@@ -602,7 +655,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
           ].contains(result['status'])) {
         throw StateError('Matching failed.');
       }
-      if (mounted) await openRecommendations(group, generated: result);
+      if (mounted && _session.isCurrent) {
+        await openRecommendations(group, generated: result);
+      }
     } catch (_) {
       if (mounted) {
         setState(
@@ -660,15 +715,46 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
     );
   }
 
+  void _openPreferences() {
+    if (!_session.isCurrent) return;
+    // Opened once, while signed in, rather than on each rebuild of the page.
+    final preferences = widget.service.preferences(widget.groupId);
+    Navigator.push(
+      context,
+      MaterialPageRoute<void>(
+        builder: (_) => StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: preferences,
+          builder: (context, snapshot) {
+            if (snapshot.hasError) {
+              return const Scaffold(
+                body: Center(child: Text('Unable to load preferences.')),
+              );
+            }
+            if (!snapshot.hasData || snapshot.data!.metadata.isFromCache) {
+              return const Scaffold(
+                body: Center(child: CircularProgressIndicator()),
+              );
+            }
+            return GroupPreferencesScreen(
+              service: widget.service,
+              groupId: widget.groupId,
+              initial: snapshot.data!.data(),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   Future<void> action(String action) async {
+    if (!_session.isCurrent) return;
     setState(() => busy = true);
     try {
-      final account = widget.service.uid;
       await widget.service.call({'action': action, 'groupId': widget.groupId});
-      if (!mounted || widget.service.uid != account) return;
+      if (!mounted || !_session.isCurrent) return;
       if (action == 'leave') {
         await widget.service.remember(null);
-        if (!mounted || widget.service.uid != account) return;
+        if (!mounted || !_session.isCurrent) return;
         if (widget.embedded) {
           _returnToEntry();
         } else {
@@ -676,7 +762,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
         }
       }
     } catch (e) {
-      if (mounted) {
+      if (mounted && _session.isCurrent) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text(groupError(e))));
@@ -738,6 +824,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
       body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
         stream: groupStream,
         builder: (context, groupSnap) {
+          if (!_session.isCurrent) return const SizedBox.shrink();
           if (groupSnap.hasError) {
             final error = groupSnap.error;
             if (widget.embedded &&
@@ -775,6 +862,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
           return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
             stream: memberStream,
             builder: (context, memberSnap) {
+              if (!_session.isCurrent) return const SizedBox.shrink();
               if (memberSnap.hasError) {
                 return const Center(child: Text('Unable to load members.'));
               }
@@ -782,9 +870,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                 return const Center(child: CircularProgressIndicator());
               }
               final members = memberSnap.data!.docs;
-              final own = members
-                  .where((m) => m.id == widget.service.uid)
-                  .toList();
+              final own = members.where((m) => m.id == _session.uid).toList();
               final consistent =
                   !groupSnap.data!.metadata.isFromCache &&
                   !memberSnap.data!.metadata.isFromCache &&
@@ -797,7 +883,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                   members.length >= 2 &&
                   members.every((m) => m.data()['ready'] == true) &&
                   group['allReady'] == true;
-              final isHost = group['hostUid'] == widget.service.uid;
+              final isHost = group['hostUid'] == _session.uid;
               final ownReady =
                   own.isNotEmpty && own.first.data()['ready'] == true;
               return SingleChildScrollView(
@@ -1031,51 +1117,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                                 ),
                                 onPressed: busy || own.isEmpty
                                     ? null
-                                    : () => Navigator.push(
-                                        context,
-                                        MaterialPageRoute(
-                                          builder: (_) =>
-                                              StreamBuilder<
-                                                DocumentSnapshot<
-                                                  Map<String, dynamic>
-                                                >
-                                              >(
-                                                stream: widget.service
-                                                    .preferences(
-                                                      widget.groupId,
-                                                    ),
-                                                builder: (context, snapshot) {
-                                                  if (snapshot.hasError) {
-                                                    return const Scaffold(
-                                                      body: Center(
-                                                        child: Text(
-                                                          'Unable to load preferences.',
-                                                        ),
-                                                      ),
-                                                    );
-                                                  }
-                                                  if (!snapshot.hasData ||
-                                                      snapshot
-                                                          .data!
-                                                          .metadata
-                                                          .isFromCache) {
-                                                    return const Scaffold(
-                                                      body: Center(
-                                                        child:
-                                                            CircularProgressIndicator(),
-                                                      ),
-                                                    );
-                                                  }
-                                                  return GroupPreferencesScreen(
-                                                    service: widget.service,
-                                                    groupId: widget.groupId,
-                                                    initial: snapshot.data!
-                                                        .data(),
-                                                  );
-                                                },
-                                              ),
-                                        ),
-                                      ),
+                                    : _openPreferences,
                                 child: Text(
                                   ownReady
                                       ? 'Edit Preferences'
@@ -1148,7 +1190,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                                   child: _roomMember(
                                     member.data()['name'] as String? ??
                                         'Member',
-                                    member.id == widget.service.uid,
+                                    member.id == _session.uid,
                                     member.data()['ready'] == true,
                                   ),
                                 ),
@@ -1299,7 +1341,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                                   ),
                                 ),
                               )
-                            else if (group['hostUid'] == widget.service.uid)
+                            else if (group['hostUid'] == _session.uid)
                               SizedBox(
                                 width: double.infinity,
                                 height: 40,
@@ -1438,9 +1480,18 @@ class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
     text: widget.initial?['preferredDistanceKm']?.toString() ?? '',
   );
   late bool halal = widget.initial?['halalRequired'] == true;
+  late final GroupSession _session;
   bool busy = false;
   String? error;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = GroupSession(widget.service);
+  }
+
   Future<void> save() async {
+    if (!_session.isCurrent) return;
     final b = double.tryParse(budget.text);
     final d = double.tryParse(distance.text);
     if (cuisines.isEmpty ||

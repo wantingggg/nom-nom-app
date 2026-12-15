@@ -6,6 +6,8 @@ import 'package:nom_nom_mobile/services/group_dining_service.dart';
 class FakeGroupService implements GroupDiningService {
   Map<String, dynamic>? request;
   @override
+  String get uid => 'member';
+  @override
   Future<String> call(Map<String, dynamic> data) async {
     request = data;
     return '12345678901234567890';

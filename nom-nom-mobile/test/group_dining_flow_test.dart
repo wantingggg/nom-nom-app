@@ -266,6 +266,14 @@ Widget groupShell(FakeService service, {Key? key}) => MaterialApp(
   ),
 );
 
+/// The Group Match icon only; the results page has another info icon.
+final _groupMatchInfoIcon = find.byWidgetPredicate(
+  (widget) =>
+      widget is Icon &&
+      widget.icon == Icons.info_outline_rounded &&
+      widget.semanticLabel == 'Why this Group Match',
+);
+
 void main() {
   testWidgets(
     'group destination restores and retains its room, then host leaves to entry',
@@ -1022,20 +1030,20 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Group Match: 83%'), findsOneWidget);
-    expect(
-      tester.getSize(find.widgetWithText(OutlinedButton, 'View Details')).width,
-      closeTo(
-        tester
-            .getSize(find.widgetWithText(FilledButton, 'Select for Group'))
-            .width,
-        0.1,
-      ),
-    );
+    expect(find.text('View Details'), findsNothing);
+    final cardWidth = tester
+        .getSize(find.byKey(const ValueKey('group-result-card-place1')))
+        .width;
+    final buttonWidth = tester
+        .getSize(find.widgetWithText(FilledButton, 'Select for Group'))
+        .width;
+    expect(buttonWidth, closeTo(cardWidth - 28, 0.1));
     await tester.tap(find.byTooltip('Add favourite'));
     await tester.pumpAndSettle();
     expect(favouriteId, 'place1');
     expect(previouslyFavourite, false);
     expect(find.byTooltip('Remove favourite'), findsOneWidget);
+    expect(find.byType(RestaurantDetailsScreen), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
@@ -1121,9 +1129,16 @@ void main() {
       );
       expect(find.text('Group Match: 83%'), findsOneWidget);
       expect(find.text(fitSentence), findsNothing);
-      await tester.tap(find.byIcon(Icons.info_outline_rounded));
+      await tester.tap(find.text('Group Match: 83%'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text(fitSentence), findsOneWidget);
+      expect(find.byType(RestaurantDetailsScreen), findsNothing);
+      await tester.pump(const Duration(seconds: 7));
+      await tester.pumpAndSettle();
+      await tester.tap(_groupMatchInfoIcon);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text(fitSentence), findsOneWidget);
+      expect(find.byType(RestaurantDetailsScreen), findsNothing);
       // Rebuilds and the tooltip never request the results again.
       await tester.pump(const Duration(seconds: 7));
       await tester.pumpAndSettle();
@@ -1150,7 +1165,7 @@ void main() {
       };
       await openGroupResults(tester, service);
       expect(find.text('Group Match: 72%'), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.info_outline_rounded));
+      await tester.tap(_groupMatchInfoIcon);
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text(fitSentence), findsOneWidget);
       await tester.pumpWidget(const SizedBox());
@@ -1172,7 +1187,7 @@ void main() {
     };
     await openGroupResults(tester, service);
     expect(find.text('Group Match: 72%'), findsOneWidget);
-    expect(find.byIcon(Icons.info_outline_rounded), findsNothing);
+    expect(_groupMatchInfoIcon, findsNothing);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
@@ -1401,14 +1416,14 @@ void main() {
       ]),
     );
     await tester.pumpAndSettle();
-    expect(find.text('View Details'), findsOneWidget);
+    expect(find.text('View Details'), findsNothing);
     expect(find.text('Restaurant details unavailable'), findsOneWidget);
     expect(find.byType(RestaurantPhotoFallback), findsOneWidget);
-    await tester.tap(find.text('View Details'));
+    final card = find.byKey(const ValueKey('group-result-card-place1'));
+    await tester.tap(find.text('First Cafe'));
     final route = observer.last as MaterialPageRoute<dynamic>;
     final widget =
-        route.builder(tester.element(find.text('View Details')))
-            as RestaurantDetailsScreen;
+        route.builder(tester.element(card)) as RestaurantDetailsScreen;
     expect(widget.restaurant.id, 'place1');
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
@@ -2325,8 +2340,10 @@ void main() {
         'alternatives': <dynamic>[],
       };
     service.currentUid = 'guest';
+    final observer = RouteCapture();
     await tester.pumpWidget(
       MaterialApp(
+        navigatorObservers: [observer],
         home: GroupRecommendationsScreen(
           service: service,
           groupId: id,
@@ -2344,6 +2361,15 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Select for Group'), findsNothing);
+    expect(find.text('View Details'), findsNothing);
+    await tester.tap(find.text('Cafe'));
+    final route = observer.last as MaterialPageRoute<dynamic>;
+    expect(
+      route.builder(
+        tester.element(find.byKey(const ValueKey('group-result-card-place1'))),
+      ),
+      isA<RestaurantDetailsScreen>(),
+    );
     await tester.pumpWidget(const SizedBox());
     service.currentUid = 'host';
     service.selectedRestaurant = {

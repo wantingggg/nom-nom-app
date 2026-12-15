@@ -4,6 +4,7 @@ import '../../services/group_dining_service.dart';
 import '../../services/group_vote_request.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import 'group_session.dart';
 
 class GroupVotingPanel extends StatefulWidget {
   const GroupVotingPanel({
@@ -26,8 +27,11 @@ class GroupVotingPanel extends StatefulWidget {
 }
 
 class _GroupVotingPanelState extends State<GroupVotingPanel> {
+  late final GroupSession _session;
   bool get currentSession =>
-      mounted && (widget.sessionIsCurrent?.call() ?? true);
+      mounted &&
+      _session.isCurrent &&
+      (widget.sessionIsCurrent?.call() ?? true);
   bool busy = false;
   String? error;
   GroupVoteRequest? retry;
@@ -36,9 +40,16 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
   int get round => widget.selection['votingRound'] is int
       ? widget.selection['votingRound'] as int
       : 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _session = GroupSession(widget.service);
+  }
+
   Future<void> vote(String value) async {
-    if (busy) return;
-    final uid = widget.service.uid;
+    if (busy || !currentSession) return;
+    final uid = _session.uid;
     final revisions = widget.selection['voteRevisions'];
     final revision = revisions is Map && revisions[uid] is int
         ? revisions[uid] as int
@@ -77,7 +88,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
   }
 
   Future<void> confirm() async {
-    if (busy) return;
+    if (busy || !currentSession) return;
     setState(() {
       busy = true;
       error = null;
@@ -169,7 +180,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
     final pending = total - yes - no;
     final confirmed = widget.selection['state'] == 'confirmed';
     final eligible = total >= 2 && pending == 0 && yes > total / 2;
-    final myVote = votes[widget.service.uid];
+    final myVote = votes[_session.uid];
     Widget button(
       String value,
       Color background,
@@ -357,7 +368,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
                 child: const NomNomProfileMascot(size: 28),
               ),
               title: Text(
-                '${member['name'] ?? 'Member'}${member['id'] == widget.service.uid ? ' (You)' : ''}',
+                '${member['name'] ?? 'Member'}${member['id'] == _session.uid ? ' (You)' : ''}',
                 style: const TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 12,
