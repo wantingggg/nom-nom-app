@@ -1,21 +1,56 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import '../../models/profile_preferences.dart';
 import '../../services/user_profile_service.dart';
+import '../../widgets/preferences_load_error.dart';
+
+/// Saves the choices ([UserProfileService.saveBudgetAndDistancePreferences]).
+typedef SaveBudgetAndDistance =
+    Future<void> Function({
+      required double budgetPerPerson,
+      required double preferredDistanceKm,
+    });
 
 class BudgetDistanceScreen extends StatefulWidget {
-  const BudgetDistanceScreen({super.key});
+  const BudgetDistanceScreen({
+    super.key,
+    this.currentUid,
+    this.loadProfile,
+    this.savePreferences,
+  });
+
+  /// Test seam; defaults to the signed-in Firebase user.
+  final String? Function()? currentUid;
+
+  /// Test seam; defaults to [UserProfileService.getCurrentUserProfile].
+  final Future<Map<String, dynamic>> Function()? loadProfile;
+
+  /// Test seam; defaults to
+  /// [UserProfileService.saveBudgetAndDistancePreferences].
+  final SaveBudgetAndDistance? savePreferences;
 
   @override
   State<BudgetDistanceScreen> createState() => _BudgetDistanceScreenState();
 }
 
 class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
-  double _budget = 25;
-  double _distanceKm = 3;
+  static const _defaultBudget = 25.0;
+  static const _defaultDistanceKm = 3.0;
+
+  double _budget = _defaultBudget;
+  double _distanceKm = _defaultDistanceKm;
   bool _hasSavedBudget = false;
   bool _hasSavedDistance = false;
   bool _isLoadingPreferences = true;
+
+  /// Whose saved preferences are being edited. Null until they have loaded;
+  /// saving is allowed only for this account.
+  String? _loadedUid;
+
+  String? get _uid => widget.currentUid != null
+      ? widget.currentUid!()
+      : FirebaseAuth.instance.currentUser?.uid;
 
   @override
   void initState() {
@@ -24,44 +59,61 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
   }
 
   Future<void> _loadPreferences() async {
-    var budget = _budget;
-    var distanceKm = _distanceKm;
-    var hasSavedBudget = false;
-    var hasSavedDistance = false;
+    String? loadedUid;
+    double? budget;
+    double? distanceKm;
 
     try {
-      final data = await UserProfileService().getCurrentUserProfile();
-      final preferences = ProfileRecommendationPreferences.fromFirestore(data);
-      if (preferences.budgetPerPerson != null) {
-        budget = preferences.budgetPerPerson!;
-        hasSavedBudget = true;
-      }
-      if (preferences.preferredDistanceKm != null) {
-        distanceKm = preferences.preferredDistanceKm!;
-        hasSavedDistance = true;
+      final uid = _uid;
+      final data =
+          await (widget.loadProfile?.call() ??
+              UserProfileService().getCurrentUserProfile());
+      // A missing or unreadable profile, or another account's, is a failed
+      // load: saving it would replace the real preferences with defaults.
+      if (uid != null && uid == _uid && data.isNotEmpty) {
+        final preferences = ProfileRecommendationPreferences.fromFirestore(
+          data,
+        );
+        budget = preferences.budgetPerPerson;
+        distanceKm = preferences.preferredDistanceKm;
+        loadedUid = uid;
       }
     } catch (_) {
-      // Keep the editor values without presenting them as saved preferences.
+      // Shown as a failed load, with Retry.
     }
 
     if (!mounted) return;
 
     setState(() {
-      _budget = budget;
-      _distanceKm = distanceKm;
-      _hasSavedBudget = hasSavedBudget;
-      _hasSavedDistance = hasSavedDistance;
+      _loadedUid = loadedUid;
+      _budget = budget ?? _defaultBudget;
+      _distanceKm = distanceKm ?? _defaultDistanceKm;
+      _hasSavedBudget = budget != null;
+      _hasSavedDistance = distanceKm != null;
       _isLoadingPreferences = false;
     });
+  }
+
+  void _retryLoading() {
+    if (_isLoadingPreferences) return;
+    setState(() => _isLoadingPreferences = true);
+    _loadPreferences();
   }
 
   bool _isSaving = false;
 
   Future<void> _saveChanges() async {
+    if (_isSaving || _isLoadingPreferences || _loadedUid == null) return;
+    if (_loadedUid != _uid) {
+      // The account changed: never save these choices to the new one.
+      setState(() => _loadedUid = null);
+      return;
+    }
     setState(() => _isSaving = true);
 
     try {
-      await UserProfileService().saveBudgetAndDistancePreferences(
+      await (widget.savePreferences ??
+          UserProfileService().saveBudgetAndDistancePreferences)(
         budgetPerPerson: _budget,
         preferredDistanceKm: _distanceKm,
       );
@@ -106,6 +158,10 @@ class _BudgetDistanceScreenState extends State<BudgetDistanceScreen> {
           ),
         ),
       );
+    }
+
+    if (_loadedUid == null) {
+      return PreferencesLoadError(onRetry: _retryLoading);
     }
 
     return Scaffold(

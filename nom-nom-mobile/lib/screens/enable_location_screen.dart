@@ -18,6 +18,8 @@ class EnableLocationScreen extends StatefulWidget {
 
 class _EnableLocationScreenState extends State<EnableLocationScreen> {
   bool _isRequestingLocation = false;
+  bool _isSaving = false;
+  bool _skipped = false;
 
   void _continueAfterLocation() {
     if (widget.isOnboarding) {
@@ -38,7 +40,10 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
 
     try {
       final position = await LocationService().requestCurrentPosition();
+      if (!mounted || _skipped) return;
 
+      // From here the saved area is being replaced, so Skip has to wait.
+      setState(() => _isSaving = true);
       await UserProfileService().saveLocationPreferences(
         useCurrentLocation: true,
         currentLocation: GeoPoint(position.latitude, position.longitude),
@@ -47,19 +52,30 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
       if (!mounted) return;
       _continueAfterLocation();
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted || _skipped) return;
 
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(error.toString())));
     } finally {
       if (mounted) {
-        setState(() => _isRequestingLocation = false);
+        setState(() {
+          _isRequestingLocation = false;
+          _isSaving = false;
+        });
       }
     }
   }
 
   Future<void> _skipLocation() async {
+    if (!widget.isOnboarding) {
+      // Existing users keep whatever location preference they have saved.
+      if (_skipped || _isSaving) return;
+      _skipped = true;
+      _continueAfterLocation();
+      return;
+    }
+
     setState(() => _isRequestingLocation = true);
 
     try {
@@ -97,7 +113,12 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
                     icon: const Icon(Icons.arrow_back_rounded),
                   ),
                   TextButton(
-                    onPressed: _isRequestingLocation ? null : _skipLocation,
+                    // Waiting for GPS must not keep an existing user from Home.
+                    onPressed:
+                        _isSaving ||
+                            (_isRequestingLocation && widget.isOnboarding)
+                        ? null
+                        : _skipLocation,
                     style: TextButton.styleFrom(
                       foregroundColor: AppTheme.brown,
                       textStyle: AppTheme.secondaryButtonLabel,

@@ -20,6 +20,7 @@ import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/halal_evidence_label.dart';
+import '../../widgets/location_fallback_label.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../favourites/favourites_screen.dart';
 import '../home/restaurant_details_screen.dart';
@@ -128,7 +129,18 @@ class DirectoryScreen extends StatefulWidget {
     this.onShowMap,
     this.refreshFavourites,
     this.notificationBell,
+    this.currentLocationLabel,
+    this.usingFallbackLocation = false,
+    this.onChooseLocation,
   });
+
+  /// Home's current origin, shown also while its restaurants load or fail.
+  final String? currentLocationLabel;
+
+  /// Whether Home is searching from Bandar Sunway only because no valid
+  /// location is available.
+  final bool usingFallbackLocation;
+  final VoidCallback? onChooseLocation;
 
   final DirectoryLaunchContext? initialContext;
   final DirectorySharedController? sharedController;
@@ -808,10 +820,14 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                       onShowMap: widget.onShowMap,
                       notificationBell: widget.notificationBell,
                       locationLabel:
-                          widget.sharedController != null &&
-                              widget.sharedController!.confirmedOrigin == null
-                          ? null
-                          : _originLabel,
+                          widget.currentLocationLabel ??
+                          (widget.sharedController != null &&
+                                  widget.sharedController!.confirmedOrigin ==
+                                      null
+                              ? null
+                              : _originLabel),
+                      usingFallbackLocation: widget.usingFallbackLocation,
+                      onChooseLocation: widget.onChooseLocation,
                     ),
                     const SizedBox(height: 20),
                     Row(
@@ -1026,9 +1042,13 @@ class DirectoryHeader extends StatelessWidget {
     required this.locationLabel,
     this.onShowMap,
     this.notificationBell,
+    this.usingFallbackLocation = false,
+    this.onChooseLocation,
   });
 
   final String? locationLabel;
+  final bool usingFallbackLocation;
+  final VoidCallback? onChooseLocation;
   final VoidCallback? onShowMap;
 
   /// Shown immediately to the left of the Map button.
@@ -1069,7 +1089,13 @@ class DirectoryHeader extends StatelessWidget {
                   color: AppTheme.mutedText,
                 ),
               ),
-              if (locationLabel != null) ...[
+              if (usingFallbackLocation) ...[
+                const SizedBox(height: 6),
+                LocationFallbackLabel(
+                  pin: const Text('📍', style: TextStyle(fontSize: 15)),
+                  onChooseArea: onChooseLocation,
+                ),
+              ] else if (locationLabel != null) ...[
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -1563,6 +1589,8 @@ class _DirectoryStrictHalalField extends StatelessWidget {
                 onChanged: onChanged,
                 activeTrackColor: AppTheme.brown,
                 activeThumbColor: Colors.white,
+                inactiveTrackColor: AppTheme.switchOffTrack,
+                inactiveThumbColor: Colors.white,
               ),
             ),
           ],
@@ -1815,10 +1843,7 @@ class DirectoryRestaurantCard extends StatelessWidget {
                   Positioned(
                     top: 10,
                     right: 10,
-                    child: _MatchBadge(
-                      label: matchLabel,
-                      explainsTopsis: recommendation != null,
-                    ),
+                    child: _MatchBadge(label: matchLabel),
                   ),
                   Positioned(
                     right: 10,
@@ -2076,38 +2101,32 @@ class _DirectoryPhotoState extends State<_DirectoryPhoto> {
 }
 
 class _MatchBadge extends StatelessWidget {
-  const _MatchBadge({required this.label, required this.explainsTopsis});
+  const _MatchBadge({required this.label});
 
   final String label;
-  final bool explainsTopsis;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: explainsTopsis
-          ? 'Relative ranking from the recommendation criteria, not an exact percentage of preferences satisfied.'
-          : 'Estimated match based on the current Directory preferences.',
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.12),
-              blurRadius: 7,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: Text(
-          label,
-          style: const TextStyle(
-            fontFamily: AppTheme.poppinsFont,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: AppTheme.darkText,
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 7,
+            offset: const Offset(0, 2),
           ),
+        ],
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: AppTheme.darkText,
         ),
       ),
     );

@@ -7,12 +7,12 @@ import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 import '../../config/google_maps_config.dart';
 import '../../config/feature_flags.dart';
-import '../../models/malaysian_area.dart';
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
+import '../profile/location_settings_screen.dart' show resolveSavedArea;
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 import '../group_dining/group_dining_screen.dart';
@@ -28,19 +28,31 @@ import '../../widgets/persistent_navigation_shell.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/halal_evidence_label.dart';
+import '../../widgets/location_fallback_label.dart';
 import '../directory/directory_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../directory/directory_recommendation_adapter.dart';
 import '../favourites/favourites_screen.dart';
-import '../splash_screen.dart';
+import '../../utils/signed_out_redirect.dart';
 import 'restaurant_details_screen.dart';
+import 'home_origin.dart';
 import 'home_search_coordinator.dart';
 import 'home_preference_policy.dart';
 import 'restaurant_search_matcher.dart';
 import '../../widgets/notification_bell_button.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({
+    super.key,
+    this.locationService,
+    this.profileService,
+    this.restaurantService,
+  });
+
+  /// Test seams; each defaults to the real service.
+  final LocationService? locationService;
+  final UserProfileService? profileService;
+  final RestaurantService? restaurantService;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -82,8 +94,25 @@ class _HomeScreenState extends State<HomeScreen> {
   String _selectedFilter = 'All Bites';
   final TextEditingController _searchController = TextEditingController();
   GoogleMapController? _mapController;
-  LatLng _cameraTarget = _sunway;
-  final RestaurantService _restaurantService = RestaurantService();
+  late final LocationService _locationService =
+      widget.locationService ?? LocationService();
+  late final UserProfileService _profileService =
+      widget.profileService ?? UserProfileService();
+  late final HomeOriginResolver _originResolver = HomeOriginResolver(
+    requestPosition: () async {
+      final position = await _locationService.requestCurrentPosition();
+      return LatLng(position.latitude, position.longitude);
+    },
+    lookupLocality: (position) =>
+        _locationService.getLocality(position.latitude, position.longitude),
+  );
+  HomeOrigin get _origin => _originResolver.origin;
+  LatLng get _cameraTarget => _origin.target;
+  String get _locationLabel => _origin.isResolving
+      ? 'Finding your location…'
+      : _origin.toRequestOrigin().label ?? _origin.areaName;
+  late final RestaurantService _restaurantService =
+      widget.restaurantService ?? RestaurantService();
   final RecommendationService _recommendationService = RecommendationService();
   final RestaurantMarkerService _markerService = RestaurantMarkerService();
   final UserLocationMarkerService _userLocationMarkerService =
@@ -111,11 +140,12 @@ class _HomeScreenState extends State<HomeScreen> {
   late final HomeAuthSessionGuard _authSession;
   late final DirectorySharedController _directoryController;
   StreamSubscription<User?>? _authSubscription;
+  // Captured in didChangeDependencies so the sign-out redirect can tell
+  // whether this Home has already been removed from navigation.
+  Route<dynamic>? _ownRoute;
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _homeErrorSnack;
   final HomeSearchCoordinator<List<Restaurant>> _searchCoordinator =
       HomeSearchCoordinator<List<Restaurant>>();
-  bool _hasManualArea = false;
-  String _areaName = 'Bandar Sunway';
   bool _isRefineOpen = false;
   bool _isLoadingRefinePreferences = false;
   bool _hasLoadedRefinePreferences = false;
@@ -161,11 +191,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _strictHalal = _profileHalalRequired || _appliedHalal;
   }
 
-  RecommendationOriginSource _originSource =
-      RecommendationOriginSource.selectedArea;
   RecommendationResponse? _latestRecommendationResponse;
-
-  static const _sunway = LatLng(3.0738, 101.6067);
 
   static const _filters = [
     _HomeFilter('All Bites', '✨'),
@@ -234,7 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _selectedFilter = 'All Bites';
         _searchQuery = '';
         _searchController.clear();
-        _cameraTarget = _sunway;
+        _originResolver.reset();
         _pendingSearchTarget = null;
         _lastVisibleCamera = null;
         _mapController = null;
@@ -245,9 +271,6 @@ class _HomeScreenState extends State<HomeScreen> {
         _preservePreviewUntil = null;
         _lastRestaurantSearchCenter = null;
         _showSearchThisArea = false;
-        _areaName = 'Bandar Sunway';
-        _hasManualArea = false;
-        _originSource = RecommendationOriginSource.selectedArea;
         _favouriteIds.clear();
         _updatingFavouriteIds.clear();
         _restoreFilterDisplay();
@@ -267,15 +290,23 @@ class _HomeScreenState extends State<HomeScreen> {
       } else {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted || FirebaseAuth.instance.currentUser != null) return;
-          Navigator.of(context, rootNavigator: true).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => const SplashScreen()),
-            (_) => false,
+          // Profile may already have redirected after Log Out or Delete
+          // Account; then this Home's route is gone and nothing happens.
+          SignedOutRedirect.go(
+            () => Navigator.of(context, rootNavigator: true),
+            from: _ownRoute,
           );
         });
       }
     });
     _initializeMapLocation();
     _loadFavouriteIds();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _ownRoute = ModalRoute.of(context);
   }
 
   @override
@@ -296,50 +327,25 @@ class _HomeScreenState extends State<HomeScreen> {
       FirebaseAuth.instance.currentUser?.uid,
     );
     if (session == null) return;
-    try {
-      final profile = await UserProfileService().getCurrentUserProfile();
-      if (!_isCurrentSession(session)) return;
-      _applyProfilePreferences(profile);
-      final useCurrentLocation = profile['useCurrentLocation'] == true;
+    final outcome = await _originResolver.resolveSaved(() async {
+      final profile = await _profileService.getCurrentUserProfile();
+      if (_isCurrentSession(session)) _applyProfilePreferences(profile);
+      return profile;
+    });
+    if (!_isCurrentSession(session) ||
+        outcome == HomeLocationOutcome.superseded) {
+      return;
+    }
 
-      if (useCurrentLocation) {
-        if (mounted) {
-          setState(() {
-            _hasManualArea = false;
-            _originSource = RecommendationOriginSource.gps;
-          });
-        }
-        await _moveToCurrentLocation(force: true);
-        return;
-      }
-
-      final savedArea =
-          profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
-      final normalizedArea = savedArea == 'Sunway'
-          ? 'Bandar Sunway'
-          : savedArea;
-      final area = normalizedArea == null
-          ? null
-          : findMalaysianArea(normalizedArea);
-
-      if (!_isCurrentSession(session)) return;
-
-      if (area == null) {
-        await _moveToCurrentLocation(force: true);
-        return;
-      }
-
-      setState(() {
-        _hasManualArea = true;
-        _originSource = RecommendationOriginSource.selectedArea;
-        _areaName = area.name;
-        _cameraTarget = area.location;
-      });
-      _animateTo(area.location);
-      await _loadNearbyRestaurants(center: area.location);
-      await _loadCurrentLocationMarkerIfAuthorized();
-    } catch (_) {
-      if (_isCurrentSession(session)) await _moveToCurrentLocation(force: true);
+    final origin = _origin;
+    setState(() {});
+    if (origin.source == RecommendationOriginSource.gps) {
+      unawaited(_showCurrentLocationMarker(origin.target, session));
+    }
+    _animateTo(origin.target);
+    await _loadNearbyRestaurants(center: origin.target);
+    if (origin.manualArea && _isCurrentSession(session)) {
+      await _loadCurrentLocationMarkerIfAuthorized(session);
     }
   }
 
@@ -409,9 +415,17 @@ class _HomeScreenState extends State<HomeScreen> {
     currentUid: () => FirebaseAuth.instance.currentUser?.uid,
     canApply: () =>
         mounted && (allowCovered || ModalRoute.of(context)?.isCurrent == true),
-    load: () => UserProfileService().getCurrentUserProfile(),
+    load: _profileService.getCurrentUserProfile,
     apply: (profile) async {
       _applyProfilePreferences(profile);
+      // An area saved in Profile replaces the fallback.
+      if (_origin.isFallback && profile['useCurrentLocation'] != true) {
+        final area = resolveSavedArea(profile['baseArea'] as String?);
+        if (area != null) {
+          setState(() => _originResolver.selectArea(area));
+          _animateTo(area.location);
+        }
+      }
       await _loadNearbyRestaurants(
         center: _cameraTarget,
         focusExactMatch: false,
@@ -423,20 +437,33 @@ class _HomeScreenState extends State<HomeScreen> {
     },
   );
 
-  Future<void> _loadCurrentLocationMarkerIfAuthorized() async {
-    final locationService = LocationService();
-    if (!await locationService.hasCurrentLocationAccess()) return;
-
+  Future<void> _loadCurrentLocationMarkerIfAuthorized(
+    HomeAuthSessionToken session,
+  ) async {
     try {
-      final position = await locationService.requestCurrentPosition();
-      final markerIcon = await _userLocationMarkerService.create();
-      if (!mounted) return;
+      if (!await _locationService.hasCurrentLocationAccess()) return;
+      final position = await _locationService.requestCurrentPosition();
+      await _showCurrentLocationMarker(
+        LatLng(position.latitude, position.longitude),
+        session,
+      );
+    } catch (_) {}
+  }
 
+  Future<void> _showCurrentLocationMarker(
+    LatLng location,
+    HomeAuthSessionToken session,
+  ) async {
+    try {
+      final markerIcon = await _userLocationMarkerService.create();
+      if (!_isCurrentSession(session)) return;
       setState(() {
-        _currentLocation = LatLng(position.latitude, position.longitude);
+        _currentLocation = location;
         _currentLocationIcon = markerIcon;
       });
-    } catch (_) {}
+    } catch (_) {
+      // The marker is optional; the location itself is still used.
+    }
   }
 
   Future<void> _loadFavouriteIds() async {
@@ -445,7 +472,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (session == null) return;
     try {
-      final favourites = await UserProfileService().getFavouriteIds();
+      final favourites = await _profileService.getFavouriteIds();
       if (!_isCurrentSession(session)) return;
       setState(() {
         _favouriteIds
@@ -476,7 +503,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
 
     try {
-      final service = UserProfileService();
+      final service = _profileService;
       if (wasFavourite) {
         await service.removeFavouriteRestaurant(restaurant.id);
       } else {
@@ -504,46 +531,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _moveToCurrentLocation({
-    bool force = false,
-    bool saveAsPreference = false,
-  }) async {
+  /// The user asked for their current location (map button or picker).
+  Future<void> _moveToCurrentLocation() async {
     final session = _authSession.capture(
       FirebaseAuth.instance.currentUser?.uid,
     );
     if (session == null) return;
-    try {
-      final position = await LocationService().requestCurrentPosition();
-      final location = LatLng(position.latitude, position.longitude);
-      final locality = await LocationService().getLocality(position);
-      final markerIcon = await _userLocationMarkerService.create();
-      final shouldUpdateLocation = force || !_hasManualArea;
-
-      if (!_isCurrentSession(session)) return;
-
-      setState(() {
-        _currentLocation = location;
-        _currentLocationIcon = markerIcon;
-        if (shouldUpdateLocation) {
-          _hasManualArea = false;
-          _originSource = RecommendationOriginSource.gps;
-          _cameraTarget = location;
-          _areaName = locality ?? _areaName;
-        }
-      });
-      if (shouldUpdateLocation) {
-        _animateTo(location);
-        await _loadNearbyRestaurants(center: location);
-      }
-
-      if (saveAsPreference) {
-        await UserProfileService().saveLocationPreferences(
-          useCurrentLocation: true,
-          currentLocation: GeoPoint(position.latitude, position.longitude),
-        );
-      }
-    } catch (_) {
-      if (!mounted || !_isCurrentSession(session) || !saveAsPreference) return;
+    final outcome = await _originResolver.useCurrentLocation();
+    if (!mounted ||
+        !_isCurrentSession(session) ||
+        outcome == HomeLocationOutcome.superseded) {
+      return;
+    }
+    if (outcome == HomeLocationOutcome.unavailable) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -551,6 +551,42 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
       );
+      // This replaced the initial lookup, so finish that one.
+      if (_origin.isResolving) await _initializeMapLocation();
+      return;
+    }
+
+    final location = _origin.target;
+    setState(() {});
+    unawaited(_showCurrentLocationMarker(location, session));
+    unawaited(
+      _saveLocationChoice(
+        session,
+        () => _profileService.saveLocationPreferences(
+          useCurrentLocation: true,
+          currentLocation: GeoPoint(location.latitude, location.longitude),
+        ),
+        'Unable to save your location setting.',
+      ),
+    );
+    _animateTo(location);
+    await _loadNearbyRestaurants(center: location);
+  }
+
+  /// Saved as soon as it is chosen, so choices are stored in the order they
+  /// were made and never under a different account.
+  Future<void> _saveLocationChoice(
+    HomeAuthSessionToken session,
+    Future<void> Function() save,
+    String failureMessage,
+  ) async {
+    try {
+      await save();
+    } catch (_) {
+      if (!mounted || !_isCurrentSession(session)) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(failureMessage)));
     }
   }
 
@@ -604,9 +640,8 @@ class _HomeScreenState extends State<HomeScreen> {
     if (target == null) return;
 
     setState(() {
-      _cameraTarget = target;
+      _originResolver.selectMapPosition(target);
       _pendingSearchTarget = null;
-      _originSource = RecommendationOriginSource.mapPosition;
       _showSearchThisArea = false;
       _selectedRestaurant = null;
     });
@@ -614,42 +649,39 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openLocationPicker() async {
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return;
     final selection = await Navigator.of(context).push<LocationPickerSelection>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
-          selectedArea: _areaName,
-          useCurrentLocation: !_hasManualArea,
+          selectedArea: _origin.areaName,
+          useCurrentLocation: !_origin.manualArea && !_origin.isFallback,
         ),
       ),
     );
 
-    if (!mounted || selection == null) return;
+    if (!_isCurrentSession(session) || selection == null) return;
 
     if (selection.useCurrentLocation) {
-      await _moveToCurrentLocation(force: true, saveAsPreference: true);
+      await _moveToCurrentLocation();
       return;
     }
 
     final area = selection.area;
     if (area == null) return;
 
-    setState(() {
-      _hasManualArea = true;
-      _originSource = RecommendationOriginSource.selectedArea;
-      _areaName = area.name;
-      _cameraTarget = area.location;
-    });
+    setState(() => _originResolver.selectArea(area));
+    unawaited(
+      _saveLocationChoice(
+        session,
+        () => _profileService.saveSelectedArea(area.name),
+        'Unable to save the selected area.',
+      ),
+    );
     _animateTo(area.location);
     await _loadNearbyRestaurants(center: area.location);
-
-    try {
-      await UserProfileService().saveSelectedArea(area.name);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Unable to save the selected area.')),
-      );
-    }
   }
 
   Future<void> _toggleRefineFilter() async {
@@ -908,6 +940,12 @@ class _HomeScreenState extends State<HomeScreen> {
       FirebaseAuth.instance.currentUser?.uid,
     );
     if (session == null) return;
+    if (_origin.isResolving) {
+      // The initial search runs once the location is known and includes
+      // whatever filters or text were entered meanwhile.
+      if (mounted) setState(() => _isLoadingRestaurants = true);
+      return;
+    }
     final uid = FirebaseAuth.instance.currentUser?.uid;
     final sharedToken = _directoryController.begin(
       uid,
@@ -916,7 +954,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (sharedToken == null) return;
     final requestId = _searchCoordinator.begin();
     final searchCenter = center ?? _cameraTarget;
-    final capturedRequest = _recommendationRequest(searchCenter);
+    final capturedRequest = _recommendationRequest();
     final searchOrigin = capturedRequest.origin;
     final distanceKm = _optionAmount(_appliedDistanceOption)?.toDouble() ?? 5;
 
@@ -1125,18 +1163,8 @@ class _HomeScreenState extends State<HomeScreen> {
     halalRequired: _appliedHalal,
   );
 
-  RecommendationRequest _recommendationRequest(LatLng searchCenter) =>
-      _currentExplicitFilters.request(
-        origin: RecommendationOrigin(
-          source: _originSource,
-          latitude: searchCenter.latitude,
-          longitude: searchCenter.longitude,
-          label: _originSource == RecommendationOriginSource.mapPosition
-              ? 'Selected map position'
-              : _areaName,
-        ),
-        searchQuery: _searchQuery,
-      );
+  RecommendationRequest _recommendationRequest() => _currentExplicitFilters
+      .request(origin: _origin.toRequestOrigin(), searchQuery: _searchQuery);
 
   Set<Marker> get _restaurantMarkers {
     return _restaurants.map((restaurant) {
@@ -1313,6 +1341,9 @@ class _HomeScreenState extends State<HomeScreen> {
             refreshSignal: _directoryFavouritesRefresh,
           ),
           onShowMap: () => setState(() => _showMap = true),
+          currentLocationLabel: _locationLabel,
+          usingFallbackLocation: _origin.isFallback,
+          onChooseLocation: _openLocationPicker,
         ),
         map: Stack(
           children: [
@@ -1377,35 +1408,41 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 4),
                     Padding(
                       padding: const EdgeInsets.only(left: 12),
-                      child: ListenableBuilder(
-                        listenable: _directoryController,
-                        builder: (context, _) => TextButton.icon(
-                          style: TextButton.styleFrom(
-                            padding: EdgeInsets.zero,
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            alignment: Alignment.centerLeft,
-                          ),
-                          onPressed: _openLocationPicker,
-                          icon: const Icon(
-                            Icons.location_on_rounded,
-                            color: Color(0xFFE53935),
-                            size: 18,
-                          ),
-                          label: Text(
-                            _directoryController.confirmedOrigin?.label ??
-                                _areaName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTheme.splashDescription.copyWith(
-                              fontSize: 12,
-                              color: AppTheme.mutedText,
-                              fontWeight: FontWeight.w500,
-                              letterSpacing: 0.3,
+                      child: _origin.isFallback
+                          ? LocationFallbackLabel(
+                              singleLine: true,
+                              pin: const Icon(
+                                Icons.location_on_rounded,
+                                color: Color(0xFFE53935),
+                                size: 18,
+                              ),
+                              onChooseArea: _openLocationPicker,
+                            )
+                          : TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: EdgeInsets.zero,
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                alignment: Alignment.centerLeft,
+                              ),
+                              onPressed: _openLocationPicker,
+                              icon: const Icon(
+                                Icons.location_on_rounded,
+                                color: Color(0xFFE53935),
+                                size: 18,
+                              ),
+                              label: Text(
+                                _locationLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTheme.splashDescription.copyWith(
+                                  fontSize: 12,
+                                  color: AppTheme.mutedText,
+                                  fontWeight: FontWeight.w500,
+                                  letterSpacing: 0.3,
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      ),
                     ),
                   ],
                 ),
@@ -1604,7 +1641,7 @@ class _HomeScreenState extends State<HomeScreen> {
               Positioned(
                 top: topInset + 150,
                 left: 16,
-                right: 120,
+                right: 68,
                 child: _RestaurantSearchSuggestions(
                   suggestions: _placeSuggestions,
                   isLoading: _isLoadingSuggestions,
@@ -1705,10 +1742,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 child: _RoundActionButton(
                   icon: Icons.my_location_rounded,
                   size: 56,
-                  onTap: () => _moveToCurrentLocation(
-                    force: true,
-                    saveAsPreference: true,
-                  ),
+                  onTap: _moveToCurrentLocation,
                 ),
               ),
 
@@ -2045,23 +2079,37 @@ class _RefineBitesPanel extends StatelessWidget {
                       ),
                     ],
                   ),
-                  Padding(
+                  Container(
+                    alignment: Alignment.centerLeft,
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(
                       hasActiveFilters
                           ? 'Filters active. Saved preferences still apply.'
                           : 'Showing saved preferences. Apply to use the selected values as filters.',
                       style: const TextStyle(
+                        fontFamily: AppTheme.poppinsFont,
                         fontSize: 11,
                         color: AppTheme.mutedText,
                       ),
                     ),
                   ),
                   if (savedCuisineSummary != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        'Saved cuisines: $savedCuisineSummary',
+                    Container(
+                      alignment: Alignment.centerLeft,
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            const TextSpan(
+                              text: 'Saved cuisines:',
+                              style: TextStyle(fontWeight: FontWeight.w600, fontFamily: AppTheme.poppinsFont),
+                            ),
+                            TextSpan(
+                              text: ' $savedCuisineSummary',
+                              style: const TextStyle(fontFamily: AppTheme.poppinsFont),
+                            ),
+                          ],
+                        ),
                         style: const TextStyle(
                           fontSize: 11,
                           color: AppTheme.mutedText,
@@ -2356,6 +2404,8 @@ class _StrictHalalField extends StatelessWidget {
                 onChanged: onChanged,
                 activeTrackColor: AppTheme.brown,
                 activeThumbColor: Colors.white,
+                inactiveTrackColor: AppTheme.switchOffTrack,
+                inactiveThumbColor: Colors.white,
               ),
             ),
           ],

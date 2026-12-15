@@ -12,7 +12,7 @@ void main() {
     expect(find.text('Already have an account? Sign In'), findsOneWidget);
   });
 
-  testWidgets('passes splash food preferences to account creation', (
+  testWidgets('starts with nothing selected and needs no selection', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(const MaterialApp(home: SplashScreen()));
@@ -21,19 +21,23 @@ void main() {
     await tester.pumpAndSettle();
 
     final signup = tester.widget<SignupScreen>(find.byType(SignupScreen));
-    expect(
-      signup.initialCuisinePreferences,
-      unorderedEquals(['japanese', 'cafe_dessert']),
-    );
+    expect(signup.initialCuisinePreferences, isEmpty);
     expect(signup.initialHalalRequired, isFalse);
   });
 
-  testWidgets('passes changed splash moods and Halal requirement', (
+  testWidgets('passes only the chosen splash moods and Halal requirement', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(const MaterialApp(home: SplashScreen()));
 
-    for (final label in ['Cafe & Dessert', 'Local Food', 'Halal Restaurants']) {
+    // Cafe & Dessert is tapped on and off again.
+    for (final label in [
+      'Cafe & Dessert',
+      'Japanese',
+      'Local Food',
+      'Halal Restaurants',
+      'Cafe & Dessert',
+    ]) {
       final chip = find.textContaining(label);
       await tester.ensureVisible(chip);
       await tester.tap(chip);

@@ -1,10 +1,34 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import '../../models/profile_preferences.dart';
 import '../../services/user_profile_service.dart';
+import '../../widgets/preferences_load_error.dart';
+
+/// Saves the choices ([UserProfileService.saveFoodPreferences]).
+typedef SaveFoodPreferences =
+    Future<void> Function({
+      required bool halalRequired,
+      required List<String> cuisinePreferences,
+      required List<String> dietaryPreferences,
+    });
 
 class FoodPreferencesScreen extends StatefulWidget {
-  const FoodPreferencesScreen({super.key});
+  const FoodPreferencesScreen({
+    super.key,
+    this.currentUid,
+    this.loadProfile,
+    this.savePreferences,
+  });
+
+  /// Test seam; defaults to the signed-in Firebase user.
+  final String? Function()? currentUid;
+
+  /// Test seam; defaults to [UserProfileService.getCurrentUserProfile].
+  final Future<Map<String, dynamic>> Function()? loadProfile;
+
+  /// Test seam; defaults to [UserProfileService.saveFoodPreferences].
+  final SaveFoodPreferences? savePreferences;
 
   @override
   State<FoodPreferencesScreen> createState() => _FoodPreferencesScreenState();
@@ -39,24 +63,19 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
     });
   }
 
-  void _toggleDietaryPreference(String id) {
-    setState(() {
-      if (_selectedDietaryIds.contains(id)) {
-        _selectedDietaryIds.remove(id);
-      } else {
-        _selectedDietaryIds.add(id);
-      }
-    });
-  }
-
-  static const _dietaryPreferences = [
-    _Mood(id: 'vegetarian', label: 'Vegetarian', emoji: '🥗'),
-  ];
-
+  /// No longer shown; saved values are kept as they are.
   final Set<String> _selectedDietaryIds = {};
 
   bool _isHalalRequired = false;
   bool _isLoadingPreferences = true;
+
+  /// Whose saved preferences are being edited. Null until they have loaded;
+  /// saving is allowed only for this account.
+  String? _loadedUid;
+
+  String? get _uid => widget.currentUid != null
+      ? widget.currentUid!()
+      : FirebaseAuth.instance.currentUser?.uid;
 
   @override
   void initState() {
@@ -65,53 +84,72 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
   }
 
   Future<void> _loadPreferences() async {
-    var isHalalRequired = _isHalalRequired;
-    final selectedCuisineIds = Set<String>.from(_selectedMoodIds);
-    final selectedDietaryIds = Set<String>.from(_selectedDietaryIds);
+    String? loadedUid;
+    var isHalalRequired = false;
+    var cuisineIds = const <String>[];
+    var dietaryIds = const <String>[];
 
     try {
-      final data = await UserProfileService().getCurrentUserProfile();
-      final preferences = ProfileRecommendationPreferences.fromFirestore(data);
-      final savedDietaryPreferences = data['dietaryPreferences'];
-
-      isHalalRequired = preferences.halalRequired ?? false;
-
-      if (preferences.cuisineIds != null) {
-        selectedCuisineIds
-          ..clear()
-          ..addAll(preferences.cuisineIds!);
-      }
-
-      if (savedDietaryPreferences is List) {
-        selectedDietaryIds
-          ..clear()
-          ..addAll(List<String>.from(savedDietaryPreferences));
+      final uid = _uid;
+      final data =
+          await (widget.loadProfile?.call() ??
+              UserProfileService().getCurrentUserProfile());
+      final savedCuisines = data['cuisinePreferences'];
+      final savedDietary = data['dietaryPreferences'];
+      // A missing or unreadable profile, or another account's, is a failed
+      // load: saving it would replace the real preferences with blanks.
+      if (uid != null &&
+          uid == _uid &&
+          data.isNotEmpty &&
+          (savedCuisines == null || savedCuisines is List) &&
+          (savedDietary == null || savedDietary is List)) {
+        final preferences = ProfileRecommendationPreferences.fromFirestore(
+          data,
+        );
+        isHalalRequired = preferences.halalRequired ?? false;
+        cuisineIds = preferences.cuisineIds ?? const [];
+        dietaryIds = [...?(savedDietary as List?)?.whereType<String>()];
+        loadedUid = uid;
       }
     } catch (_) {
-      // Keep the last known in-memory values if Firestore cannot be reached.
+      // Shown as a failed load, with Retry.
     }
 
     if (!mounted) return;
 
     setState(() {
+      _loadedUid = loadedUid;
       _isHalalRequired = isHalalRequired;
       _selectedMoodIds
         ..clear()
-        ..addAll(selectedCuisineIds);
+        ..addAll(cuisineIds);
       _selectedDietaryIds
         ..clear()
-        ..addAll(selectedDietaryIds);
+        ..addAll(dietaryIds);
       _isLoadingPreferences = false;
     });
+  }
+
+  void _retryLoading() {
+    if (_isLoadingPreferences) return;
+    setState(() => _isLoadingPreferences = true);
+    _loadPreferences();
   }
 
   bool _isSaving = false;
 
   Future<void> _saveChanges() async {
+    if (_isSaving || _isLoadingPreferences || _loadedUid == null) return;
+    if (_loadedUid != _uid) {
+      // The account changed: never save these choices to the new one.
+      setState(() => _loadedUid = null);
+      return;
+    }
     setState(() => _isSaving = true);
 
     try {
-      await UserProfileService().saveFoodPreferences(
+      await (widget.savePreferences ??
+          UserProfileService().saveFoodPreferences)(
         halalRequired: _isHalalRequired,
         cuisinePreferences: _selectedMoodIds.toList(),
         dietaryPreferences: _selectedDietaryIds.toList(),
@@ -157,6 +195,10 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
           ),
         ),
       );
+    }
+
+    if (_loadedUid == null) {
+      return PreferencesLoadError(onRetry: _retryLoading);
     }
 
     return Scaffold(
@@ -251,28 +293,6 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
                     mood: mood,
                     isSelected: isSelected,
                     onTap: () => _toggleMood(mood.id),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 36),
-              Text(
-                'Dietary Preferences',
-                style: const TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 7,
-                children: _dietaryPreferences.map((preference) {
-                  return _MoodChip(
-                    mood: preference,
-                    isSelected: _selectedDietaryIds.contains(preference.id),
-                    onTap: () => _toggleDietaryPreference(preference.id),
                   );
                 }).toList(),
               ),

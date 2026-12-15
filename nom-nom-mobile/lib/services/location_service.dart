@@ -39,11 +39,8 @@ class LocationService {
     );
   }
 
-  Future<String?> getLocality(Position position) async {
-    final placemarks = await placemarkFromCoordinates(
-      position.latitude,
-      position.longitude,
-    );
+  Future<String?> getLocality(double latitude, double longitude) async {
+    final placemarks = await placemarkFromCoordinates(latitude, longitude);
 
     if (placemarks.isEmpty) return null;
 

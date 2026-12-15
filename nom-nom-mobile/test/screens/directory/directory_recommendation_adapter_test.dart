@@ -13,6 +13,11 @@ import 'package:nom_nom_mobile/screens/directory/directory_launch_context.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_recommendation_adapter.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
 import 'package:nom_nom_mobile/screens/home/home_preference_policy.dart';
+// ignore: depend_on_referenced_packages
+import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
+import 'package:nom_nom_mobile/screens/directory/directory_shared_controller.dart';
+// ignore: depend_on_referenced_packages
+import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 RecommendationResultItem item({
   required String id,
@@ -105,6 +110,28 @@ const legacyRestaurant = Restaurant(
   types: ['restaurant'],
 );
 
+class _FakeUser extends Fake
+    with MockPlatformInterfaceMixin
+    implements UserPlatform {
+  @override
+  String get uid => 'user';
+}
+
+class _FakeAuth extends FirebaseAuthPlatform {
+  @override
+  FirebaseAuthPlatform delegateFor({
+    required FirebaseApp app,
+    Persistence? persistence,
+  }) => this;
+  @override
+  FirebaseAuthPlatform setInitialValues({
+    InternalUserDetails? currentUser,
+    String? languageCode,
+  }) => this;
+  @override
+  UserPlatform? get currentUser => _FakeUser();
+}
+
 class _DirectoryRouteCapture extends NavigatorObserver {
   Route<dynamic>? last;
   @override
@@ -169,15 +196,27 @@ void main() {
       halalRequired: false,
       searchQuery: '',
     );
-    final initial = DirectoryLaunchContext.fromRequest(
-      request: request,
-      response: response(main: [recommendation]),
+    // As in the app: Home's results reach Directory through the shared
+    // controller, for the signed-in account.
+    FirebaseAuthPlatform.instance = _FakeAuth();
+    final source = response(main: [recommendation]);
+    final shared = DirectorySharedController('user');
+    addTearDown(shared.dispose);
+    shared.complete(
+      uid: 'user',
+      token: shared.begin('user', const HomeExplicitFilters())!,
+      origin: request.origin,
+      sourceRequest: request,
+      sourceResponse: source,
+      results: DirectoryRecommendationAdapter.orderedItems(
+        source,
+      ).map(DirectoryRecommendationAdapter.restaurant).toList(),
     );
     final observer = _DirectoryRouteCapture();
     await tester.pumpWidget(
       MaterialApp(
         navigatorObservers: [observer],
-        home: DirectoryScreen(embedded: true, initialContext: initial),
+        home: DirectoryScreen(embedded: true, sharedController: shared),
       ),
     );
     await tester.pump();
@@ -217,9 +256,17 @@ void main() {
       formatRecommendationReasons(details.recommendationContext!).short,
       tip.text,
     );
+    // The detailed reason repeats the tip's facts, with the fuller rating.
+    const shortRating = 'Google rating: 4.5.';
+    expect(tip.text, endsWith(shortRating));
     expect(
       formatRecommendationReasons(details.recommendationContext!).detailed,
-      startsWith(tip.text),
+      startsWith(
+        tip.text.replaceFirst(
+          shortRating,
+          'It has a Google rating of 4.5 from 50 reviews.',
+        ),
+      ),
     );
   });
 
@@ -640,6 +687,9 @@ void main() {
     );
 
     expect(find.text('91% Match'), findsOneWidget);
+    // The badge is text only; Nom Nom Tip explains the recommendation.
+    expect(find.byIcon(Icons.info_outline_rounded), findsNothing);
+    expect(find.byType(Tooltip), findsNothing);
     expect(find.byIcon(Icons.restaurant_rounded), findsOneWidget);
     expect(
       find.text(

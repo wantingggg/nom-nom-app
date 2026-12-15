@@ -1,30 +1,61 @@
 import 'package:flutter/material.dart';
-import 'package:dropdown_button2/dropdown_button2.dart';
+import '../../models/malaysian_area.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../home/location_picker_screen.dart';
+
+/// Saves the location preference ([UserProfileService.saveLocationPreferences]).
+typedef SaveLocationPreferences =
+    Future<void> Function({required bool useCurrentLocation, String? baseArea});
+
+/// Resolves a saved area name the way Home, Bite Directory and Favourites do:
+/// the legacy "Sunway" is Bandar Sunway; anything else must be one of the
+/// shared [malaysianAreas]. Returns null when the name is not recognised.
+MalaysianArea? resolveSavedArea(String? saved) {
+  if (saved == null) return null;
+  return findMalaysianArea(saved == 'Sunway' ? 'Bandar Sunway' : saved);
+}
 
 class LocationSettingsScreen extends StatefulWidget {
-  const LocationSettingsScreen({super.key});
+  const LocationSettingsScreen({
+    super.key,
+    this.loadProfile,
+    this.saveLocation,
+    this.pickArea,
+  });
+
+  /// Test seam; defaults to [UserProfileService.getCurrentUserProfile].
+  final Future<Map<String, dynamic>> Function()? loadProfile;
+
+  /// Test seam; defaults to [UserProfileService.saveLocationPreferences].
+  final SaveLocationPreferences? saveLocation;
+
+  /// Test seam; defaults to opening [LocationPickerScreen].
+  final Future<LocationPickerSelection?> Function(
+    BuildContext context,
+    String selectedArea,
+  )?
+  pickArea;
 
   @override
   State<LocationSettingsScreen> createState() => _LocationSettingsScreenState();
 }
 
 class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
-  static const _areas = [
-    'Sunway',
-    'Subang Jaya',
-    'Petaling Jaya',
-    'Bukit Bintang',
-    'KLCC',
-  ];
-
   bool _useCurrentLocation = false;
-  String _baseArea = 'Sunway';
-  final ValueNotifier<String?> _baseAreaNotifier = ValueNotifier('Sunway');
+
+  /// The base area exactly as it will be saved. Until the user picks an
+  /// area this is the stored string, unchanged (for example the legacy
+  /// "Sunway" or a name outside the shared list), so saving without a change
+  /// never rewrites it. Null when nothing is saved and nothing is chosen.
+  /// Turning Use current location on and off again keeps it.
+  String? _baseArea;
   bool _isLoadingPreferences = true;
   bool _isSaving = false;
+
+  MalaysianArea? get _resolvedArea => resolveSavedArea(_baseArea);
+  bool get _canSave => !_isSaving && (_useCurrentLocation || _baseArea != null);
 
   @override
   void initState() {
@@ -34,13 +65,17 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
 
   Future<void> _loadPreferences() async {
     var useCurrentLocation = _useCurrentLocation;
-    var baseArea = _baseArea;
+    String? baseArea;
 
     try {
-      final data = await UserProfileService().getCurrentUserProfile();
-      final savedArea = data['baseArea'] as String?;
+      final data =
+          await (widget.loadProfile?.call() ??
+              UserProfileService().getCurrentUserProfile());
+      final savedArea = data['baseArea'];
       useCurrentLocation = data['useCurrentLocation'] as bool? ?? false;
-      baseArea = _areas.contains(savedArea) ? savedArea! : 'Sunway';
+      baseArea = savedArea is String && savedArea.trim().isNotEmpty
+          ? savedArea
+          : null;
     } catch (_) {
       // Keep the default location settings if loading fails.
     }
@@ -52,20 +87,39 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
       _baseArea = baseArea;
       _isLoadingPreferences = false;
     });
-    _baseAreaNotifier.value = baseArea;
   }
 
-  @override
-  void dispose() {
-    _baseAreaNotifier.dispose();
-    super.dispose();
+  Future<void> _chooseArea() async {
+    if (_useCurrentLocation || _isSaving) return;
+    final current = _resolvedArea?.name ?? '';
+    final selection =
+        await (widget.pickArea?.call(context, current) ??
+            Navigator.of(context).push<LocationPickerSelection>(
+              MaterialPageRoute(
+                builder: (_) => LocationPickerScreen(
+                  selectedArea: current,
+                  useCurrentLocation: false,
+                ),
+              ),
+            ));
+    if (!mounted || selection == null) return;
+    setState(() {
+      if (selection.useCurrentLocation) {
+        // Same as turning the switch on; the chosen area is kept.
+        _useCurrentLocation = true;
+      } else if (selection.area != null) {
+        _baseArea = selection.area!.name;
+      }
+    });
   }
 
   Future<void> _saveChanges() async {
+    if (!_canSave) return;
     setState(() => _isSaving = true);
 
     try {
-      await UserProfileService().saveLocationPreferences(
+      await (widget.saveLocation ??
+          UserProfileService().saveLocationPreferences)(
         useCurrentLocation: _useCurrentLocation,
         baseArea: _useCurrentLocation ? null : _baseArea,
       );
@@ -201,72 +255,39 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
                 ),
               ),
               const SizedBox(height: 8),
-              DropdownButtonFormField2<String>(
-                valueListenable: _baseAreaNotifier,
-                isExpanded: true,
-                onChanged: _useCurrentLocation
-                    ? null
-                    : (value) {
-                        if (value == null) return;
-                        setState(() => _baseArea = value);
-                        _baseAreaNotifier.value = value;
-                      },
-                items: _areas
-                    .map(
-                      (area) =>
-                          DropdownItem<String>(value: area, child: Text(area)),
-                    )
-                    .toList(),
-                style: TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 14,
-                  color: _useCurrentLocation
-                      ? const Color(0xFF999999)
-                      : AppTheme.darkText,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 0.3,
-                ),
-                decoration: InputDecoration(
-                  enabled: !_useCurrentLocation,
-                  filled: true,
-                  fillColor: _useCurrentLocation
-                      ? const Color(0xFFE0E0E0)
-                      : AppTheme.background,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 0,
-                    vertical: 12,
-                  ),
-                  border: _areaBorder(),
-                  enabledBorder: _areaBorder(color: const Color(0xFFF4D998)),
-                  disabledBorder: _areaBorder(color: const Color(0xFFE2E8F0)),
-                  focusedBorder: _areaBorder(color: AppTheme.brown),
-                ),
-                iconStyleData: IconStyleData(
-                  icon: const Icon(Icons.keyboard_arrow_down_rounded),
-                  iconEnabledColor: AppTheme.darkText,
-                  iconDisabledColor: const Color(0xFF9CA3AF),
-                ),
-                dropdownStyleData: DropdownStyleData(
-                  maxHeight: 300,
-                  anchoredMinHeight: 1,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                ),
-                menuItemStyleData: const MenuItemStyleData(
-                  padding: EdgeInsets.symmetric(horizontal: 12),
-                ),
+              _AreaField(
+                label: _resolvedArea?.name ?? _baseArea,
+                enabled: !_useCurrentLocation && !_isSaving,
+                onTap: _chooseArea,
               ),
+              if (_baseArea != null && _resolvedArea == null) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'This saved area isn’t in Nom Nom’s area list. Choose an '
+                  'area to change it.',
+                  key: Key('unrecognised-area-note'),
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 12,
+                    height: 1.45,
+                    color: AppTheme.mutedText,
+                  ),
+                ),
+              ],
               const SizedBox(height: 36),
               SizedBox(
                 width: double.infinity,
                 height: 48,
                 child: FilledButton(
-                  onPressed: _isSaving ? null : _saveChanges,
+                  key: const Key('save-location'),
+                  onPressed: _canSave ? _saveChanges : null,
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.brown,
                     foregroundColor: Colors.white,
+                    disabledBackgroundColor: AppTheme.brown.withValues(
+                      alpha: 0.6,
+                    ),
+                    disabledForegroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(22),
                     ),
@@ -281,13 +302,75 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
       ),
     );
   }
+}
 
-  OutlineInputBorder _areaBorder({
-    Color color = const Color(0xFFF4D998),
-  }) {
-    return OutlineInputBorder(
-      borderRadius: BorderRadius.circular(20),
-      borderSide: BorderSide(color: color),
+/// The base area, styled like the previous dropdown: tapping it opens the
+/// searchable area picker. Greyed out while Use current location is on.
+class _AreaField extends StatelessWidget {
+  const _AreaField({
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final String? label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final empty = label == null;
+    return Material(
+      color: enabled ? AppTheme.background : const Color(0xFFE0E0E0),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(20),
+        side: BorderSide(
+          color: enabled ? const Color(0xFFF4D998) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: InkWell(
+        key: const Key('base-area-field'),
+        borderRadius: BorderRadius.circular(20),
+        onTap: enabled ? onTap : null,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.location_on_outlined,
+                  size: 20,
+                  color: enabled ? AppTheme.brown : const Color(0xFF9CA3AF),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label ?? 'Choose an area',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 14,
+                      fontWeight: empty ? FontWeight.w500 : FontWeight.w600,
+                      letterSpacing: 0.3,
+                      color: !enabled
+                          ? const Color(0xFF999999)
+                          : empty
+                          ? AppTheme.mutedText
+                          : AppTheme.darkText,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: enabled ? AppTheme.darkText : const Color(0xFF9CA3AF),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

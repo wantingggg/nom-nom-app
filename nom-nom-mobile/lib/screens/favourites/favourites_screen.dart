@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import '../../models/malaysian_area.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/location_service.dart';
@@ -15,6 +14,7 @@ import '../group_dining/group_dining_screen.dart';
 import '../directory/directory_shared_controller.dart';
 import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
+import '../profile/location_settings_screen.dart' show resolveSavedArea;
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 
@@ -23,6 +23,7 @@ class FavouritesScreen extends StatefulWidget {
     super.key,
     this.loadProfile,
     this.loadFavourites,
+    this.currentPosition,
     this.sharedDirectory,
     this.embedded = false,
     this.refreshSignal,
@@ -30,6 +31,9 @@ class FavouritesScreen extends StatefulWidget {
 
   final Future<Map<String, dynamic>> Function()? loadProfile;
   final Future<List<FavouriteLookup>> Function()? loadFavourites;
+
+  /// Test seam; defaults to [LocationService.requestCurrentPosition].
+  final Future<LatLng> Function()? currentPosition;
   final DirectorySharedController? sharedDirectory;
   final bool embedded;
   final Listenable? refreshSignal;
@@ -39,14 +43,15 @@ class FavouritesScreen extends StatefulWidget {
 }
 
 class _FavouritesScreenState extends State<FavouritesScreen> {
-  static const _fallbackCenter = LatLng(3.0728, 101.6067);
-
   late final UserProfileService _profileService = UserProfileService();
   List<Restaurant> _favourites = const [];
   List<String> _unavailableIds = const [];
   int get _unavailableCount => _unavailableIds.length;
   List<String> _preferredCuisineIds = const [];
-  LatLng _searchCenter = _fallbackCenter;
+
+  /// Where distances are measured from. Null when no valid location is
+  /// available; distances are then hidden rather than guessed.
+  ({LatLng location, String label})? _distanceOrigin;
   double? _profileBudget;
   String _selectedCuisineId = 'all';
   bool _strictHalal = false;
@@ -93,23 +98,13 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
           await (widget.loadFavourites?.call() ??
               _profileService.getFavouriteRestaurants());
       final rawCuisines = profile['cuisinePreferences'];
-      final savedArea =
-          profile['baseArea'] as String? ?? profile['selectedArea'] as String?;
-      final area = savedArea == null
+      final useCurrentLocation = profile['useCurrentLocation'] == true;
+      final area = useCurrentLocation
           ? null
-          : findMalaysianArea(
-              savedArea == 'Sunway' ? 'Bandar Sunway' : savedArea,
+          : resolveSavedArea(
+              profile['baseArea'] as String? ??
+                  profile['selectedArea'] as String?,
             );
-      var center = area?.location ?? _fallbackCenter;
-
-      if (profile['useCurrentLocation'] == true) {
-        try {
-          final position = await LocationService().requestCurrentPosition();
-          center = LatLng(position.latitude, position.longitude);
-        } catch (_) {
-          // Keep the saved-area fallback when location access is unavailable.
-        }
-      }
 
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -126,9 +121,15 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
             : const [];
         _profileBudget = (profile['budgetPerPerson'] as num?)?.toDouble();
         _strictHalal = false;
-        _searchCenter = center;
+        _distanceOrigin = area == null
+            ? null
+            : (location: area.location, label: area.name);
         _isLoading = false;
       });
+      // The list is already visible; GPS only adds the distances.
+      if (useCurrentLocation && _favourites.isNotEmpty) {
+        await _measureFromCurrentLocation(generation);
+      }
     } catch (_) {
       if (!mounted || generation != _loadGeneration) return;
       setState(() {
@@ -136,6 +137,26 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
         _errorMessage = 'Unable to load your favourite restaurants.';
       });
     }
+  }
+
+  Future<void> _measureFromCurrentLocation(int generation) async {
+    try {
+      final location = await (widget.currentPosition ?? _devicePosition)();
+      if (!mounted || generation != _loadGeneration) return;
+      setState(
+        () => _distanceOrigin = (
+          location: location,
+          label: 'your current location',
+        ),
+      );
+    } catch (_) {
+      // Without GPS the distances stay hidden.
+    }
+  }
+
+  static Future<LatLng> _devicePosition() async {
+    final position = await LocationService().requestCurrentPosition();
+    return LatLng(position.latitude, position.longitude);
   }
 
   List<Restaurant> get _visibleFavourites {
@@ -182,24 +203,16 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
     }
   }
 
-  double _distanceKm(Restaurant restaurant) {
+  double? _distanceKm(Restaurant restaurant) {
+    final origin = _distanceOrigin?.location;
+    if (origin == null) return null;
     return Geolocator.distanceBetween(
-          _searchCenter.latitude,
-          _searchCenter.longitude,
+          origin.latitude,
+          origin.longitude,
           restaurant.latitude,
           restaurant.longitude,
         ) /
         1000;
-  }
-
-  int _matchScore(Restaurant restaurant) {
-    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
-    final ratingScore = ((restaurant.rating ?? 3) / 5 * 55).clamp(0, 55);
-    final cuisineScore = _preferredCuisineIds.isEmpty
-        ? 18
-        : (_preferredCuisineIds.contains(cuisine.id) ? 30 : 8);
-    final distanceScore = (15 - _distanceKm(restaurant) * 2).clamp(0, 15);
-    return (ratingScore + cuisineScore + distanceScore).round().clamp(0, 100);
   }
 
   Future<void> _openDetails(Restaurant restaurant) async {
@@ -302,6 +315,21 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                         color: AppTheme.mutedText,
                       ),
                     ),
+                    if (!_isLoading &&
+                        _errorMessage == null &&
+                        _favourites.isNotEmpty &&
+                        _distanceOrigin != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        'Distances from ${_distanceOrigin!.label}',
+                        key: const Key('distance-origin'),
+                        style: const TextStyle(
+                          fontFamily: AppTheme.poppinsFont,
+                          fontSize: 11,
+                          color: AppTheme.mutedText,
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 20),
                   ],
                 ),
@@ -334,8 +362,9 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                   itemBuilder: (context, index) {
                     return Card(
                       child: ListTile(
-                        title: const Text('Unavailable restaurant',
-                        style: TextStyle(
+                        title: const Text(
+                          'Unavailable restaurant',
+                          style: TextStyle(
                             fontFamily: AppTheme.poppinsFont,
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -405,7 +434,6 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
                     final restaurant = visibleFavourites[index];
                     return _FavouriteRestaurantCard(
                       restaurant: restaurant,
-                      matchScore: _matchScore(restaurant),
                       distanceKm: _distanceKm(restaurant),
                       onTap: () => _openDetails(restaurant),
                       onRemove: () => _removeFavourite(restaurant),
@@ -548,15 +576,15 @@ class _FavouriteCuisineFilters extends StatelessWidget {
 class _FavouriteRestaurantCard extends StatefulWidget {
   const _FavouriteRestaurantCard({
     required this.restaurant,
-    required this.matchScore,
     required this.distanceKm,
     required this.onTap,
     required this.onRemove,
   });
 
   final Restaurant restaurant;
-  final int matchScore;
-  final double distanceKm;
+
+  /// Null hides the distance.
+  final double? distanceKm;
   final VoidCallback onTap;
   final VoidCallback onRemove;
 
@@ -568,8 +596,7 @@ class _FavouriteRestaurantCard extends StatefulWidget {
 class _FavouriteRestaurantCardState extends State<_FavouriteRestaurantCard> {
   late Future<ResolvedRestaurantPhoto?> _photo;
   Restaurant get restaurant => widget.restaurant;
-  int get matchScore => widget.matchScore;
-  double get distanceKm => widget.distanceKm;
+  double? get distanceKm => widget.distanceKm;
   VoidCallback get onTap => widget.onTap;
   VoidCallback get onRemove => widget.onRemove;
 
@@ -611,7 +638,6 @@ class _FavouriteRestaurantCardState extends State<_FavouriteRestaurantCard> {
             onTap: onTap,
             borderRadius: BorderRadius.circular(24),
             child: Container(
-              padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: Colors.white,
                 border: Border.all(color: const Color(0xFFE2E8F0)),
@@ -624,173 +650,171 @@ class _FavouriteRestaurantCardState extends State<_FavouriteRestaurantCard> {
                   ),
                 ],
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+              child: Stack(
                 children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        width: 112,
-                        child: _FavouritePhoto(
-                          restaurant: restaurant,
-                          photo: photo,
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
+                  Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFFFFBEB),
-                                    border: Border.all(
-                                      color: const Color(0xFFF4D998),
+                            SizedBox(
+                              width: 112,
+                              child: _FavouritePhoto(
+                                restaurant: restaurant,
+                                photo: photo,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  // Only the name leaves room for the heart.
+                                  Padding(
+                                    padding: const EdgeInsets.only(right: 32),
+                                    child: Text(
+                                      restaurant.name,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: AppTheme.darkText,
+                                      ),
                                     ),
-                                    borderRadius: BorderRadius.circular(14),
                                   ),
-                                  child: Text(
-                                    '$matchScore% Match',
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${cuisine.label} · ${restaurant.priceLabel}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 11,
+                                      color: AppTheme.mutedText,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${isHalal ? 'Google-listed Halal · ' : ''}${_areaFromAddress(restaurant.address)}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
                                       fontFamily: AppTheme.poppinsFont,
                                       fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppTheme.brown,
-                                      letterSpacing: 0.3,
+                                      color: Color(0xFF8FA4C5),
                                     ),
                                   ),
-                                ),
-                                const Spacer(),
-                                IconButton(
-                                  onPressed: onRemove,
-                                  padding: EdgeInsets.zero,
-                                  constraints: const BoxConstraints.tightFor(
-                                    width: 32,
-                                    height: 32,
+                                  const SizedBox(height: 5),
+                                  Row(
+                                    children: [
+                                      const Text(
+                                        '⭐',
+                                        style: TextStyle(fontSize: 12),
+                                      ),
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        restaurant.rating?.toStringAsFixed(1) ??
+                                            'New',
+                                        style: const TextStyle(
+                                          fontFamily: AppTheme.poppinsFont,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFFC45100),
+                                        ),
+                                      ),
+                                      if (distanceKm != null) ...[
+                                        const Padding(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: 7,
+                                          ),
+                                          child: Text(
+                                            '·',
+                                            style: TextStyle(
+                                              color: AppTheme.mutedText,
+                                            ),
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.location_on_outlined,
+                                          size: 15,
+                                          color: AppTheme.mutedText,
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Text(
+                                          '${distanceKm!.toStringAsFixed(1)} km',
+                                          style: const TextStyle(
+                                            fontFamily: AppTheme.poppinsFont,
+                                            fontSize: 10,
+                                            color: AppTheme.mutedText,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
                                   ),
-                                  icon: const Icon(
-                                    Icons.favorite_rounded,
-                                    size: 20,
-                                    color: Color(0xFFFF2D6F),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              restaurant.name,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 14,
-                                height: 1.25,
-                                fontWeight: FontWeight.w700,
-                                color: AppTheme.darkText,
+                                ],
                               ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${cuisine.label} · ${restaurant.priceLabel}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 11,
-                                color: AppTheme.mutedText,
-                              ),
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${isHalal ? 'Google-listed Halal · ' : ''}${_areaFromAddress(restaurant.address)}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 10,
-                                color: Color(0xFF8FA4C5),
-                              ),
-                            ),
-                            const SizedBox(height: 5),
-                            Row(
-                              children: [
-                                const Text('⭐', style: TextStyle(fontSize: 12)),
-                                const SizedBox(width: 3),
-                                Text(
-                                  restaurant.rating?.toStringAsFixed(1) ??
-                                      'New',
-                                  style: const TextStyle(
-                                    fontFamily: AppTheme.poppinsFont,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFFC45100),
-                                  ),
-                                ),
-                                const Padding(
-                                  padding: EdgeInsets.symmetric(horizontal: 7),
-                                  child: Text(
-                                    '·',
-                                    style: TextStyle(color: AppTheme.mutedText),
-                                  ),
-                                ),
-                                const Icon(
-                                  Icons.location_on_outlined,
-                                  size: 15,
-                                  color: AppTheme.mutedText,
-                                ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  '${distanceKm.toStringAsFixed(1)} km',
-                                  style: const TextStyle(
-                                    fontFamily: AppTheme.poppinsFont,
-                                    fontSize: 10,
-                                    color: AppTheme.mutedText,
-                                  ),
-                                ),
-                              ],
                             ),
                           ],
                         ),
-                      ),
-                    ],
-                  ),
-                  if (photo != null && photo.url.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
+                        if (photo != null && photo.url.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
-                              if (photo.attributions.isNotEmpty)
-                                GooglePhotoAttributionLabel(
-                                  attributions: photo.attributions,
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (photo.attributions.isNotEmpty)
+                                      GooglePhotoAttributionLabel(
+                                        attributions: photo.attributions,
+                                      ),
+                                    const SizedBox(height: 2),
+                                    GooglePhotoSourceLink(
+                                      source: photo.googleMapsUri,
+                                    ),
+                                  ],
                                 ),
-                              const SizedBox(height: 2),
-                              GooglePhotoSourceLink(
-                                source: photo.googleMapsUri,
                               ),
+                              const SizedBox(width: 8),
+                              const GoogleMapsAttribution(),
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        const GoogleMapsAttribution(),
+                        ] else
+                          const Align(
+                            alignment: Alignment.centerRight,
+                            child: GoogleMapsAttribution(),
+                          ),
                       ],
                     ),
-                  ] else
-                    const Align(
-                      alignment: Alignment.centerRight,
-                      child: GoogleMapsAttribution(),
+                  ),
+                  // Centred on the first line of the name.
+                  Positioned(
+                    top: 4,
+                    right: 4,
+                    child: IconButton(
+                      onPressed: onRemove,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 40,
+                      ),
+                      style: IconButton.styleFrom(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      icon: const Icon(
+                        Icons.favorite_rounded,
+                        size: 20,
+                        color: Color(0xFFFF2D6F),
+                      ),
                     ),
+                  ),
                 ],
               ),
             ),
