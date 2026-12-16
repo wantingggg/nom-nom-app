@@ -1,4 +1,4 @@
-/* eslint-disable require-jsdoc */
+/* eslint-disable require-jsdoc, max-len */
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
@@ -86,4 +86,71 @@ test("rejects foreign, malformed, and ambiguous locations", async () => {
     await resolveNamedLocation("Central", ambiguous),
     {status: "ambiguous"},
   );
+});
+
+function area(id: string, name: string, latitude = 3.1, longitude = 101.6) {
+  return {...location(id, name, latitude, longitude),
+    types: ["locality", "political"]};
+}
+
+test("short forms and common spellings use one lookup for the full name", async () => {
+  for (const [typed, full] of [
+    ["KL", "Kuala Lumpur"], ["K.L.", "Kuala Lumpur"], ["kl", "Kuala Lumpur"],
+    ["Kuala Lumpr", "Kuala Lumpur"], ["Kaula Lumpur", "Kuala Lumpur"],
+    ["PJ", "Petaling Jaya"], ["Petaling Jya", "Petaling Jaya"],
+    ["JB", "Johor Bahru"], ["Johor Baru", "Johor Bahru"],
+    ["KK", "Kota Kinabalu"], ["Sunway", "Bandar Sunway"],
+    ["Georgetown", "George Town"], ["Malacca", "Melaka"],
+  ]) {
+    const transport = new LocationTransport([area("area-id", full)]);
+    let calls = 0;
+    const result = await resolveNamedLocation(typed, {
+      searchNearby: (body) => transport.searchNearby(body),
+      searchText: (body, mask) => {
+        calls += 1;
+        return transport.searchText(body, mask);
+      },
+    });
+    assert.equal(result.status, "resolved", typed);
+    assert.equal(transport.textBody?.textQuery, `${full}, Malaysia`);
+    assert.equal(calls, 1);
+  }
+});
+
+test("an area short form never resolves to a business", async () => {
+  const business = location("hotel", "PJ Hilton", 3.1, 101.6);
+  const addressed = {...location("cafe", "Corner Cafe", 3.1, 101.6),
+    formattedAddress: "Petaling Jaya, Malaysia"};
+  const result = await resolveNamedLocation("PJ",
+    new LocationTransport([business, addressed, area("pj", "Petaling Jaya")]));
+  assert.equal(result.status === "resolved" && result.placeId, "pj");
+  assert.deepEqual(await resolveNamedLocation("PJ",
+    new LocationTransport([business, addressed])), {status: "not_found"});
+  const sunway = await resolveNamedLocation("Sunway", new LocationTransport([
+    location("mall", "Sunway Pyramid", 3.07, 101.6),
+    area("town", "Bandar Sunway"),
+  ]));
+  assert.equal(sunway.status === "resolved" && sunway.placeId, "town");
+});
+
+test("Google's own spelling and duplicate district entries still resolve", async () => {
+  const result = await resolveNamedLocation("Melaka", new LocationTransport([
+    area("city", "Malacca City", 2.19, 102.25),
+    area("district", "Melaka", 2.25, 102.3),
+  ]));
+  assert.equal(result.status === "resolved" && result.placeId, "city");
+});
+
+test("places outside the app's list work and real ambiguity still asks", async () => {
+  const kampar = await resolveNamedLocation("Kampar",
+    new LocationTransport([area("kampar", "Kampar", 4.3, 101.15)]));
+  assert.equal(kampar.status, "resolved");
+  const typo = await resolveNamedLocation("Semenyeh",
+    new LocationTransport([area("semenyih", "Semenyih", 2.95, 101.84)]));
+  assert.equal(typo.status, "resolved");
+  assert.deepEqual(await resolveNamedLocation("Taman Melati",
+    new LocationTransport([
+      area("kl-one", "Taman Melati", 3.22, 101.72),
+      area("jb-one", "Taman Melati", 1.5, 103.7),
+    ])), {status: "ambiguous"});
 });

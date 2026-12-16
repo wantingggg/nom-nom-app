@@ -1,5 +1,6 @@
 /* eslint-disable max-len, require-jsdoc, valid-jsdoc */
 import {PublicRecommendationResponse, cuisineIds} from "../recommendation/index.js";
+import {conversationReplies} from "./conversation-replies.js";
 import {isRecommendationReference} from "./recommendation-reference.js";
 
 const allowedCodes = new Set([
@@ -190,6 +191,9 @@ export function safeHistoryText(role: string, text: string): string {
     "What the Match value means",
     "More information was requested.", "An explanation was provided.",
     "A request could not be completed.",
+    "Earlier recommendations were reviewed.",
+    "More restaurant recommendations are ready.",
+    ...Object.values(conversationReplies),
   ]);
   return safe.has(text) ? text : "Earlier assistant message unavailable.";
 }

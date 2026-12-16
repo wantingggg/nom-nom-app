@@ -242,6 +242,40 @@ export function planRetrieval(
     },
   });
 
+  if (request.additional === true) {
+    // Nearby Search has no further pages and would repeat the first results,
+    // so continue with Text Search pages under the same area and filters.
+    if (cuisineTextStrategy !== null || textStrategy !== null) {
+      return [cuisineTextStrategy, textStrategy].filter(
+        (value): value is RetrievalStrategy => value !== null,
+      ).slice(0, maximumCalls);
+    }
+    const halal = request.preferences.hard.halalRequired;
+    const savedCuisines = request.preferences.soft.cuisineIds?.value ?? [];
+    return [{
+      id: "text-additional",
+      kind: "text",
+      textBody: {
+        textQuery: cuisineTextQuery(savedCuisines, halal) ??
+          (halal ? "Halal restaurants" : "restaurants"),
+        pageSize: Math.min(20, config.resultsPerCall),
+        locationRestriction: {
+          rectangle: localSearchRectangle(
+            origin.latitude,
+            origin.longitude,
+            radius,
+          ),
+        },
+        ...(halal ? {
+          includedType: "halal_restaurant",
+          strictTypeFiltering: true,
+        } : {}),
+        ...common,
+      },
+      localRadiusMeters: radius,
+    }];
+  }
+
   if (request.mode === "directory") {
     return [textStrategy ?? nearby("DISTANCE")].slice(0, maximumCalls);
   }

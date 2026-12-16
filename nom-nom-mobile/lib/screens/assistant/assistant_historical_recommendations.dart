@@ -202,13 +202,13 @@ class AssistantHistoricalRecommendationLoader extends ChangeNotifier {
              HistoricalPlaceSlot(
                placeId: id,
                isAlternative: false,
-               position: index + 1,
+               position: references.mainRanks?[index] ?? index + 1,
              ),
            for (final (index, id) in references.alternativePlaceIds.indexed)
              HistoricalPlaceSlot(
                placeId: id,
                isAlternative: true,
-               position: index + 1,
+               position: references.alternativeRanks?[index] ?? index + 1,
              ),
          ].take(displayLimit),
        );

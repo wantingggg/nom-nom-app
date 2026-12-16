@@ -51,6 +51,8 @@ export interface RecommendationOrchestratorDependencies {
   loadProfile(userId: string): Promise<RecommendationProfileLoadResult>;
   placesTransport: PlacesTransport;
   retrievalTimeoutMs?: number;
+  /** Set by the Assistant only, when the user asks for more options. */
+  continuation?: {excludePlaceIds: readonly string[]; additional: boolean};
   halalVerificationRepository?: HalalVerificationRepository;
   halalVerificationTimeoutMs?: number;
   now?: () => Date;
@@ -804,6 +806,7 @@ export async function orchestrateRecommendation(
         mode: input.mode,
         preferences,
         searchQuery: input.searchQuery,
+        ...dependencies.continuation,
         languageCode: "en",
         regionCode: "MY",
       }, dependencies.placesTransport, undefined, signal),

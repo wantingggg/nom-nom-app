@@ -36,6 +36,7 @@
     - The session reference is ID-only. Production on 2026-12-15 had 28 ID-only references and 7 empty ones, and no full responses.
     - Earlier-recommendation references are ID-only.
     - Saved assistant replies are fixed status sentences.
+    - Follow-up answers and "more options" (2026-12-16) add only list positions, batch sizes and Nom Nom's own ids. After a direct question ("the highest-rated ramen near me"), the shown positions can indicate which restaurant answered it; this falls under the same open question as stored order. Restaurant names and details from Google are not sent to Gemini.
     - Retention is 30 days.
   - **Halal records:** the Google Place ID plus the certifying authority's own data. That data is not Google content.
   - **Notifications:** no Places content.

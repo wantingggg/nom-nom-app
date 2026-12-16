@@ -7,13 +7,19 @@ import {
 } from "../recommendation/contracts.js";
 import {
   AssistantExplanationTarget,
+  AssistantFollowup,
   AssistantInterpretation,
   AssistantInterpretationIssue,
   AssistantOperationKind,
   AssistantPreferenceField,
   AssistantPreferenceOperation,
   assistantIntentKinds,
+  comparisonMetrics,
+  followupScopes,
+  ShownBatch,
+  ShownReference,
 } from "./contracts.js";
+import {conversationTopics} from "./conversation-replies.js";
 
 const ahpCriteria: readonly AhpCriterion[] = [
   "cuisine_match",
@@ -387,6 +393,94 @@ function explanation(value: unknown): AssistantExplanationTarget | null {
   return {kind};
 }
 
+function batch(value: unknown, field: string): {batch?: ShownBatch} {
+  if (value === undefined || value === null) return {};
+  if (value === "latest" || value === "previous") return {batch: value};
+  return {batch: wholeNumber(value, field, 20)};
+}
+
+function wholeNumber(value: unknown, field: string, maximum: number): number {
+  const parsed = number(value, field, 1, maximum);
+  if (!Number.isInteger(parsed)) {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be a whole number.`,
+      "invalid_structure",
+    );
+  }
+  return parsed;
+}
+
+function shownReference(value: unknown, field: string): ShownReference {
+  const raw = strictObject(value, field, [
+    "kind", "index", "count", "from", "batch", "text",
+  ]);
+  const kind = enumValue(
+    raw.kind, `${field}.kind`, ["position", "range", "name"] as const,
+  );
+  if (kind === "name") {
+    return {kind, text: text(raw.text, `${field}.text`, 120)};
+  }
+  const from = raw.from === undefined ? "start" :
+    enumValue(raw.from, `${field}.from`, ["start", "end"] as const);
+  return kind === "position" ? {
+    kind, from, index: wholeNumber(raw.index, `${field}.index`, 1000),
+    ...batch(raw.batch, `${field}.batch`),
+  } : {
+    kind, from, count: wholeNumber(raw.count, `${field}.count`, 1000),
+    ...batch(raw.batch, `${field}.batch`),
+  };
+}
+
+function flag(value: unknown, field: string): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== "boolean") {
+    throw new AssistantInterpretationValidationError(
+      `${field} must be true or false.`,
+      "invalid_structure",
+    );
+  }
+  return value;
+}
+
+/** Omitted parts mean the ordinary case: everything shown so far. */
+function followup(
+  value: unknown,
+  intent: "compare" | "details" | "more",
+): AssistantFollowup {
+  const raw = value === undefined || value === null ? {} :
+    strictObject(value, "followup", [
+      "metric", "scope", "references", "distanceFrom", "aspect",
+      "refersToShownList", "widerArea", "count",
+    ]);
+  const references = raw.references ?? [];
+  if (!Array.isArray(references) || references.length > 20) {
+    throw new AssistantInterpretationValidationError(
+      "followup.references must be an array of up to 20 references.",
+      "invalid_structure",
+    );
+  }
+  const metric = raw.metric === undefined || raw.metric === null ? null :
+    enumValue(raw.metric, "followup.metric", comparisonMetrics);
+  return {
+    metric: intent === "compare" ? metric ?? "overview" : null,
+    scope: raw.scope === undefined || raw.scope === null ? "shown" :
+      enumValue(raw.scope, "followup.scope", followupScopes),
+    references: references.map((entry, index) =>
+      shownReference(entry, `followup.references[${index}]`)),
+    distanceFrom: raw.distanceFrom === undefined || raw.distanceFrom === null ?
+      "unspecified" : enumValue(
+        raw.distanceFrom, "followup.distanceFrom",
+        ["user", "search_area", "unspecified"] as const,
+      ),
+    aspect: raw.aspect === undefined || raw.aspect === null ? "about" :
+      enumValue(raw.aspect, "followup.aspect", ["about", "reason"] as const),
+    refersToShownList: flag(raw.refersToShownList, "followup.refersToShownList"),
+    widerArea: intent === "more" && flag(raw.widerArea, "followup.widerArea"),
+    ...(intent !== "more" || raw.count === undefined || raw.count === null ?
+      {} : {count: wholeNumber(raw.count, "followup.count", 1000)}),
+  };
+}
+
 /** Validates untrusted Gemini output before it can affect conversation state. */
 export function validateAssistantInterpretation(
   value: unknown,
@@ -400,6 +494,9 @@ export function validateAssistantInterpretation(
     "contradictions",
     "clarificationQuestion",
     "explanationTarget",
+    "followup",
+    "topic",
+    "answerFocus",
   ]);
   if (raw.schemaVersion !== 1 || raw.language !== "en") {
     throw new AssistantInterpretationValidationError(
@@ -457,6 +554,18 @@ export function validateAssistantInterpretation(
       "intent_contract_mismatch",
     );
   }
+  const isFollowup = intent === "compare" || intent === "details" ||
+    intent === "more";
+  if ((isFollowup || intent === "converse") && operations.length > 0) {
+    throw new AssistantInterpretationValidationError(
+      "Follow-up and conversation intents cannot change preferences.",
+      "intent_contract_mismatch",
+    );
+  }
+  const isSearch = intent === "recommend" || intent === "refine";
+  const answerFocus = !isSearch || raw.answerFocus === undefined ||
+    raw.answerFocus === null ? undefined :
+    enumValue(raw.answerFocus, "answerFocus", comparisonMetrics);
   if (intent === "reset" && operations.length > 0) {
     throw new AssistantInterpretationValidationError(
       "Reset intent cannot include preference operations.",
@@ -479,5 +588,10 @@ export function validateAssistantInterpretation(
     contradictions,
     clarificationQuestion,
     explanationTarget,
+    ...(isFollowup ? {followup: followup(raw.followup, intent)} : {}),
+    ...(intent === "converse" ? {
+      topic: enumValue(raw.topic ?? "off_topic", "topic", conversationTopics),
+    } : {}),
+    ...(answerFocus === undefined ? {} : {answerFocus}),
   };
 }

@@ -1071,7 +1071,9 @@ test("common follow-ups resolve their exact saved ID and check its registry reco
     ["Is the first restaurant still officially Halal verified?", "place-one"],
   ]) {
     const places = new MockPlaces([]);
-    const setup = dependencies([], places);
+    // A name needs the interpreter; positions and Halal checks do not.
+    const setup = dependencies(message.startsWith("What about") ? [{...interpretation({intent: "details"}),
+      followup: {references: [{kind: "name", text: "Sushi King"}]}}] : [], places);
     await setup.sessions.create("user-1", now);
     assert.ok(setup.sessions.value);
     setup.sessions.value.lastRecommendation = {
@@ -1091,18 +1093,12 @@ test("common follow-ups resolve their exact saved ID and check its registry reco
       action: "turn", sessionId, expectedRevision: 0, message,
     }, deps);
     assert.deepEqual(registryIds, [[expected]]);
-    if (message.startsWith("What about")) {
-      assert.equal(response.status, "clarification");
-      if (response.status === "clarification") assert.match(response.question, /current details/);
-      assert.equal(setup.sessions.commits[0].assistantMessage, "More information was requested.");
-    } else {
-      assert.equal(response.status, "explanation");
-      if (response.status === "explanation") {
-        assert.equal(response.explanation.placeId, expected);
-        if (/halal/i.test(message)) assert.match(response.explanation.points.join(" "), /can't confirm official Halal/);
-      }
-      assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
+    assert.equal(response.status, "explanation");
+    if (response.status === "explanation") {
+      assert.equal(response.explanation.placeId, expected);
+      if (/halal/i.test(message)) assert.match(response.explanation.points.join(" "), /can't confirm official Halal/);
     }
+    assert.equal(setup.sessions.commits[0].assistantMessage, "An explanation was provided.");
     assert.equal(setup.sessions.commits[0].userMessage, message);
     assert.equal(places.calls, 0);
   }
@@ -1110,7 +1106,8 @@ test("common follow-ups resolve their exact saved ID and check its registry reco
 
 test("null stored recommendation resumes safely, allows new searches, and cannot explain old cards", async () => {
   const places = new MockPlaces([place("ramen")]);
-  const setup = dependencies([interpretation()], places);
+  const setup = dependencies([{...interpretation({intent: "details"}),
+    followup: {aspect: "reason", refersToShownList: true}}, interpretation()], places);
   await setup.sessions.create("user-1", now);
   const resumed = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, setup.dependencies);
   assert.equal(resumed.status, "session_loaded");

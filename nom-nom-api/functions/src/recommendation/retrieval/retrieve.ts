@@ -32,6 +32,7 @@ function addUnique(
   candidates: Map<string, RestaurantCandidate>,
   strategy: RetrievalStrategy,
   origin: {latitude: number; longitude: number},
+  excluded: ReadonlySet<string>,
 ): number {
   const before = candidates.size;
   for (const value of values) {
@@ -41,7 +42,8 @@ function addUnique(
       !isWithinRadius(candidate, origin, strategy.localRadiusMeters)
     ) continue;
     const placeId = candidate.placeId;
-    if (placeId != null && !candidates.has(placeId)) {
+    if (placeId != null && !excluded.has(placeId) &&
+      !candidates.has(placeId)) {
       candidates.set(placeId, candidate);
     }
   }
@@ -103,9 +105,12 @@ function recordPage(
   candidates: Map<string, RestaurantCandidate>,
   calls: RecommendationRetrievalResult["calls"],
   origin: {latitude: number; longitude: number},
+  excluded: ReadonlySet<string>,
 ): PendingTextPage | null {
   const places = response.places ?? [];
-  const uniqueAdded = addUnique(places, candidates, strategy, origin);
+  const uniqueAdded = addUnique(
+    places, candidates, strategy, origin, excluded,
+  );
   calls.push({
     strategyId: strategy.id,
     kind: strategy.kind,
@@ -131,6 +136,7 @@ export async function retrieveRecommendationCandidates(
     config.directoryMaximumCalls : config.aiMaximumCalls;
   const strategies = planRetrieval(request, config);
   const candidates = new Map<string, RestaurantCandidate>();
+  const excluded = new Set(request.excludePlaceIds ?? []);
   const calls: RecommendationRetrievalResult["calls"] = [];
   const pendingPages: PendingTextPage[] = [];
   let callsUsed = 0;
@@ -149,6 +155,7 @@ export async function retrieveRecommendationCandidates(
       candidates,
       calls,
       request.preferences.origin,
+      excluded,
     );
     if (nextPage !== null) pendingPages.push(nextPage);
   }
@@ -175,6 +182,7 @@ export async function retrieveRecommendationCandidates(
       candidates,
       calls,
       request.preferences.origin,
+      excluded,
     );
     if (nextPage !== null) pendingPages.push(nextPage);
   }

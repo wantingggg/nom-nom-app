@@ -76,6 +76,22 @@ from the saved area when it is off; a caption names which. If neither is
 available the distance and caption are hidden. An old `selectedArea` is not
 used when GPS fails. The list is shown without waiting for GPS.
 
+## AI Assistant (2026-12-16)
+
+- **Search origin:** a named area, otherwise the device GPS. The Assistant
+  never uses Home's selected area or the Bandar Sunway fallback. Without
+  either it asks for a location. New searches use the latest reliable GPS fix
+  when there is one.
+- **"Near me"** after a named area removes that area and returns to GPS, or
+  explains that GPS is unavailable.
+- **"Nearest to me"** measures from a recent, accurate GPS fix (the existing
+  1 km and 15 minute limits) and shows that distance on the card. Without one
+  it says so and measures from the searched area instead.
+- **Names:** `location-aliases.ts` in the backend expands short forms (KL, PJ,
+  JB, KK, Sunway and others) and small spelling mistakes before the one
+  existing lookup. A known area never resolves to a business. Other Malaysian
+  places work as before, and ambiguous ones still ask.
+
 ## Known limitations
 
 - Changing Location Settings while Home already has a valid origin does not

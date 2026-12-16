@@ -2,6 +2,8 @@ import '../../models/assistant_models.dart';
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';
 import '../../services/assistant_service.dart';
+import 'assistant_followup_answers.dart';
+import 'assistant_historical_recommendations.dart';
 
 class AssistantChatEntry {
   const AssistantChatEntry({
@@ -20,6 +22,8 @@ class AssistantChatEntry {
     this.isCurrentRecommendation = false,
     this.historicalRecommendation,
     this.groupProvenance,
+    this.answerCards = const [],
+    this.recommendationPositions,
   });
 
   /// Stable identity for de-duplication and scroll anchoring: the server
@@ -52,6 +56,13 @@ class AssistantChatEntry {
   /// latest-only behaviour.
   final AssistantRecommendationProvenance? groupProvenance;
 
+  /// Cards of an answer or a "more options" batch. Live only, from details
+  /// already in memory; each keeps its own search and provenance.
+  final List<AssistantShownItem> answerCards;
+
+  /// Positions of [recommendation] to show, when not simply its first five.
+  final List<int>? recommendationPositions;
+
   AssistantChatEntry withoutCurrentRecommendation() => AssistantChatEntry(
     id: id,
     role: role,
@@ -67,6 +78,8 @@ class AssistantChatEntry {
     orderSource: orderSource,
     historicalRecommendation: historicalRecommendation,
     groupProvenance: groupProvenance,
+    answerCards: answerCards,
+    recommendationPositions: recommendationPositions,
   );
 }
 
@@ -105,6 +118,13 @@ class AssistantController {
   int _localIds = 0;
   bool _liveRecommendationSinceLoad = false;
 
+  /// Searches of the open conversation whose details are still in memory,
+  /// oldest first. Dropped with the conversation or the account.
+  List<AssistantShownList> _searches = [];
+
+  /// False once this server has rejected the follow-up request fields.
+  bool _serverSupportsClient = true;
+
   /// The last message, when sending it failed. Nothing resends it.
   String? get failedMessage => _failedMessage;
   String? _failedMessage;
@@ -122,6 +142,7 @@ class AssistantController {
     historyIncomplete = null;
     savedRecommendation = null;
     _liveRecommendationSinceLoad = false;
+    _searches = [];
     _clearFailedMessage();
   }
 
@@ -478,6 +499,8 @@ class AssistantController {
   Future<bool> sendMessage(
     String rawMessage, {
     RecommendationOrigin? origin,
+    AssistantCurrentLocation? location,
+    Future<AssistantCurrentLocation?> Function()? refreshLocation,
   }) async {
     final message = rawMessage.trim();
     if (message.isEmpty || isBusy || session == null || !_valid) return false;
@@ -496,16 +519,28 @@ class AssistantController {
       AssistantChatEntry(id: userEntryId, role: 'user', text: message),
     ];
     try {
-      final response = await service.send(
-        AssistantTurnRequest(
+      final response = await _sendTurn(
+        (client) => AssistantTurnRequest(
           sessionId: sessionId,
           expectedRevision: revision,
           message: message,
           origin: origin,
+          client: client,
         ),
+        location,
+        () => _current(generation),
       );
       if (!_current(generation) || session?.sessionId != sessionId) {
         return false;
+      }
+      var measuredFrom = location;
+      if (_measuresFromUser(response) &&
+          !(location?.isReliableAt(DateTime.now()) ?? false) &&
+          refreshLocation != null) {
+        measuredFrom = await refreshLocation();
+        if (!_current(generation) || session?.sessionId != sessionId) {
+          return false;
+        }
       }
       session = response.session ?? session;
       if (response.status == AssistantResponseStatus.recommendation ||
@@ -521,7 +556,8 @@ class AssistantController {
                 : entry,
         ];
       }
-      entries = [...entries, _entryFor(response)];
+      _trackSearch(response);
+      entries = [...entries, ..._entriesFor(response, measuredFrom)];
       return true;
     } on AssistantServiceException catch (error) {
       if (_current(generation) && session?.sessionId == sessionId) {
@@ -544,6 +580,187 @@ class AssistantController {
     }
   }
 
+  /// Sends a turn with what the app still holds. A server from before
+  /// follow-up support rejects the extra fields before doing any work, so the
+  /// same turn is sent once more without them.
+  Future<AssistantResponse> _sendTurn(
+    AssistantTurnRequest Function(AssistantClientContext? client) request,
+    AssistantCurrentLocation? location,
+    bool Function() isCurrent,
+  ) async {
+    if (!_serverSupportsClient) return service.send(request(null));
+    final live = _searches.lastOrNull?.segments.lastOrNull;
+    final reliable = location?.isReliableAt(DateTime.now()) ?? false;
+    final origin = live?.response.origin;
+    try {
+      return await service.send(
+        request(
+          AssistantClientContext(
+            generationId: live?.provenance?.generationId,
+            searchOrigin: origin,
+            latitude: reliable ? location!.latitude : null,
+            longitude: reliable ? location!.longitude : null,
+          ),
+        ),
+      );
+    } on AssistantServiceException catch (error) {
+      if (error.kind != AssistantServiceErrorKind.invalidRequest ||
+          !isCurrent()) {
+        rethrow;
+      }
+      final response = await service.send(request(null));
+      _serverSupportsClient = false;
+      return response;
+    }
+  }
+
+  /// Whether answering needs the user's own position.
+  bool _measuresFromUser(AssistantResponse response) {
+    final followup = response.followup;
+    return followup != null &&
+        !followup.isDetails &&
+        followup.metric == AssistantMetric.nearest &&
+        followup.distanceFrom != AssistantDistanceFrom.searchArea;
+  }
+
+  /// Keeps the lists that follow-ups refer to in step with the server.
+  void _trackSearch(AssistantResponse response) {
+    if (response.conversationReset) _searches = [];
+    switch (response.status) {
+      case AssistantResponseStatus.recommendation:
+        final segment = AssistantListSegment(
+          response.recommendation!,
+          provenance: response.recommendationReference,
+          display: response.display,
+        );
+        final current = _searches.lastOrNull;
+        if (response.additionalSearch != null && current != null) {
+          current.segments.add(segment);
+        } else {
+          _searches.add(
+            AssistantShownList([
+              segment,
+            ], isPartial: response.additionalSearch != null),
+          );
+        }
+      case AssistantResponseStatus.noResults ||
+          AssistantResponseStatus.priorityConflict:
+        // An older list must not pass for the latest search.
+        _searches.add(AssistantShownList([]));
+      default:
+        break;
+    }
+  }
+
+  List<AssistantChatEntry> _entriesFor(
+    AssistantResponse response,
+    AssistantCurrentLocation? location,
+  ) {
+    AssistantChatEntry answer(AssistantAnswer answer) => AssistantChatEntry(
+      id: _localId(),
+      role: 'assistant',
+      text: answer.text,
+      answerCards: answer.cards,
+      recommendationSessionId: response.session?.sessionId,
+    );
+    if (response.followup case final followup?) {
+      return [
+        answer(
+          answerAssistantFollowup(followup, _searches, location: location),
+        ),
+      ];
+    }
+    if (response.more case final more?) return [_moreEntry(response, more)];
+    final entry = _entryFor(response);
+    final focus = response.answerFocus;
+    final segment = _searches.lastOrNull?.segments.lastOrNull;
+    if (focus == null ||
+        response.status != AssistantResponseStatus.recommendation ||
+        segment == null ||
+        segment.items.isEmpty) {
+      return [entry];
+    }
+    // The search asked one question, so answer it before the usual list. The
+    // answer brings its own card only when the list below does not have it.
+    final items = [
+      for (final item in segment.items) AssistantShownItem(item, segment, 1),
+    ];
+    final result = answerAssistantMetric(
+      focus,
+      items,
+      subject:
+          'Of the ${items.length} matching '
+          '${items.length == 1 ? 'restaurant' : 'restaurants'} I found',
+      justSearched: true,
+    );
+    final display = response.display;
+    return [
+      answer(
+        display == null
+            ? result
+            : AssistantAnswer(result.text, [
+                for (final position in display.answer) items[position],
+              ]),
+      ),
+      if (display == null || display.list.isNotEmpty) entry,
+    ];
+  }
+
+  AssistantChatEntry _moreEntry(
+    AssistantResponse response,
+    AssistantMoreResults more,
+  ) {
+    final segment = _searches.lastOrNull?.segments.lastOrNull;
+    final ids = [
+      ...more.places.mainPlaceIds,
+      ...more.places.alternativePlaceIds,
+    ];
+    final live =
+        segment != null &&
+        segment.provenance?.generationId == more.places.generationId &&
+        more.positions.indexed.every(
+          (entry) =>
+              entry.$2 < segment.items.length &&
+              segment.items[entry.$2].restaurant.placeId == ids[entry.$1] &&
+              !segment.batches.any((batch) => batch.contains(entry.$2)),
+        );
+    if (live) {
+      final next = [
+        for (final position in more.positions) segment.items[position],
+      ];
+      segment.batches.add(more.positions);
+      final batch = _searches.last.shownItems.last.batch;
+      return AssistantChatEntry(
+        id: _localId(),
+        role: 'assistant',
+        text:
+            'Here are ${next.length == 1 ? 'one more option' : '${next.length} more options'} '
+            'for the same request.',
+        recommendationSessionId: response.session?.sessionId,
+        answerCards: [
+          for (final item in next)
+            AssistantShownItem(
+              item,
+              segment,
+              batch,
+              provenance: response.recommendationReference,
+            ),
+        ],
+      );
+    }
+    // Reopened chat: the same IDs-only section as other earlier messages.
+    return AssistantChatEntry(
+      id: _localId(),
+      role: 'assistant',
+      text:
+          'I have more options from this earlier list. Tap below to load their '
+          'current details.',
+      historicalRecommendation: more.places,
+      recommendationSessionId: response.session?.sessionId,
+      groupProvenance: response.recommendationReference,
+    );
+  }
+
   AssistantChatEntry _entryFor(AssistantResponse response) {
     final entry = _liveEntryFor(response);
     return AssistantChatEntry(
@@ -556,6 +773,7 @@ class AssistantController {
       recommendationSessionId: entry.recommendationSessionId,
       recommendationSessionRevision: entry.recommendationSessionRevision,
       groupProvenance: entry.groupProvenance,
+      recommendationPositions: response.display?.list,
     );
   }
 
@@ -567,7 +785,17 @@ class AssistantController {
       ),
       AssistantResponseStatus.recommendation => AssistantChatEntry(
         role: 'assistant',
-        text: 'Here are some restaurants based on your dining preferences.',
+        text: switch (response.additionalSearch) {
+          null => 'Here are some restaurants based on your dining preferences.',
+          'wider_area' =>
+            'I looked further away and found these. They were ranked '
+                'separately, so their Match scores can\'t be compared with the '
+                'earlier ones.',
+          _ =>
+            'I searched once more with the same preferences and found these. '
+                'They were ranked separately, so their Match scores can\'t be '
+                'compared with the earlier ones.',
+        },
         recommendation: response.recommendation,
         recommendationSessionId: response.session?.sessionId,
         recommendationSessionRevision: response.session?.revision,

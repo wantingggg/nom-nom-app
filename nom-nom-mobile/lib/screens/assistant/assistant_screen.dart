@@ -194,14 +194,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     try {
       final location = await _locationLoader(allowPrompt: true);
       if (!_assistantSessionValid || !mounted) return;
-      _origin = location == null
-          ? null
-          : RecommendationOrigin(
-              source: RecommendationOriginSource.gps,
-              latitude: location.latitude,
-              longitude: location.longitude,
-              label: 'Current location',
-            );
+      _origin = location == null ? null : _originFrom(location);
       _currentLocation.value = location;
     } catch (_) {
       if (_assistantSessionValid) {
@@ -213,9 +206,39 @@ class _AssistantScreenState extends State<AssistantScreen> {
     }
   }
 
+  static RecommendationOrigin _originFrom(AssistantCurrentLocation location) =>
+      RecommendationOrigin(
+        source: RecommendationOriginSource.gps,
+        latitude: location.latitude,
+        longitude: location.longitude,
+        label: 'Current location',
+      );
+
+  /// The latest fix, when recent and accurate enough to call "here".
+  AssistantCurrentLocation? get _reliableLocation {
+    final location = _currentLocation.value;
+    return location != null && location.isReliableAt(DateTime.now())
+        ? location
+        : null;
+  }
+
+  /// A fresh fix for "nearest to me". Never asks for permission.
+  Future<AssistantCurrentLocation?> _refreshedLocation() async {
+    try {
+      final location = await _locationLoader(
+        allowPrompt: false,
+      ).timeout(const Duration(seconds: 8));
+      if (!_assistantSessionValid || !mounted) return null;
+      _currentLocation.value = location;
+      return _reliableLocation;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// One location refresh each time the Assistant becomes active again (app
-  /// resumed or destination shown), for current distances only. Never asks
-  /// for permission and leaves the live request origin unchanged. A stale fix
+  /// resumed or destination shown), for current distances and as the origin
+  /// of new searches while it is reliable. Never asks for permission. A stale fix
   /// is dropped first, so distances disappear rather than show an old value.
   Future<void> _refreshLocationOnActivation() async {
     if (!_actionActivity.value ||
@@ -261,7 +284,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
     if (message.isEmpty || _controller.isBusy) return;
     _anchor = null;
     _textController.clear();
-    final request = _controller.sendMessage(message, origin: _origin);
+    final location = _reliableLocation;
+    final request = _controller.sendMessage(
+      message,
+      origin: location == null ? _origin : _originFrom(location),
+      location: location,
+      refreshLocation: _refreshedLocation,
+    );
     final epoch = _controller.conversationEpoch;
     setState(() {});
     await request;
@@ -906,9 +935,13 @@ class _MessageGroup extends StatelessWidget {
   /// eligibility check. Earlier live cards and restored cards need exact
   /// server provenance and check on demand; without provenance (older
   /// servers, flag off) they offer no action, as before.
-  AssistantGroupAction? _groupAction(String placeId, String? name) {
+  AssistantGroupAction? _groupAction(
+    String placeId,
+    String? name, [
+    AssistantRecommendationProvenance? cardProvenance,
+  ]) {
     final sessionId = entry.recommendationSessionId;
-    final provenance = entry.groupProvenance;
+    final provenance = cardProvenance ?? entry.groupProvenance;
     final latest =
         entry.recommendationSessionRevision != null &&
         entry.recommendationSessionRevision == currentSessionRevision;
@@ -943,6 +976,10 @@ class _MessageGroup extends StatelessWidget {
     final results = recommendation == null
         ? const <RecommendationResultItem>[]
         : [...recommendation.mainResults, ...recommendation.alternatives];
+    final displayed = switch (entry.recommendationPositions) {
+      final positions? => [for (final position in positions) results[position]],
+      null => results.take(assistantRecommendationDisplayLimit),
+    };
     return Padding(
       padding: const EdgeInsets.only(top: 16),
       child: Column(
@@ -1007,7 +1044,7 @@ class _MessageGroup extends StatelessWidget {
             ),
           if (results.isNotEmpty) ...[
             const SizedBox(height: 10),
-            ...results.take(assistantRecommendationDisplayLimit).map((item) {
+            ...displayed.map((item) {
               final explanationContext = RecommendationExplanationContext(
                 item,
                 effectiveContext: recommendation?.explanationContext,
@@ -1026,6 +1063,33 @@ class _MessageGroup extends StatelessWidget {
                       recommendation?.counts.eligible == 1 &&
                       item.topsisRank == 1,
                   onTap: () => onRestaurantTap(item, explanationContext),
+                ),
+              );
+            }),
+          ],
+          if (entry.answerCards.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            ...entry.answerCards.map((card) {
+              final explanationContext = RecommendationExplanationContext(
+                card.item,
+                effectiveContext: card.segment.response.explanationContext,
+              );
+              return Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: _RecommendationCard(
+                  item: card.item,
+                  distanceFromUserKm: card.distanceFromUserKm,
+                  groupAction: _groupAction(
+                    card.item.restaurant.placeId,
+                    card.item.restaurant.name,
+                    card.provenance ?? card.segment.provenance,
+                  ),
+                  explanationContext: explanationContext,
+                  singleCandidate:
+                      card.segment.items.length == 1 &&
+                      card.segment.response.counts.eligible == 1 &&
+                      card.item.topsisRank == 1,
+                  onTap: () => onRestaurantTap(card.item, explanationContext),
                 ),
               );
             }),
@@ -1285,11 +1349,16 @@ class _RecommendationCard extends StatelessWidget {
     required this.onTap,
     required this.singleCandidate,
     this.groupAction,
+    this.distanceFromUserKm,
   });
   final RecommendationResultItem item;
   final RecommendationExplanationContext explanationContext;
   final bool singleCandidate;
   final Widget? groupAction;
+
+  /// Shown instead of the search distance when an answer measured from the
+  /// user, so the card and the answer agree.
+  final double? distanceFromUserKm;
   final VoidCallback onTap;
 
   @override
@@ -1303,7 +1372,9 @@ class _RecommendationCard extends StatelessWidget {
       name: restaurant.name ?? 'Unnamed restaurant',
       details: [
         if (restaurant.rating != null) '⭐ ${restaurant.rating}',
-        if (item.distanceKm != null)
+        if (distanceFromUserKm case final km?)
+          '${km.toStringAsFixed(1)} km from you'
+        else if (item.distanceKm != null)
           '${item.distanceKm!.toStringAsFixed(1)} km',
         if (item.budgetGroup == 'alternative') 'Alternative',
       ],
@@ -1323,9 +1394,12 @@ class _RecommendationCard extends StatelessWidget {
           )
           .toList(growable: false),
       photoSource: restaurant.photoGoogleMapsUri,
-      footer: RecommendationTip(
-        text: formatRecommendationReasons(explanationContext).short,
-      ),
+      // The tip quotes the search distance, which would contradict this one.
+      footer: distanceFromUserKm != null
+          ? null
+          : RecommendationTip(
+              text: formatRecommendationReasons(explanationContext).short,
+            ),
     );
   }
 }
@@ -1527,7 +1601,7 @@ class _HistoricalRecommendationSectionState
               fontFamily: AppTheme.poppinsFont,
               fontSize: 12,
               color: AppTheme.brown,
-            )
+            ),
           ),
           style: OutlinedButton.styleFrom(
             foregroundColor: AppTheme.brown,

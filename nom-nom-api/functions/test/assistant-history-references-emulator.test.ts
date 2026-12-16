@@ -24,6 +24,7 @@ import {
 } from "../src/assistant/recommendation-reference.js";
 import {cleanupExpiredAssistantSessions} from "../src/assistant/cleanup.js";
 import {readAssistantSelectionContext} from "../src/group-dining/assistant-selection-context.js";
+import {resolveAssistantProvenance} from "../src/group-dining/assistant-provenance.js";
 import {assistantSelectionContext} from "../src/group-dining/assistant-context.js";
 import {GooglePlacesPage, PlacesTransport} from "../src/recommendation/retrieval/contracts.js";
 
@@ -541,4 +542,71 @@ test("account deletion removes every message reference for the user", {skip}, as
   await db.recursiveDelete(userDoc);
   const after = await db.collectionGroup("assistantMessages").get();
   assert.ok(after.docs.every((doc) => !doc.ref.path.startsWith(`${userDoc.path}/`)));
+});
+
+test("more options save each batch on its own message, selectable for a group", {skip}, async () => {
+  const count = counters();
+  count.places.places = Array.from({length: 12}, (_, index) => ({
+    ...place(`batch-place-${String(index + 1).padStart(2, "0")}`), ...(index === 11 ? {rating: 5, userRatingCount: 1} : {})}));
+  const more = {...interpretation(), intent: "more"};
+  const dependencies = deps(enabled, count, {historyReferences: true, outputs: [
+    {...interpretation(), answerFocus: "highest_rating"}, {...more, followup: {count: 3}}, more]});
+  const {sessionId} = await enabled.create(owner, new Date());
+  const turn = async (message: string, expectedRevision: number) => orchestrateAssistantTurn(owner,
+    {action: "turn", sessionId, expectedRevision, message, origin, client: {}}, dependencies);
+  const first = await turn("Recommend food", 0);
+  assert.equal(first.status, "recommendation");
+  const searches = count.places.calls;
+  const second = await turn("show me more", 1);
+  const third = await turn("any others", 2);
+  assert.ok(second.status === "more_results" && third.status === "more_results");
+  if (second.status !== "more_results" || third.status !== "more_results") return;
+  assert.equal(count.places.calls, searches);
+
+  const session = await enabled.load(owner, sessionId);
+  assert.ok(session);
+  const reference = session.lastRecommendation;
+  assert.ok(isRecommendationReference(reference));
+  assert.equal(reference.mainPlaceIds.length, 12);
+  // The direct answer takes one of the first five places and never returns.
+  assert.ok(first.status === "recommendation" && first.display);
+  if (first.status !== "recommendation" || !first.display) return;
+  const firstShown = [...first.display.answer, ...first.display.list].sort((a, b) => a - b);
+  const answered = reference.mainPlaceIds.indexOf("batch-place-12");
+  assert.deepEqual(first.display.answer, [answered]);
+  assert.equal(second.more.mainPlaceIds.length, 3);
+  assert.equal(new Set([...firstShown, ...second.more.positions, ...third.more.positions]).size, 12);
+  assert.ok(![...second.more.positions, ...third.more.positions].includes(answered));
+
+  const loaded = await page(owner, sessionId, dependencies);
+  const batches = loaded.messages.filter((message) => message.responseKind === "recommendation");
+  assert.equal(batches.length, 3);
+  assert.deepEqual(batches[1].historicalRecommendation, {status: "available", generationId: reference.generationId,
+    mainPlaceIds: second.more.mainPlaceIds, alternativePlaceIds: [], mainRanks: second.more.positions.map((position) => position + 1), alternativeRanks: []});
+  assert.deepEqual(batches[0].historicalRecommendation, {status: "available", generationId: reference.generationId,
+    mainPlaceIds: firstShown.map((position) => reference.mainPlaceIds[position]), alternativePlaceIds: [],
+    mainRanks: firstShown.map((position) => position + 1), alternativeRanks: []});
+  assert.equal(batches[1].text, "More restaurant recommendations are ready.");
+
+  const chosen = second.recommendationReference;
+  assert.ok(chosen);
+  const select = (placeId: string) => db.runTransaction(async (tx) => resolveAssistantProvenance(tx,
+    await tx.get(db.doc(`users/${owner}/assistantSessions/${sessionId}`)),
+    {...chosen, placeId}, {historyReferences: true}, Date.now()));
+  assert.equal((await select(second.more.mainPlaceIds[0])).source, "historical");
+  await assert.rejects(select(reference.mainPlaceIds[0]));
+
+  const direct = first.recommendationReference;
+  assert.ok(direct);
+  assert.equal((await db.runTransaction(async (tx) => resolveAssistantProvenance(tx,
+    await tx.get(db.doc(`users/${owner}/assistantSessions/${sessionId}`)),
+    {...direct, placeId: "batch-place-12"}, {historyReferences: true}, Date.now()))).messageId, direct.messageId);
+
+  // A batch that does not match the stored list is refused whole.
+  await assert.rejects(enabled.commit(owner, sessionId, {expectedRevision: 3, state: session.state, lastRecommendation: reference,
+    userMessage: "x", assistantMessage: "x", responseKind: "recommendation", now: new Date(),
+    batch: {messageId: randomUUID(), generationId: reference.generationId, mainPlaceIds: ["forged-place"],
+      alternativePlaceIds: [], mainRanks: [1], alternativeRanks: []}}), AssistantSessionConflictError);
+  const stored = await db.collection(`users/${owner}/assistantSessions/${sessionId}/assistantMessages`).get();
+  assert.doesNotMatch(JSON.stringify([session, ...stored.docs.map((doc) => doc.data())]), /Synthetic|relativeCloseness|"rating"/);
 });

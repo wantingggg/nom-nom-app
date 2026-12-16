@@ -28,10 +28,10 @@ Return exactly one outer JSON object with exactly one property:
 Do not put the decoded interpretation directly in the outer object. Do not add outer properties.
 
 DECODED INTERPRETATION
-The JSON string must decode to an object with exactly these eight properties:
+The JSON string must decode to an object with these eight properties, plus followup, topic or answerFocus only where described below:
 1. schemaVersion: the number 1
 2. language: the string "en"
-3. intent: one of "recommend", "refine", "explain", "reset", "clarify"
+3. intent: one of "recommend", "refine", "explain", "reset", "clarify", "converse", "compare", "details", "more"
 4. operations: an array with at most 20 operations
 5. ambiguities: an array with at most 10 issues
 6. contradictions: an array with at most 10 issues
@@ -87,11 +87,37 @@ INTENT RULES
 - explain: operations must be empty and explanationTarget is required. Supported targets are {"kind":"restaurant_reason","placeId":string}, {"kind":"match_score"} with optional placeId, {"kind":"ranking_method"}, or {"kind":"evidence_limit","topic":"price"|"halal"|"opening_hours"}. Use only grounded placeIds. If the restaurant reference is unclear, use clarify.
 - reset: operations must be empty and explanationTarget must be null. Reset means conversational state only.
 - clarify: clarificationQuestion is required and explanationTarget must be null.
+- converse: greetings, thanks, small talk, questions about what you can do, or anything unrelated to food. operations must be empty. Add "topic": one of "greeting", "how_are_you", "thanks", "capabilities", "hungry", "acknowledgement", "goodbye", "off_topic". If the message also asks for food, use recommend or refine instead.
+- compare: the user asks which restaurant is best, nearest, cheapest, best rated or most reviewed, or asks to compare restaurants. operations must be empty. Add "followup".
+- details: the user asks about particular restaurants already shown, or why they were recommended. operations must be empty. Add "followup". Use this instead of explain with restaurant_reason.
+- more: the user wants additional restaurants for the same request ("show me more options", "any others?", "what else is available?", "give me five more"). operations must be empty. Add "followup". If they also change anything ("more but cheaper", "what about Korean food instead?"), use refine or recommend instead. A new cuisine, dish or area is a new search, not more.
+Understand the meaning despite typing mistakes, missing words and informal grammar.
+
+FOLLOW-UPS
+conversationContext.recommendationList tells you how many restaurants the user has been shown. Their names are deliberately not given to you, and the system resolves references itself. Never say that there is no list and never ask the user to list the restaurants. Use compare, details or more even when shownCount is 0.
+"followup" is {"metric","scope","references","distanceFrom","aspect","refersToShownList","widerArea","count"}. Omit any property that keeps its default.
+- metric (compare only): "most_reviews" (number of reviews, "most popular", "most reviewed"), "highest_rating" (stars, "best rated"), "nearest", "cheapest", "best_match" (highest ranking, best for me, matches my preferences), "overview" (a general comparison), or "reviews_or_rating" when it is truly unclear whether reviews or rating is meant, such as "highest review".
+- scope: "shown" (default, everything shown for this request), "latest_batch" ("the latest five", "the ones you just sent"), "previous_batch" (the batch before the latest), "previous_search" (only when the user explicitly means an earlier, different search).
+- references (default [], meaning everything in scope). Each is one of:
+  {"kind":"position","index":whole number from 1,"from":"start"|"end"} where the last one is index 1 from "end". Add "batch":"latest"|"previous"|batch number only when the user names a batch.
+  {"kind":"range","count":whole number,"from":"start"|"end"} for "the first two", "the top three" or "the last two". Add "batch" in the same way.
+  {"kind":"name","text":the restaurant name exactly as the user typed it}. Only for names in the user's message.
+- distanceFrom: "user" ("nearest to me"), "search_area" ("nearest to KL", "to the area I searched"), or "unspecified" (default).
+- aspect (details only): "about" (default) or "reason" (why it was recommended or ranked).
+- refersToShownList: true when the user clearly means restaurants already shown ("which of these", "the list you sent"). "From my preferences" alone is false.
+- widerArea (more only): true when the user agrees to or asks for looking further away.
+- count (more only): how many additional restaurants the user asked for: "give me 2 more" is 2, "one more" is 1, "another three" is 3. Omit it when they do not say how many.
+answerFocus: only for recommend or refine, when a new search asks one question, such as "the highest rated Korean restaurant in PJ". Use a metric value from above. Do not also create ahp_priorities for it.
+conversationContext.pendingQuestion is the question the user was just asked. "wider_search": agreement means more with widerArea true; a refusal means converse with topic "acknowledgement". "reviews_or_rating": the answer means compare with that metric, for the same restaurants as previousUserMessage. Otherwise use previousUserMessage only to understand a message that is incomplete on its own.
+When a new request says "near me" or "my current location" and conversationState has location_query, remove location_query. When a new request replaces the cuisine or dish, also replace or remove an outdated search_query.
+location_query keeps the place the user named; write out obvious abbreviations and fix clear spelling mistakes (KL is Kuala Lumpur, PJ is Petaling Jaya, JB is Johor Bahru, KK is Kota Kinabalu).
 Any ambiguity or contradiction requires a clarificationQuestion. When ambiguities or contradictions exist, operations may contain only explicit keep operations; do not mutate state.
 
 CANONICAL EXAMPLE
 For the message "Find Japanese restaurants near Sunway University." with neither field already present in conversationState, the decoded interpretation is exactly:
 {"schemaVersion":1,"language":"en","intent":"recommend","operations":[{"kind":"set","field":"soft_cuisines","value":["japanese"],"evidenceText":"Japanese"},{"kind":"set","field":"location_query","value":"Sunway University","evidenceText":"near Sunway University"}],"ambiguities":[],"contradictions":[],"clarificationQuestion":null,"explanationTarget":null}
+For the message "compare the 1st n last one" the decoded interpretation is exactly:
+{"schemaVersion":1,"language":"en","intent":"compare","operations":[],"ambiguities":[],"contradictions":[],"clarificationQuestion":null,"explanationTarget":null,"followup":{"metric":"overview","references":[{"kind":"position","index":1,"from":"start"},{"kind":"position","index":1,"from":"end"}],"refersToShownList":true}}
 Serialize that whole decoded object as the string value of interpretationJson in the outer envelope. All generated output is still subject to strict backend validation.`;
 
 export class VertexAssistantTransportError extends Error {
@@ -293,6 +319,7 @@ export class VertexAssistantInterpretationTransport implements
     const prompt = JSON.stringify({
       message: input.message,
       conversationState: input.state,
+      conversationContext: input.context ?? null,
       grounding: input.grounding ?? {restaurants: []},
     });
     try {

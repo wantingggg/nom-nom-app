@@ -108,7 +108,50 @@ export interface AssistantSessionCommit {
   assistantMessage: string;
   responseKind: string;
   followupReference?: StoredFollowupReference;
+  /**
+   * "More options": the part of the current reference this turn shows, saved
+   * on its own message like any recommendation. Checked against the stored
+   * reference in the transaction; Place IDs and positions only.
+   */
+  batch?: AssistantBatchCommit;
+  /** The part of a new reference shown first, when not its first five. */
+  shownRanks?: StoredRanks;
   now: Date;
+}
+
+export interface AssistantBatchCommit {
+  messageId: string;
+  generationId: string;
+  mainPlaceIds: string[];
+  alternativePlaceIds: string[];
+  mainRanks: number[];
+  alternativeRanks: number[];
+}
+
+/** 1-based places within the original main and alternative groups. */
+export interface StoredRanks {
+  main: number[];
+  alternative: number[];
+}
+
+/** Stored ranks, or undefined when missing or malformed. */
+export function storedRanks(value: unknown): StoredRanks | undefined {
+  const ranks = value as {main?: unknown; alternative?: unknown} | null | undefined;
+  const valid = (list: unknown): list is number[] => Array.isArray(list) && list.every((rank, index) =>
+    Number.isSafeInteger(rank) && rank >= 1 && rank <= 100 && (index === 0 || rank > list[index - 1]));
+  return typeof ranks === "object" && ranks !== null && valid(ranks.main) && valid(ranks.alternative) ?
+    {main: [...ranks.main], alternative: [...ranks.alternative]} : undefined;
+}
+
+function matchesReference(batch: AssistantBatchCommit, stored: unknown): boolean {
+  const matches = (ids: string[], ranks: number[], part: string[]) =>
+    ranks.length === part.length && part.every((id, index) => ids[ranks[index] - 1] === id);
+  return isRecommendationReference(stored) && stored.generationId === batch.generationId &&
+    stored.messageId !== batch.messageId &&
+    batch.mainPlaceIds.length + batch.alternativePlaceIds.length > 0 &&
+    storedRanks({main: batch.mainRanks, alternative: batch.alternativeRanks}) !== undefined &&
+    matches(stored.mainPlaceIds, batch.mainRanks, batch.mainPlaceIds) &&
+    matches(stored.alternativePlaceIds, batch.alternativeRanks, batch.alternativePlaceIds);
 }
 
 export interface AssistantSessionRepository {
@@ -190,6 +233,10 @@ export interface AssistantHistoryMessage {
   recommendationGenerationId?: string;
   /** Phase 3F ID-only references; present only when well-formed on a recommendation message. */
   recommendationPlaces?: HistoricalRecommendationPlaces;
+  /** On "more options" messages: the original ranks of their places. */
+  recommendationRanks?: StoredRanks;
+  /** On a full list: the ranks it showed first, when not its first five. */
+  recommendationShown?: StoredRanks;
 }
 
 /** A message read by id, with its sequencing position when it has one. */
@@ -215,6 +262,8 @@ export interface AssistantHistoryPage {
 /** Maps an already validated message document; same public fields as loadMessages. */
 function historyMessage(doc: RawHistoryDoc): AssistantHistoryMessage {
   const data = doc.data;
+  const ranks = storedRanks(data.recommendationRanks);
+  const shown = storedRanks(data.recommendationShown);
   return {
     role: data.role as "user" | "assistant",
     text: data.text as string,
@@ -231,7 +280,9 @@ function historyMessage(doc: RawHistoryDoc): AssistantHistoryMessage {
       isHistoricalRecommendationPlaces(data.recommendationPlaces) ?
       {recommendationPlaces: {version: 1, generationId: data.recommendationPlaces.generationId,
         mainPlaceIds: [...data.recommendationPlaces.mainPlaceIds],
-        alternativePlaceIds: [...data.recommendationPlaces.alternativePlaceIds]}} : {}),
+        alternativePlaceIds: [...data.recommendationPlaces.alternativePlaceIds]},
+      ...(ranks === undefined ? {} : {recommendationRanks: ranks}),
+      ...(shown === undefined ? {} : {recommendationShown: shown})} : {}),
   };
 }
 
@@ -495,11 +546,18 @@ export class FirestoreAssistantSessionRepository implements
            ![...current.lastRecommendation.mainPlaceIds, ...current.lastRecommendation.alternativePlaceIds].includes(value.followupReference.placeId))) {
         throw new AssistantSessionConflictError("The recommendation reference changed.");
       }
+      const batch = value.batch;
+      if (batch !== undefined && (value.responseKind !== "recommendation" ||
+          !matchesReference(batch, current.lastRecommendation) ||
+          reference?.generationId !== batch.generationId)) {
+        throw new AssistantSessionConflictError("The recommendation reference changed.");
+      }
       const isNewReference = reference && (!isRecommendationReference(current.lastRecommendation) ||
         current.lastRecommendation.generationId !== reference.generationId);
       const assistantMessageRef = isNewReference ?
         sessionRef.collection("assistantMessages").doc(reference.messageId) :
-        sessionRef.collection("assistantMessages").doc();
+        batch ? sessionRef.collection("assistantMessages").doc(batch.messageId) :
+          sessionRef.collection("assistantMessages").doc();
       const next: AssistantSessionRecord = {
         ...current,
         ...(!current.title && current.revision === 0 ? {title: value.userMessage.trim().replace(/\s+/g, " ").slice(0, 60)} : {}),
@@ -538,7 +596,14 @@ export class FirestoreAssistantSessionRepository implements
         // Same transaction, same server-created reference: never client-supplied IDs.
         ...(isNewReference && this.options.historyReferences === true &&
           (value.responseKind === "recommendation" || value.responseKind === "no_results") ?
-          {recommendationPlaces: historicalPlacesFrom(reference)} : {}),
+          {recommendationPlaces: historicalPlacesFrom(reference),
+            ...(value.shownRanks ? {recommendationShown: value.shownRanks} : {})} : {}),
+        ...(batch ? {recommendationGenerationId: batch.generationId} : {}),
+        ...(batch && this.options.historyReferences === true ? {
+          recommendationPlaces: {version: 1, generationId: batch.generationId,
+            mainPlaceIds: [...batch.mainPlaceIds], alternativePlaceIds: [...batch.alternativePlaceIds]},
+          recommendationRanks: {main: batch.mainRanks, alternative: batch.alternativeRanks},
+        } : {}),
         ...(value.followupReference ? {followupReference: value.followupReference} : {}),
         order: 1,
         createdAt: value.now,

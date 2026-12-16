@@ -13,6 +13,10 @@ import {
   validateRecommendationCallableRequest,
 } from "../recommendation/index.js";
 import {
+  AssistantClientContext,
+  AssistantConversationContext,
+  AssistantConversationState,
+  AssistantFollowup,
   AssistantGroundedExplanation,
   AssistantPagedMessage,
   AssistantSessionRecord,
@@ -24,12 +28,18 @@ import {
 } from "./contracts.js";
 import {
   AssistantConversationConflictError,
+  cloneState,
+  conversationChatbotPreferences,
+  interpreterState,
   reduceAssistantConversation,
 } from "./reducer.js";
+import {conversationReplies, smallTalkTopic} from "./conversation-replies.js";
+import {compareWithFreshDetails, earlierSegments, firstDisplay, firstShown, groupRanks, ListSegment, nextBatch, referencePlaceIds, resolveReferences, shownEntries, shownListFor} from "./shown-list.js";
 import {NamedLocationResolver} from "./location-resolver.js";
 import {
   AssistantHistoryMessage,
   AssistantHistoryPage,
+  AssistantSessionCommit,
   AssistantSessionConflictError,
   AssistantSessionNotFoundError,
   AssistantSessionRepository,
@@ -46,8 +56,9 @@ import {
 } from "./validation.js";
 import {VertexAssistantTransportError} from "./vertex-transport.js";
 import {safeHistoryText, safeStoredRecommendation} from "./stored-safety.js";
-import {createRecommendationReference, isRecommendationReference} from "./recommendation-reference.js";
-import {answerHistoryQuestion, CurrentPlace, currentPlaceFacts, HistoryDependencies, parseHistoryQuestion} from "./history-followup.js";
+import {createRecommendationReference, isRecommendationReference, RecommendationReference} from "./recommendation-reference.js";
+import {answerHistoryQuestion, CurrentPlace, currentPlaceFacts, directHistoryTarget, HistoryDependencies} from "./history-followup.js";
+import {randomUUID} from "node:crypto";
 import {olderCursorAfter, planHistoryPage} from "./history-pages.js";
 
 type JsonObject = Record<string, unknown>;
@@ -120,6 +131,7 @@ interface ValidatedTurnRequest {
   expectedRevision: number;
   message: string;
   origin?: SearchOrigin;
+  client?: AssistantClientContext;
 }
 
 function object(value: unknown, field: string): JsonObject {
@@ -149,6 +161,37 @@ function sessionId(value: unknown): string {
     throw new AssistantRequestValidationError("sessionId is invalid.");
   }
   return value;
+}
+
+function searchOrigin(value: unknown): SearchOrigin {
+  try {
+    return validateRecommendationCallableRequest({mode: "ai", origin: value}).origin;
+  } catch (error) {
+    throw new AssistantRequestValidationError(
+      error instanceof Error ? error.message : "origin is invalid.",
+    );
+  }
+}
+
+function clientContext(value: unknown): AssistantClientContext {
+  const raw = object(value, "client");
+  strictKeys(raw, ["generationId", "searchOrigin", "currentLocation"]);
+  if (raw.generationId !== undefined && (typeof raw.generationId !== "string" ||
+      !/^[A-Za-z0-9_-]{5,100}$/.test(raw.generationId))) {
+    throw new AssistantRequestValidationError("client.generationId is invalid.");
+  }
+  let currentLocation: AssistantClientContext["currentLocation"];
+  if (raw.currentLocation !== undefined) {
+    const point = object(raw.currentLocation, "client.currentLocation");
+    strictKeys(point, ["latitude", "longitude"]);
+    const {latitude, longitude} = searchOrigin({source: "gps", ...point});
+    currentLocation = {latitude, longitude};
+  }
+  return {
+    ...(raw.generationId === undefined ? {} : {generationId: raw.generationId as string}),
+    ...(raw.searchOrigin === undefined ? {} : {searchOrigin: searchOrigin(raw.searchOrigin)}),
+    ...(currentLocation === undefined ? {} : {currentLocation}),
+  };
 }
 
 /** Strictly validates the public assistant callable payload. */
@@ -203,7 +246,7 @@ export function validateAssistantTurnRequest(value: unknown): AssistantTurnReque
     throw new AssistantRequestValidationError("action is unsupported.");
   }
   strictKeys(raw, [
-    "action", "sessionId", "expectedRevision", "message", "origin",
+    "action", "sessionId", "expectedRevision", "message", "origin", "client",
   ]);
   if (typeof raw.expectedRevision !== "number" ||
       !Number.isInteger(raw.expectedRevision) || raw.expectedRevision < 0) {
@@ -217,25 +260,14 @@ export function validateAssistantTurnRequest(value: unknown): AssistantTurnReque
       "message must contain between 1 and 1000 characters.",
     );
   }
-  let origin: SearchOrigin | undefined;
-  if (raw.origin !== undefined) {
-    try {
-      origin = validateRecommendationCallableRequest({
-        mode: "ai",
-        origin: raw.origin,
-      }).origin;
-    } catch (error) {
-      throw new AssistantRequestValidationError(
-        error instanceof Error ? error.message : "origin is invalid.",
-      );
-    }
-  }
+  const origin = raw.origin === undefined ? undefined : searchOrigin(raw.origin);
   return {
     action: "turn",
     sessionId: sessionId(raw.sessionId),
     expectedRevision: raw.expectedRevision,
     message: raw.message.trim(),
     ...(origin === undefined ? {} : {origin}),
+    ...(raw.client === undefined ? {} : {client: clientContext(raw.client)}),
   } as ValidatedTurnRequest;
 }
 
@@ -342,6 +374,7 @@ async function interpretWithDeadline(
   dependencies: AssistantOrchestratorDependencies,
   message: string,
   session: AssistantSessionRecord,
+  context: AssistantConversationContext,
 ) {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -349,9 +382,11 @@ async function interpretWithDeadline(
     return await Promise.race([
       interpretAssistantMessage(dependencies.transport, {
         message,
-        state: session.state,
+        state: interpreterState(session.state),
         language: "en",
+        // Never restaurant names or Place IDs; references resolve locally.
         grounding: {restaurants: []},
+        context,
         signal: controller.signal,
       }, dependencies.onInterpretationValidationFailure),
       new Promise<never>((_, reject) => {
@@ -369,6 +404,8 @@ async function interpretWithDeadline(
   }
 }
 
+const followupReviewed = "Earlier recommendations were reviewed.";
+
 function assistantMessage(response: AssistantTurnResponse): string {
   switch (response.status) {
     case "clarification": return "More information was requested.";
@@ -384,6 +421,8 @@ function assistantMessage(response: AssistantTurnResponse): string {
     case "session_loaded": return "Chat loaded.";
     case "message_page": return "Messages loaded.";
     case "session_deleted": return "Chat deleted.";
+    case "followup": return followupReviewed;
+    case "more_results": return "More restaurant recommendations are ready.";
   }
 }
 
@@ -468,8 +507,8 @@ function isRecommendationMessage(message: RestorableMessage, messageId: string |
  * recommendation message that the explanation recorded.
  */
 async function restoreHistoryMessage(message: RestorableMessage, prompt: string, group: RestorableMessage | undefined, context: RestoreContext): Promise<AssistantSessionMessage> {
-  const {followupReference, messageId, recommendationGenerationId, recommendationPlaces, ...base} = message;
-  void messageId; void recommendationGenerationId; void recommendationPlaces;
+  const {followupReference, messageId, recommendationGenerationId, recommendationPlaces, recommendationRanks, recommendationShown, ...base} = message;
+  void messageId; void recommendationGenerationId; void recommendationPlaces; void recommendationRanks; void recommendationShown;
   const text = safeHistoryText(message.role, message.text);
   if (message.role !== "assistant" || message.responseKind !== "explanation") {
     return {...base, text, createdAt: message.createdAt.toISOString()};
@@ -550,11 +589,17 @@ function recommendationFor(entry: PageEntry, inPage: Map<string, PageEntry>, fet
  */
 function historicalRecommendation(message: AssistantHistoryMessage): NonNullable<AssistantPagedMessage["historicalRecommendation"]> {
   const places = message.recommendationPlaces;
-  return places !== undefined && message.recommendationGenerationId !== undefined &&
-    places.generationId === message.recommendationGenerationId ?
-    {status: "available", generationId: places.generationId,
-      mainPlaceIds: [...places.mainPlaceIds], alternativePlaceIds: [...places.alternativePlaceIds]} :
-    {status: "unavailable"};
+  if (places === undefined || message.recommendationGenerationId === undefined ||
+      places.generationId !== message.recommendationGenerationId) return {status: "unavailable"};
+  // A full list that did not show its first five returns only what it showed.
+  const shown = message.recommendationShown;
+  const pick = (ids: string[], ranks: number[] | undefined) => ranks === undefined ? [...ids] :
+    ranks.flatMap((rank) => ids[rank - 1] ?? []);
+  const ranks = shown ?? message.recommendationRanks;
+  return {status: "available", generationId: places.generationId,
+    mainPlaceIds: pick(places.mainPlaceIds, shown?.main),
+    alternativePlaceIds: pick(places.alternativePlaceIds, shown?.alternative),
+    ...(ranks ? {mainRanks: ranks.main, alternativeRanks: ranks.alternative} : {})};
 }
 
 async function loadMessagePage(
@@ -607,6 +652,42 @@ async function loadMessagePage(
     ...(page.complete ? {} : {historyIncomplete: page.issues.some((issue) => issue.reason === "legacy_limit_exceeded") ?
       "legacy_limit_exceeded" as const : "invalid_records" as const}),
     ...(stored ? {lastRecommendation: stored.recommendation, ...(stored.refreshRequired ? {recommendationRefreshRequired: true} : {})} : {}),
+  };
+}
+
+const reviewsOrRatingQuestion = "Do you mean the one with the most reviews, or the one with the highest rating?";
+const emptySearchQuestion = "Your last search didn't find any restaurants, so there's no list to use. Would you like to change the cuisine, budget or area?";
+
+/** The user asks about their own position, so a named area no longer applies. */
+const nearUserPattern = /\b(?:near(?:by|er|est)?|close(?:r|st)?|around|beside)(?: to)? (?:me|my (?:current )?(?:location|place|position))\b|\b(?:my current location|where i am)\b/i;
+
+/** Facts for the interpreter; a missing previous message never fails a turn. */
+async function conversationContext(
+  userId: string,
+  session: AssistantSessionRecord,
+  reference: RecommendationReference | null,
+  dependencies: AssistantOrchestratorDependencies,
+): Promise<AssistantConversationContext> {
+  let previousUserMessage: string | null = null;
+  if (session.revision > 0) {
+    try {
+      const page = await dependencies.sessions.loadTurnRange(
+        userId, session.sessionId, session.revision, session.revision);
+      previousUserMessage = page.turns[0]?.messages[0].text.slice(0, 300) ?? null;
+    } catch (_) {
+      previousUserMessage = null;
+    }
+  }
+  const list = reference === null ? null : shownListFor(reference, session.state);
+  const segments = list === null ? [] : [...list.previous ?? [], list];
+  return {
+    recommendationList: {
+      shownCount: segments.reduce((sum, item) => sum + item.shown.length, 0),
+      batchCount: segments.reduce((sum, item) => sum + item.batchSizes.length, 0),
+      lastSearchWasEmpty: reference !== null && referencePlaceIds(reference).length === 0,
+    },
+    previousUserMessage,
+    pendingQuestion: session.state.pending ?? null,
   };
 }
 
@@ -692,65 +773,304 @@ export async function orchestrateAssistantTurn(
         "The conversation was updated by another request.",
       );
     }
-    const historyTarget = parseHistoryQuestion(request.message);
-    if (historyTarget !== null &&
-        !isRecommendationReference(loadedSession.lastRecommendation)) {
-      const body: SessionTurnResponseBody = {
-        status: "clarification",
-        question: "I can't safely identify that earlier recommendation. Please ask for new recommendations.",
-        issues: [],
-      };
-      const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
+    const reference = isRecommendationReference(loadedSession.lastRecommendation) ?
+      loadedSession.lastRecommendation : null;
+    const client = (request as ValidatedTurnRequest).client;
+    /** Saves the turn and answers it; a pending question lasts one turn. */
+    const finish = async (
+      body: SessionTurnResponseBody,
+      saved: Partial<Pick<AssistantSessionCommit, "state" | "assistantMessage" | "responseKind" |
+        "followupReference" | "batch" | "shownRanks">> & {
+          pending?: AssistantConversationState["pending"];
+          newReference?: RecommendationReference;
+        } = {},
+    ): Promise<AssistantTurnResponse> => {
+      const {pending, newReference, ...rest} = saved;
+      const state = cloneState(rest.state ?? session.state);
       const committed = await dependencies.sessions.commit(userId, session.sessionId, {
-        expectedRevision: request.expectedRevision, state: session.state,
-        lastRecommendation: null, userMessage: request.message,
-        assistantMessage: assistantMessage(provisional), responseKind: provisional.status, now,
+        expectedRevision: request.expectedRevision,
+        lastRecommendation: newReference ?? reference, userMessage: request.message,
+        assistantMessage: assistantMessage({...body, session: summary(session)} as AssistantTurnResponse),
+        responseKind: body.status, now, ...rest,
+        state: {...state, ...(pending === undefined ? {} : {pending})},
       });
       return {...body, session: summary(committed)} as AssistantTurnResponse;
-    }
-    if (historyTarget !== null && dependencies.history !== undefined &&
-        isRecommendationReference(loadedSession.lastRecommendation)) {
+    };
+    const ask = (question: string, pending?: AssistantConversationState["pending"]) =>
+      finish({status: "clarification", question, issues: []}, {pending});
+    const say = (text: string) => finish(
+      {status: "clarification", question: text, issues: []}, {assistantMessage: text},
+    );
+
+    /** Everything shown for this search, as stored Place IDs in order. */
+    const shownSegments = async (): Promise<{segments: ListSegment[]; complete: boolean}> => {
+      if (reference === null || list === null) return {segments: [], complete: true};
+      const earlier = list.previous ?? [];
+      const stored = earlier.length === 0 ? new Map<string, AssistantStoredMessage>() :
+        await dependencies.sessions.loadMessagesByIds(userId, session.sessionId, earlier.map((item) => item.messageId));
+      const segments = earlier.flatMap((item): ListSegment[] => {
+        const places = stored.get(item.messageId)?.message.recommendationPlaces;
+        if (places?.generationId !== item.generationId) return [];
+        const ids = [...places.mainPlaceIds, ...places.alternativePlaceIds];
+        return item.shown.every((position) => position < ids.length) ? [{generationId: item.generationId,
+          placeIds: item.shown.map((position) => ids[position]), batchSizes: item.batchSizes}] : [];
+      });
+      return {complete: segments.length === earlier.length, segments: [...segments,
+        {generationId: reference.generationId, batchSizes: list.batchSizes,
+          placeIds: list.shown.map((position) => referencePlaceIds(reference)[position])}]};
+    };
+    /** One restaurant of the shown list, from current details only. */
+    const answerFromFreshDetails = async (target: {ordinal: number} | {name: string; intentAmbiguous?: boolean}): Promise<AssistantTurnResponse> => {
+      if (reference === null || dependencies.history === undefined) {
+        return await ask("I can't load those restaurant details right now. Please ask for new recommendations.");
+      }
       const profileHalal = await halalPreference(userId, dependencies);
-      const result = await answerHistoryQuestion(loadedSession.lastRecommendation,
-        historyTarget, dependencies.history, now);
-      const ambiguous = "name" in historyTarget && historyTarget.intentAmbiguous === true;
-      const currentExplanation = result.place && !ambiguous ?
-        currentFollowupExplanation(result, request.message,
-          profileHalal || session.state.hard.halalRequired === true || /\bhalal\b/i.test(request.message)) : null;
-      const body: SessionTurnResponseBody = result.place === undefined ? {
-        status: "clarification", question: result.problem ?? "Which restaurant do you mean?", issues: [],
-      } : ambiguous ? {
-        status: "clarification",
-        question: "Would you like current details about that previous restaurant, or new recommendations? Please include the restaurant name.",
-        issues: [],
-      } : currentExplanation === null ? {
-        status: "clarification", question: result.problem ?? "Which restaurant do you mean?", issues: [],
-      } : {
-        status: "explanation",
-        explanation: currentExplanation,
-      };
-      const provisional = {...body, session: summary({...session, revision: session.revision + 1})} as AssistantTurnResponse;
-      const committed = await dependencies.sessions.commit(userId, session.sessionId, {
-        expectedRevision: request.expectedRevision, state: session.state,
-        lastRecommendation: loadedSession.lastRecommendation, userMessage: request.message,
-        assistantMessage: assistantMessage(provisional), responseKind: provisional.status, now,
-        ...(body.status === "explanation" && result.place ? {followupReference: {
-          placeId: result.place.id, generationId: loadedSession.lastRecommendation.generationId,
-          recommendationMessageId: loadedSession.lastRecommendation.messageId,
-        }} : {}),
-      });
-      return {...body, session: summary(committed)} as AssistantTurnResponse;
+      const {segments} = await shownSegments();
+      const shown: RecommendationReference = {...reference, alternativePlaceIds: [],
+        mainPlaceIds: [...new Set(segments.flatMap((segment) => segment.placeIds))]};
+      const result = await answerHistoryQuestion(shown, target, dependencies.history, now);
+      const explanation = result.place ? currentFollowupExplanation(result, request.message,
+        profileHalal || session.state.hard.halalRequired === true || /\bhalal\b/i.test(request.message)) : null;
+      if (explanation === null || result.place === undefined) {
+        return await ask(result.problem ?? "Which restaurant do you mean?");
+      }
+      // History can rebuild the answer only for the current reference.
+      return referencePlaceIds(reference).includes(result.place.id) ?
+        await finish({status: "explanation", explanation}, {followupReference: {
+          placeId: result.place.id, generationId: reference.generationId,
+          recommendationMessageId: reference.messageId,
+        }}) : await finish({status: "explanation", explanation},
+          {assistantMessage: followupReviewed, responseKind: "followup"});
+    };
+
+    const topic = smallTalkTopic(request.message, session.state.pending !== undefined);
+    if (topic !== null) return await say(conversationReplies[topic]);
+
+    const list = reference === null ? null : shownListFor(reference, session.state);
+    /** The app still holds the details of exactly this list. */
+    const isLive = reference !== null && client?.generationId === reference.generationId;
+    const historyTarget = directHistoryTarget(request.message);
+    if (historyTarget !== null && reference === null) {
+      return await ask("I can't safely identify that earlier recommendation. Please ask for new recommendations.");
     }
+    if (historyTarget !== null && reference !== null && list !== null &&
+        (dependencies.history !== undefined || isLive)) {
+      const halal = /\bhalal\b/i.test(request.message);
+      if (isLive && !halal && "ordinal" in historyTarget) {
+        return await finish({status: "followup", followup: {
+          intent: "details", metric: null, scope: "shown",
+          references: [{kind: "position", index: historyTarget.ordinal, from: "start"}],
+          distanceFrom: "unspecified",
+          aspect: /\b(why|rank|match|score)\b/i.test(request.message) ? "reason" : "about",
+          refersToShownList: true, widerArea: false,
+        }});
+      }
+      if (dependencies.history !== undefined) {
+        return await answerFromFreshDetails(historyTarget);
+      }
+    }
+
+    const context = await conversationContext(userId, session, reference, dependencies);
     const loadedProfile = await dependencies.recommendation.loadProfile(userId);
     const profile = parseSavedProfilePreferences(loadedProfile);
+
+    /** Resolves the origin and runs the unchanged recommendation engine once. */
+    const search = async (
+      state: AssistantConversationState,
+      chatbot: ReturnType<typeof conversationChatbotPreferences>,
+      options: {origin?: SearchOrigin; continuation?: RecommendationOrchestratorDependencies["continuation"]} = {},
+    ): Promise<{clarification: SessionTurnResponseBody} | {recommendation: PublicRecommendationResponse}> => {
+      let effectiveOrigin = options.origin ?? request.origin as SearchOrigin | undefined;
+      if (options.origin === undefined && state.locationQuery !== undefined) {
+        const resolved = await resolveLocationWithDeadline(state.locationQuery, dependencies);
+        if (resolved.status !== "resolved") {
+          return {clarification: {
+            status: "clarification",
+            question: resolved.status === "ambiguous" ?
+              `I found more than one match for ${state.locationQuery}. Which area do you mean?` :
+              `I could not confirm ${state.locationQuery} in Malaysia. Which nearby area should I use?`,
+            issues: [{
+              code: resolved.status === "ambiguous" ?
+                "ambiguous_location" : "location_not_found",
+              message: "The named search location could not be resolved uniquely.",
+              fields: ["location_query"],
+            }],
+          }};
+        }
+        effectiveOrigin = resolved.origin;
+      }
+      if (effectiveOrigin === undefined) {
+        throw new AssistantRequestValidationError("A valid search origin is required.");
+      }
+      const internal = await orchestrateRecommendation(userId, {
+        mode: "ai",
+        origin: effectiveOrigin,
+        chatbot,
+        ...(state.searchQuery === undefined ? {} : {searchQuery: state.searchQuery}),
+      }, {
+        ...dependencies.recommendation,
+        loadProfile: async () => loadedProfile,
+        ...(options.continuation === undefined ? {} : {continuation: options.continuation}),
+      });
+      return {recommendation: toPublicRecommendationResponse(internal, true)};
+    };
+
+    /** More options: the rest of this list first, then one further search. */
+    const moreOptions = async (widerArea: boolean, requested?: number): Promise<AssistantTurnResponse | "search"> => {
+      if (reference === null || list === null) return "search";
+      const ids = referencePlaceIds(reference);
+      if (ids.length === 0) return await ask(emptySearchQuestion);
+      if (client === undefined) {
+        // Apps from before this feature cannot show a further batch.
+        return await ask("I can't show more from this list in this version of the app. Please update it, or ask me for a different cuisine or area.");
+      }
+      const next = widerArea ? null : nextBatch(reference, list.shown, requested);
+      if (next !== null) {
+        const messageId = randomUUID();
+        const {positions, ...batch} = next;
+        return await finish({
+          status: "more_results", more: next,
+          ...(dependencies.historyReferences === true ?
+            {recommendationReference: {messageId, generationId: next.generationId}} : {}),
+        }, {
+          responseKind: "recommendation",
+          batch: {messageId, ...batch},
+          state: {...session.state, shownList: {...list,
+            shown: [...list.shown, ...positions], batchSizes: [...list.batchSizes, positions.length]}},
+        });
+      }
+      const limitKm = session.state.hard.maxDistanceKm;
+      const radiusKm = Math.max(5, session.state.soft.preferredDistanceKm ?? profile.preferredDistanceKm ?? 0);
+      const widerKm = Math.min(50, radiusKm * 2);
+      const exhausted = (note: string) => limitKm !== undefined ?
+        {question: `${note} I kept to your ${limitKm} km limit. You can change the distance, cuisine, budget or area if you'd like more.`} :
+        widerKm <= radiusKm ? {question: `${note} You can change the cuisine, budget or area if you'd like more.`} :
+          {question: `${note} Your preferences are unchanged. Would you like me to look further away, up to about ${widerKm} km? You can also change the cuisine, budget or area.`,
+            pending: "wider_search" as const};
+      if (widerArea && limitKm !== undefined) {
+        return await ask(`Your maximum distance is ${limitKm} km. What new maximum should I use?`);
+      }
+      if (widerArea && widerKm <= radiusKm) {
+        return await ask("I'm already searching as far as I can. You can change the cuisine, budget or area if you'd like more.");
+      }
+      if (!widerArea && list.extraSearchUsed === true) {
+        const {question, pending} = exhausted("I've shown you everything I could find for this search.");
+        return await ask(question, pending);
+      }
+      const liveOrigin = isLive ? client.searchOrigin : undefined;
+      if (liveOrigin === undefined && request.origin === undefined && session.state.locationQuery === undefined) {
+        return await ask("Which location should I search around?");
+      }
+      const state = cloneState(session.state);
+      if (widerArea) state.soft.preferredDistanceKm = widerKm;
+      const shownIds = (await shownSegments()).segments.flatMap((segment) => segment.placeIds);
+      const found = await search(state, conversationChatbotPreferences(state), {
+        origin: liveOrigin,
+        continuation: {
+          // Hidden places may return only when the user widened the area early.
+          excludePlaceIds: [...new Set([...shownIds, ...(widerArea ? [] : ids)])],
+          additional: !widerArea,
+        },
+      });
+      if ("clarification" in found) return await finish(found.clarification);
+      const recommendation = found.recommendation;
+      const newReference = createRecommendationReference(recommendation);
+      const used = {...list, extraSearchUsed: true as const};
+      if (newReference === null || recommendation.error !== null || referencePlaceIds(newReference).length === 0) {
+        const {question, pending} = widerArea ?
+          {question: `I looked up to about ${widerKm} km away and found nothing new that fits your preferences. You can change the cuisine, budget or area if you'd like more.`, pending: undefined} :
+          exhausted("I searched again and found nothing new that fits your preferences.");
+        return await finish({status: "clarification", question, issues: []},
+          {state: {...session.state, shownList: used}, pending});
+      }
+      const display = requested === undefined ? undefined : firstDisplay(recommendation, undefined, requested);
+      state.shownList = {...firstShown(newReference, display), extraSearchUsed: true,
+        previous: earlierSegments(reference, list)};
+      const committed = await finish({
+        status: "recommendation", recommendation, notices: [],
+        additionalSearch: widerArea ? "wider_area" : "same_area",
+        ...(display === undefined ? {} : {display}),
+        ...(dependencies.historyReferences === true ? {recommendationReference: {
+          messageId: newReference.messageId, generationId: newReference.generationId}} : {}),
+      }, {state, newReference, ...(display === undefined ? {} : {shownRanks: groupRanks(newReference, state.shownList.shown)})});
+      return committed;
+    };
+
+    const answerFollowup = async (
+      intent: string, asked: AssistantFollowup,
+    ): Promise<AssistantTurnResponse | "search"> => {
+      if (intent === "more") return await moreOptions(asked.widerArea, asked.count);
+      if (asked.metric === "reviews_or_rating") {
+        return await ask(reviewsOrRatingQuestion, "reviews_or_rating");
+      }
+      if (reference === null) {
+        return intent === "compare" && !asked.refersToShownList &&
+          asked.references.length === 0 && asked.scope === "shown" ? "search" :
+          await ask("I don't have a restaurant list from this chat to look at. Would you like me to find some restaurants?");
+      }
+      const kind = intent === "compare" ? "compare" as const : "details" as const;
+      const empty = referencePlaceIds(reference).length === 0;
+      if (isLive || (client !== undefined && asked.scope === "previous_search")) {
+        return await finish({status: "followup", followup: {...asked, intent: kind}});
+      }
+      if (empty) return await ask(emptySearchQuestion);
+      if (asked.scope === "previous_search") {
+        return await ask("I can only look at the latest list in an earlier chat. Please ask about that list, or start a new search.");
+      }
+      if (dependencies.history === undefined) {
+        return await ask("I can't load those restaurant details right now. Please ask for new recommendations.");
+      }
+      const {segments, complete} = await shownSegments();
+      const scopeNote = complete ? [] :
+        ["Part of the original list is no longer available, so this covers only the rest."];
+      if (kind === "details" && asked.references.length === 1) {
+        const [wanted] = asked.references;
+        if (wanted.kind === "name") return await answerFromFreshDetails({name: wanted.text});
+        const resolved = resolveReferences(shownEntries(segments), asked);
+        if ("problem" in resolved) return await ask(resolved.problem);
+        if (resolved.entries.length === 1) {
+          return await answerFromFreshDetails({ordinal: resolved.entries[0].position});
+        }
+      }
+      const result = await compareWithFreshDetails(segments,
+        {...asked, metric: kind === "details" ? "overview" : asked.metric},
+        dependencies.history, client?.currentLocation);
+      return "problem" in result ? await ask(result.problem) : await finish({
+        status: "explanation",
+        explanation: {...result.explanation, points: [...result.explanation.points, ...scopeNote]},
+      }, {assistantMessage: followupReviewed, responseKind: "followup"});
+    };
+
     const interpretation = await interpretWithDeadline(
       dependencies,
       request.message,
       session,
+      context,
     );
+    const replaced = interpretation.operations.some((item) =>
+      item.field === "location_query" && (item.kind === "set" || item.kind === "replace"));
+    const nearUser = !replaced && nearUserPattern.test(request.message);
+    const followup = interpretation.followup;
+    const needsClarification = interpretation.ambiguities.length > 0 ||
+      interpretation.contradictions.length > 0;
+    let searchInterpretation = interpretation;
+    let answerFocus = interpretation.answerFocus === "overview" ? undefined : interpretation.answerFocus;
+    if (!needsClarification && interpretation.intent === "converse") {
+      return await say(conversationReplies[interpretation.topic ?? "off_topic"]);
+    }
+    if (!needsClarification && followup !== undefined) {
+      const answer = await answerFollowup(interpretation.intent, followup);
+      if (answer !== "search") return answer;
+      // Nothing has been shown yet, so find restaurants and answer from them.
+      searchInterpretation = {...interpretation, intent: "recommend"};
+      answerFocus = followup.metric === "overview" ? undefined : followup.metric ?? undefined;
+    }
+    if (answerFocus === "reviews_or_rating" && !needsClarification) {
+      return await ask(reviewsOrRatingQuestion, "reviews_or_rating");
+    }
     let reduced;
     try {
-      reduced = reduceAssistantConversation(session.state, interpretation, {
+      reduced = reduceAssistantConversation(session.state, searchInterpretation, {
         profileHalalRequired: profile.halalRequired === true,
       });
     } catch (error) {
@@ -786,7 +1106,9 @@ export async function orchestrateAssistantTurn(
     }
 
     let responseWithoutSession: SessionTurnResponseBody;
+    let shownRanks: AssistantSessionCommit["shownRanks"];
     const nextState = reduced.state;
+    if (reduced.kind === "applied" && nearUser) delete nextState.locationQuery;
     let lastRecommendation = isRecommendationReference(loadedSession.lastRecommendation) ?
       loadedSession.lastRecommendation : null;
     if (reduced.kind === "clarification_required") {
@@ -810,13 +1132,16 @@ export async function orchestrateAssistantTurn(
         status: "clarification",
         question: "Your chat preferences are cleared. What would you like to eat?",
         issues: [],
+        conversationReset: true,
       };
       lastRecommendation = null;
     } else if (request.origin === undefined &&
         nextState.locationQuery === undefined) {
       responseWithoutSession = {
         status: "clarification",
-        question: "Which location should I search around?",
+        question: nearUser ?
+          "I can't see your current location right now. Please check your location access, or tell me which area to search around." :
+          "Which location should I search around?",
         issues: [{
           code: "search_origin_required",
           message: "A current or selected search location is required.",
@@ -824,51 +1149,20 @@ export async function orchestrateAssistantTurn(
         }],
       };
     } else {
-      let effectiveOrigin = request.origin;
-      let locationClarification: SessionTurnResponseBody | null = null;
-      if (nextState.locationQuery !== undefined) {
-        const resolved = await resolveLocationWithDeadline(
-          nextState.locationQuery,
-          dependencies,
-        );
-        if (resolved.status === "resolved") {
-          effectiveOrigin = resolved.origin;
-        } else {
-          locationClarification = {
-            status: "clarification",
-            question: resolved.status === "ambiguous" ?
-              `I found more than one match for ${nextState.locationQuery}. Which area do you mean?` :
-              `I could not confirm ${nextState.locationQuery} in Malaysia. Which nearby area should I use?`,
-            issues: [{
-              code: resolved.status === "ambiguous" ?
-                "ambiguous_location" : "location_not_found",
-              message: "The named search location could not be resolved uniquely.",
-              fields: ["location_query"],
-            }],
-          };
-        }
-      }
-      if (locationClarification !== null) {
-        responseWithoutSession = locationClarification;
+      const found = await search(nextState, reduced.chatbot);
+      if ("clarification" in found) {
+        responseWithoutSession = found.clarification;
       } else {
-        if (effectiveOrigin === undefined) {
-          throw new AssistantRequestValidationError(
-            "A valid search origin is required.",
-          );
-        }
-        const internal = await orchestrateRecommendation(userId, {
-          mode: "ai",
-          origin: effectiveOrigin,
-          chatbot: reduced.chatbot,
-          ...(nextState.searchQuery === undefined ? {} : {
-            searchQuery: nextState.searchQuery,
-          }),
-        }, {
-          ...dependencies.recommendation,
-          loadProfile: async () => loadedProfile,
-        });
-        const recommendation = toPublicRecommendationResponse(internal, true);
+        const recommendation = found.recommendation;
         lastRecommendation = createRecommendationReference(recommendation);
+        delete nextState.shownList;
+        // Only an app that can show the answer separately gets one.
+        const display = answerFocus === undefined || client === undefined || lastRecommendation === null ?
+          undefined : firstDisplay(recommendation, answerFocus);
+        if (lastRecommendation !== null) {
+          nextState.shownList = firstShown(lastRecommendation, display);
+          if (display?.answer.length) shownRanks = groupRanks(lastRecommendation, nextState.shownList.shown);
+        }
         if (recommendation.status === "priority_conflict") {
           responseWithoutSession = {
             status: "priority_conflict",
@@ -891,6 +1185,8 @@ export async function orchestrateAssistantTurn(
               "no_results" : "recommendation",
             recommendation,
             notices: reduced.notices,
+            ...(answerFocus === undefined || client === undefined ? {} : {answerFocus}),
+            ...(display === undefined ? {} : {display}),
           };
         }
       }
@@ -910,6 +1206,7 @@ export async function orchestrateAssistantTurn(
         userMessage: request.message,
         assistantMessage: assistantMessage(provisional),
         responseKind: provisional.status,
+        ...(shownRanks === undefined ? {} : {shownRanks}),
         now,
       },
     );

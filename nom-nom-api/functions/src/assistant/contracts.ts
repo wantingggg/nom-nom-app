@@ -2,7 +2,9 @@ import {
   AhpPriorityStatement,
   ChatbotPreferences,
   CuisineId,
+  SearchOrigin,
 } from "../recommendation/contracts.js";
+import {ConversationTopic} from "./conversation-replies.js";
 import {PublicRecommendationResponse}
   from "../recommendation/public-response.js";
 
@@ -12,6 +14,10 @@ export const assistantIntentKinds = [
   "explain",
   "reset",
   "clarify",
+  "converse",
+  "compare",
+  "details",
+  "more",
 ] as const;
 
 export type AssistantIntent = typeof assistantIntentKinds[number];
@@ -73,6 +79,59 @@ export type AssistantExplanationTarget =
   | {kind: "ranking_method"}
   | {kind: "evidence_limit"; topic: "price" | "halal" | "opening_hours"};
 
+export const comparisonMetrics = [
+  "most_reviews",
+  "highest_rating",
+  "nearest",
+  "cheapest",
+  "best_match",
+  "reviews_or_rating",
+  "overview",
+] as const;
+
+export type ComparisonMetric = typeof comparisonMetrics[number];
+
+/** One of the five-card batches: relative, or its number in this list. */
+export type ShownBatch = "latest" | "previous" | number;
+
+/**
+ * What the user pointed at, in their own terms. Never a Place ID or a Google
+ * name: the app or backend resolves it against the restaurants it has shown.
+ */
+export type ShownReference =
+  | {
+    kind: "position";
+    index: number;
+    from: "start" | "end";
+    batch?: ShownBatch;
+  }
+  | {
+    kind: "range";
+    count: number;
+    from: "start" | "end";
+    batch?: ShownBatch;
+  }
+  | {kind: "name"; text: string};
+
+export const followupScopes = [
+  "shown", "latest_batch", "previous_batch", "previous_search",
+] as const;
+
+export interface AssistantFollowup {
+  metric: ComparisonMetric | null;
+  scope: typeof followupScopes[number];
+  /** Empty means everything in the scope. */
+  references: ShownReference[];
+  distanceFrom: "user" | "search_area" | "unspecified";
+  aspect: "about" | "reason";
+  /** The user clearly means restaurants already shown ("which of these"). */
+  refersToShownList: boolean;
+  /** Only for "more": the user agreed to look further away. */
+  widerArea: boolean;
+  /** Only for "more": how many the user asked for, when they said. */
+  count?: number;
+}
+
 export interface AssistantInterpretation {
   schemaVersion: 1;
   language: "en";
@@ -82,7 +141,38 @@ export interface AssistantInterpretation {
   contradictions: AssistantInterpretationIssue[];
   clarificationQuestion: string | null;
   explanationTarget: AssistantExplanationTarget | null;
+  /** Present only for "compare", "details" and "more". */
+  followup?: AssistantFollowup;
+  /** Present only for "converse". */
+  topic?: ConversationTopic;
+  /** For a search that asks one question ("the best rated ramen near me"). */
+  answerFocus?: ComparisonMetric;
 }
+
+/** An earlier, separately ranked part of the same list. */
+export interface ShownListSegment {
+  messageId: string;
+  generationId: string;
+  shown: number[];
+  batchSizes: number[];
+}
+
+/**
+ * Which restaurants of the current recommendation reference the user has
+ * seen. Positions and Nom Nom's own ids only: the Place IDs stay in the
+ * reference.
+ */
+export interface ShownListState {
+  generationId: string;
+  /** 0-based positions in the reference (main, then alternatives). */
+  shown: number[];
+  /** How many of `shown` each batch added, in order. */
+  batchSizes: number[];
+  extraSearchUsed?: true;
+  previous?: ShownListSegment[];
+}
+
+export type PendingQuestion = "wider_search" | "reviews_or_rating";
 
 export interface AssistantConversationState {
   schemaVersion: 1;
@@ -105,6 +195,8 @@ export interface AssistantConversationState {
   ahpPriorities: AhpPriorityStatement[];
   locationQuery?: string;
   searchQuery?: string;
+  shownList?: ShownListState;
+  pending?: PendingQuestion;
 }
 
 export interface AssistantReducerContext {
@@ -137,7 +229,19 @@ export interface AssistantTransportInput {
   state: AssistantConversationState;
   language: "en";
   grounding?: AssistantGroundingContext;
+  context?: AssistantConversationContext;
   signal?: AbortSignal;
+}
+
+/** Conversation facts for the model. Never Google content or Place IDs. */
+export interface AssistantConversationContext {
+  recommendationList: {
+    shownCount: number;
+    batchCount: number;
+    lastSearchWasEmpty: boolean;
+  };
+  previousUserMessage: string | null;
+  pendingQuestion: PendingQuestion | null;
 }
 
 export interface AssistantGroundingRestaurant {
@@ -183,7 +287,21 @@ export type AssistantTurnRequest =
     expectedRevision: number;
     message: string;
     origin?: unknown;
+    client?: AssistantClientContext;
   };
+
+/**
+ * Sent only by apps that understand follow-up responses. Identifies the live
+ * list the app still holds; nothing here authorizes or is stored.
+ */
+export interface AssistantClientContext {
+  /** Generation of the live list, when the app still holds its details. */
+  generationId?: string;
+  /** Where that live list was searched from. */
+  searchOrigin?: SearchOrigin;
+  /** A recent, accurate GPS fix of the user's own device. */
+  currentLocation?: {latitude: number; longitude: number};
+}
 
 export interface AssistantSessionSummary {
   sessionId: string;
@@ -230,8 +348,32 @@ export interface AssistantPagedMessage extends AssistantSessionMessage {
       generationId: string;
       mainPlaceIds: string[];
       alternativePlaceIds: string[];
+      /** 1-based places in the original groups, when not simply 1, 2, 3. */
+      mainRanks?: number[];
+      alternativeRanks?: number[];
     }
     | {status: "unavailable"};
+}
+
+/** The next cards of the current list: Place IDs only, as in history. */
+export interface AssistantMoreResults {
+  /** 0-based positions of these cards in the whole list. */
+  positions: number[];
+  generationId: string;
+  mainPlaceIds: string[];
+  alternativePlaceIds: string[];
+  mainRanks: number[];
+  alternativeRanks: number[];
+}
+
+/**
+ * Which results to show first, when that is not simply the first five: 0-based
+ * positions in the whole list, at most five in total.
+ */
+export interface AssistantFirstDisplay {
+  /** Answers to the user's one question that the list would not show yet. */
+  answer: number[];
+  list: number[];
 }
 
 export type AssistantHistoryIncompleteReason =
@@ -276,6 +418,8 @@ export type AssistantTurnResponse =
     session: AssistantSessionSummary;
     question: string;
     issues: AssistantInterpretationIssue[];
+    /** The user cleared the chat, so the app drops its earlier lists too. */
+    conversationReset?: true;
   }
   | {
     status: "recommendation" | "no_results" | "priority_conflict";
@@ -287,6 +431,23 @@ export type AssistantTurnResponse =
      * for "recommendation": the committed message and generation, which
      * Group Dining resolves server-side before any selection.
      */
+    recommendationReference?: {messageId: string; generationId: string};
+    /** The search was asked one question; the app answers it from the cards. */
+    answerFocus?: ComparisonMetric;
+    display?: AssistantFirstDisplay;
+    /** A separately ranked continuation of the list already shown. */
+    additionalSearch?: "same_area" | "wider_area";
+  }
+  | {
+    /** Only for apps holding the live list, which answer from memory. */
+    status: "followup";
+    session: AssistantSessionSummary;
+    followup: AssistantFollowup & {intent: "compare" | "details"};
+  }
+  | {
+    status: "more_results";
+    session: AssistantSessionSummary;
+    more: AssistantMoreResults;
     recommendationReference?: {messageId: string; generationId: string};
   }
   | {
@@ -301,7 +462,7 @@ export type AssistantTurnResponse =
   };
 
 export interface AssistantGroundedExplanation {
-  kind: AssistantExplanationTarget["kind"];
+  kind: AssistantExplanationTarget["kind"] | "comparison";
   title: string;
   points: string[];
   placeId: string | null;

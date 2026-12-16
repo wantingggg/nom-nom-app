@@ -29,7 +29,8 @@ export function createAssistantConversationState(): AssistantConversationState {
   };
 }
 
-function cloneState(state: AssistantConversationState): AssistantConversationState {
+/** A pending question is answered or dropped by the next turn, never copied. */
+export function cloneState(state: AssistantConversationState): AssistantConversationState {
   return {
     schemaVersion: 1,
     revision: state.revision,
@@ -53,6 +54,9 @@ function cloneState(state: AssistantConversationState): AssistantConversationSta
     ...(state.searchQuery === undefined ? {} : {searchQuery: state.searchQuery}),
     ...(state.locationQuery === undefined ? {} : {
       locationQuery: state.locationQuery,
+    }),
+    ...(state.shownList === undefined ? {} : {
+      shownList: structuredClone(state.shownList),
     }),
   };
 }
@@ -197,6 +201,15 @@ export function conversationChatbotPreferences(
       ahpPriorities: state.ahpPriorities.map((value) => ({...value})),
     }),
   };
+}
+
+/** The preferences alone, as the interpreter sees them. */
+export function interpreterState(
+  state: AssistantConversationState,
+): AssistantConversationState {
+  const copy = cloneState(state);
+  delete copy.shownList;
+  return copy;
 }
 
 /** Applies one validated interpretation without relaxing saved Profile Halal. */

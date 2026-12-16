@@ -3,7 +3,8 @@ import {validateOfficialHalalVerification, HalalVerificationRepository} from "..
 import {RecommendationReference} from "./recommendation-reference.js";
 
 export type HistoryTarget = {ordinal: number} | {name: string; intentAmbiguous?: boolean};
-export interface CurrentPlace { id: string; name: string; types: string[]; rating?: number; priceLevel?: string }
+export interface CurrentPlace { id: string; name: string; types: string[]; rating?: number; priceLevel?: string;
+  userRatingCount?: number; priceRangeMyr?: {start: number; end?: number}; location?: {latitude: number; longitude: number} }
 export interface HistoryDependencies {
   details: (id: string, signal: AbortSignal) => Promise<CurrentPlace | null>;
   registry?: HalalVerificationRepository;
@@ -33,20 +34,54 @@ export function parseHistoryQuestion(message: string): HistoryTarget | null {
   return /^what about\s/i.test(text) ? {name: target, intentAmbiguous: true} : {name: target};
 }
 
+/**
+ * The target the backend can answer without the interpreter: a position, or a
+ * named Halal check. Any other wording ("What about Korean food?") only looks
+ * like a restaurant name, so the interpreter decides.
+ */
+export function directHistoryTarget(message: string): HistoryTarget | null {
+  const target = parseHistoryQuestion(message);
+  return target === null || "ordinal" in target || /^\s*is\s/i.test(message) ? target : null;
+}
+
+export function ringgit(value: unknown): number | undefined {
+  const money = value as {currencyCode?: unknown; units?: unknown; nanos?: unknown} | null | undefined;
+  if (typeof money !== "object" || money === null || money.currencyCode !== "MYR") return undefined;
+  const amount = Number(money.units ?? 0) + Number(money.nanos ?? 0) / 1e9;
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
+}
+
+/** Transient facts for comparisons; invalid values are left out. */
+function comparisonFacts(place: {userRatingCount?: unknown; priceRange?: unknown; location?: unknown}): Partial<CurrentPlace> {
+  const range = place.priceRange as {startPrice?: unknown; endPrice?: unknown} | null | undefined;
+  const start = ringgit(range?.startPrice);
+  const end = ringgit(range?.endPrice);
+  const point = place.location as {latitude?: unknown; longitude?: unknown} | null | undefined;
+  return {
+    ...(Number.isSafeInteger(place.userRatingCount) && place.userRatingCount as number >= 0 ?
+      {userRatingCount: place.userRatingCount as number} : {}),
+    ...(start === undefined ? {} : {priceRangeMyr: {start, ...(end === undefined ? {} : {end})}}),
+    ...(typeof point?.latitude === "number" && Math.abs(point.latitude) <= 90 &&
+      typeof point.longitude === "number" && Math.abs(point.longitude) <= 180 ?
+      {location: {latitude: point.latitude, longitude: point.longitude}} : {}),
+  };
+}
+
 export function googleHistoryDetails(apiKey: string, fetcher: typeof fetch = fetch): HistoryDependencies["details"] {
   return async (id, signal) => {
     const response = await fetcher(`https://places.googleapis.com/v1/places/${encodeURIComponent(id)}?languageCode=en&regionCode=MY`, {
-      headers: {"X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "id,displayName,types,primaryType,rating,priceLevel"}, signal,
+      headers: {"X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "id,displayName,types,primaryType,rating,priceLevel,userRatingCount,priceRange,location"}, signal,
     });
     if (!response.ok) return null;
-    const place = await response.json() as {id?: unknown; displayName?: {text?: unknown}; types?: unknown; primaryType?: unknown; rating?: unknown; priceLevel?: unknown};
+    const place = await response.json() as {id?: unknown; displayName?: {text?: unknown}; types?: unknown; primaryType?: unknown; rating?: unknown; priceLevel?: unknown; userRatingCount?: unknown; priceRange?: unknown; location?: unknown};
     if (place.id !== id || typeof place.displayName?.text !== "string" || !place.displayName.text.trim() ||
         (place.types !== undefined && (!Array.isArray(place.types) || !place.types.every((x: unknown) => typeof x === "string"))) ||
         (place.primaryType !== undefined && typeof place.primaryType !== "string")) return null;
     return {id, name: place.displayName.text, types: [...(Array.isArray(place.types) ? place.types as string[] : []),
       ...(typeof place.primaryType === "string" ? [place.primaryType] : [])],
     ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? {rating: place.rating} : {}),
-    ...(typeof place.priceLevel === "string" && ["PRICE_LEVEL_FREE", "PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE", "PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"].includes(place.priceLevel) ? {priceLevel: place.priceLevel} : {})};
+    ...(typeof place.priceLevel === "string" && ["PRICE_LEVEL_FREE", "PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE", "PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"].includes(place.priceLevel) ? {priceLevel: place.priceLevel} : {}),
+    ...comparisonFacts(place)};
   };
 }
 

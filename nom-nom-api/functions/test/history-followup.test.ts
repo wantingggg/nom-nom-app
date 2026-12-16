@@ -132,7 +132,7 @@ test("Place Details uses a narrow mask and rejects a different returned ID", asy
   }) as typeof fetch;
   const result = await googleHistoryDetails("test-key", fetcher)("place-one", new AbortController().signal);
   assert.equal(result, null);
-  assert.equal(fieldMask, "id,displayName,types,primaryType,rating,priceLevel");
+  assert.equal(fieldMask, "id,displayName,types,primaryType,rating,priceLevel,userRatingCount,priceRange,location");
 });
 
 test("fresh facts use only valid exact-ID details and omit missing or invalid fields", async () => {

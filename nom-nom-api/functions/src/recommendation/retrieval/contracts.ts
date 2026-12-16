@@ -14,6 +14,10 @@ export interface RecommendationRetrievalRequest {
   searchQuery?: string | null;
   languageCode?: string;
   regionCode?: string;
+  /** Places already shown for this search; never returned as candidates. */
+  excludePlaceIds?: readonly string[];
+  /** Looks deeper for the same request; never repeats the first search. */
+  additional?: boolean;
 }
 
 export interface RetrievalConfig {

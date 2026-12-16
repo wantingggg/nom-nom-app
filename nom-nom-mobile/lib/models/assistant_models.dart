@@ -109,6 +109,8 @@ class AssistantHistoricalRecommendation {
     this.generationId,
     this.mainPlaceIds = const [],
     this.alternativePlaceIds = const [],
+    this.mainRanks,
+    this.alternativeRanks,
   });
 
   static const unavailable = AssistantHistoricalRecommendation._(
@@ -122,6 +124,10 @@ class AssistantHistoricalRecommendation {
   final String? generationId;
   final List<String> mainPlaceIds;
   final List<String> alternativePlaceIds;
+
+  /// 1-based places in the original groups, when not simply 1, 2, 3.
+  final List<int>? mainRanks;
+  final List<int>? alternativeRanks;
 
   int get count => mainPlaceIds.length + alternativePlaceIds.length;
 
@@ -151,6 +157,12 @@ class AssistantHistoricalRecommendation {
             main.length + alternatives.length) {
       return unavailable;
     }
+    List<int>? ranks(Object? raw, int count) =>
+        raw is List &&
+            raw.length == count &&
+            raw.every((rank) => rank is int && rank >= 1 && rank <= 100)
+        ? List<int>.unmodifiable(raw)
+        : null;
     final generationId = value['generationId'];
     return AssistantHistoricalRecommendation._(
       available: true,
@@ -159,6 +171,8 @@ class AssistantHistoricalRecommendation {
           : null,
       mainPlaceIds: List.unmodifiable(main),
       alternativePlaceIds: List.unmodifiable(alternatives),
+      mainRanks: ranks(value['mainRanks'], main.length),
+      alternativeRanks: ranks(value['alternativeRanks'], alternatives.length),
     );
   }
 }
@@ -369,18 +383,49 @@ class AssistantDeleteChatRequest extends AssistantRequest {
   };
 }
 
+/// What the app still holds, so the server can let it answer follow-ups from
+/// memory. Never authorizes anything and is not stored.
+class AssistantClientContext {
+  const AssistantClientContext({
+    this.generationId,
+    this.searchOrigin,
+    this.latitude,
+    this.longitude,
+  });
+
+  /// Generation of the live list whose details are still in memory.
+  final String? generationId;
+  final RecommendationOrigin? searchOrigin;
+
+  /// A recent, accurate GPS fix; null when there is none.
+  final double? latitude;
+  final double? longitude;
+
+  Map<String, dynamic> toJson() => {
+    if (generationId != null) 'generationId': generationId,
+    if (generationId != null && searchOrigin != null)
+      'searchOrigin': searchOrigin!.toJson(),
+    if (latitude != null && longitude != null)
+      'currentLocation': {'latitude': latitude, 'longitude': longitude},
+  };
+}
+
 class AssistantTurnRequest extends AssistantRequest {
   const AssistantTurnRequest({
     required this.sessionId,
     required this.expectedRevision,
     required this.message,
     this.origin,
+    this.client,
   });
 
   final String sessionId;
   final int expectedRevision;
   final String message;
   final RecommendationOrigin? origin;
+
+  /// Null only for a server from before follow-up support.
+  final AssistantClientContext? client;
 
   @override
   Map<String, dynamic> toJson() => {
@@ -389,6 +434,7 @@ class AssistantTurnRequest extends AssistantRequest {
     'expectedRevision': expectedRevision,
     'message': message,
     if (origin != null) 'origin': origin!.toJson(),
+    if (client != null) 'client': client!.toJson(),
   };
 }
 
@@ -405,7 +451,9 @@ enum AssistantResponseStatus {
   noResults('no_results'),
   priorityConflict('priority_conflict'),
   explanation('explanation'),
-  controlledError('controlled_error');
+  controlledError('controlled_error'),
+  followup('followup'),
+  moreResults('more_results');
 
   const AssistantResponseStatus(this.wireValue);
   final String wireValue;
@@ -456,6 +504,198 @@ class AssistantExplanation {
   }
 }
 
+T _wire<T extends Enum>(
+  List<T> values,
+  String Function(T value) wire,
+  Object? raw,
+  T fallback,
+) => raw == null ? fallback : values.firstWhere((value) => wire(value) == raw);
+
+enum AssistantMetric {
+  mostReviews('most_reviews'),
+  highestRating('highest_rating'),
+  nearest('nearest'),
+  cheapest('cheapest'),
+  bestMatch('best_match'),
+  overview('overview');
+
+  const AssistantMetric(this.wireValue);
+  final String wireValue;
+
+  static AssistantMetric? fromJson(Object? value) =>
+      values.where((metric) => metric.wireValue == value).firstOrNull;
+}
+
+enum AssistantFollowupScope {
+  shown('shown'),
+  latestBatch('latest_batch'),
+  previousBatch('previous_batch'),
+  previousSearch('previous_search');
+
+  const AssistantFollowupScope(this.wireValue);
+  final String wireValue;
+}
+
+enum AssistantDistanceFrom {
+  user('user'),
+  searchArea('search_area'),
+  unspecified('unspecified');
+
+  const AssistantDistanceFrom(this.wireValue);
+  final String wireValue;
+}
+
+/// A restaurant the user pointed at: a position, a range or a typed name.
+class AssistantShownReference {
+  const AssistantShownReference.position(
+    this.index, {
+    this.fromEnd = false,
+    this.batch,
+  }) : count = null,
+       name = null;
+  const AssistantShownReference.range(
+    this.count, {
+    this.fromEnd = false,
+    this.batch,
+  }) : index = null,
+       name = null;
+  const AssistantShownReference.named(this.name)
+    : index = null,
+      count = null,
+      fromEnd = false,
+      batch = null;
+
+  final int? index;
+  final int? count;
+  final bool fromEnd;
+
+  /// 'latest', 'previous', a batch number as text, or null for all batches.
+  final String? batch;
+  final String? name;
+
+  factory AssistantShownReference.fromJson(Object? value) {
+    final map = _object(value, 'reference');
+    final fromEnd = map['from'] == 'end';
+    final batch = map['batch']?.toString();
+    return switch (map['kind']) {
+      'position' => AssistantShownReference.position(
+        (map['index'] as num).toInt(),
+        fromEnd: fromEnd,
+        batch: batch,
+      ),
+      'range' => AssistantShownReference.range(
+        (map['count'] as num).toInt(),
+        fromEnd: fromEnd,
+        batch: batch,
+      ),
+      'name' => AssistantShownReference.named(map['text'] as String),
+      _ => throw const FormatException('reference is not supported.'),
+    };
+  }
+}
+
+/// A question about restaurants already shown. The server only says what was
+/// asked; the app answers from the details it holds.
+class AssistantFollowup {
+  const AssistantFollowup({
+    this.metric = AssistantMetric.overview,
+    this.isDetails = false,
+    this.scope = AssistantFollowupScope.shown,
+    this.references = const [],
+    this.distanceFrom = AssistantDistanceFrom.unspecified,
+    this.wantsReason = false,
+  });
+
+  final AssistantMetric metric;
+  final bool isDetails;
+  final AssistantFollowupScope scope;
+  final List<AssistantShownReference> references;
+  final AssistantDistanceFrom distanceFrom;
+  final bool wantsReason;
+
+  factory AssistantFollowup.fromJson(Object? value) {
+    final map = _object(value, 'followup');
+    try {
+      return AssistantFollowup(
+        metric:
+            AssistantMetric.fromJson(map['metric']) ?? AssistantMetric.overview,
+        isDetails: map['intent'] == 'details',
+        scope: _wire(
+          AssistantFollowupScope.values,
+          (value) => value.wireValue,
+          map['scope'],
+          AssistantFollowupScope.shown,
+        ),
+        references: (map['references'] as List? ?? const [])
+            .map(AssistantShownReference.fromJson)
+            .toList(growable: false),
+        distanceFrom: _wire(
+          AssistantDistanceFrom.values,
+          (value) => value.wireValue,
+          map['distanceFrom'],
+          AssistantDistanceFrom.unspecified,
+        ),
+        wantsReason: map['aspect'] == 'reason',
+      );
+    } catch (_) {
+      throw const FormatException('followup is invalid.');
+    }
+  }
+}
+
+/// The next batch of the current list, as Place IDs.
+class AssistantMoreResults {
+  const AssistantMoreResults({required this.positions, required this.places});
+
+  /// 0-based positions of these cards in the whole list.
+  final List<int> positions;
+  final AssistantHistoricalRecommendation places;
+
+  factory AssistantMoreResults.fromJson(Object? value) {
+    final map = _object(value, 'more');
+    final places = AssistantHistoricalRecommendation.fromJson({
+      ...map,
+      'status': 'available',
+    })!;
+    final positions = _positions(map['positions']);
+    if (positions == null ||
+        !places.available ||
+        places.count == 0 ||
+        positions.length != places.count) {
+      throw const FormatException('more is invalid.');
+    }
+    return AssistantMoreResults(positions: positions, places: places);
+  }
+}
+
+List<int>? _positions(Object? raw) =>
+    raw is List && raw.every((value) => value is int && value >= 0)
+    ? List<int>.unmodifiable(raw)
+    : null;
+
+/// Which results to show first, when not simply the first five: 0-based
+/// positions in the whole list.
+class AssistantFirstDisplay {
+  const AssistantFirstDisplay({required this.answer, required this.list});
+
+  /// Answers to the user's one question that [list] does not include.
+  final List<int> answer;
+  final List<int> list;
+
+  /// Null when missing or malformed, or outside the [count] results.
+  static AssistantFirstDisplay? fromJson(Object? value, int count) {
+    if (value is! Map) return null;
+    final answer = _positions(value['answer']);
+    final list = _positions(value['list']);
+    if (answer == null || list == null) return null;
+    final all = [...answer, ...list];
+    if (all.toSet().length != all.length || all.any((item) => item >= count)) {
+      return null;
+    }
+    return AssistantFirstDisplay(answer: answer, list: list);
+  }
+}
+
 class AssistantResponse {
   const AssistantResponse({
     required this.status,
@@ -476,6 +716,12 @@ class AssistantResponse {
     this.deletedSessionId,
     this.notices = const [],
     this.recommendationReference,
+    this.followup,
+    this.more,
+    this.answerFocus,
+    this.display,
+    this.additionalSearch,
+    this.conversationReset = false,
   });
 
   final AssistantResponseStatus status;
@@ -499,6 +745,19 @@ class AssistantResponse {
   /// Phase 3F.2B, "recommendation" turns only: the message and generation
   /// this turn committed. Absent from servers without history references.
   final AssistantRecommendationProvenance? recommendationReference;
+
+  final AssistantFollowup? followup;
+  final AssistantMoreResults? more;
+
+  /// The one thing a new search was asked, such as the best rated place.
+  final AssistantMetric? answerFocus;
+  final AssistantFirstDisplay? display;
+
+  /// 'same_area' or 'wider_area' when these continue an exhausted list.
+  final String? additionalSearch;
+
+  /// The user cleared this chat's preferences and lists.
+  final bool conversationReset;
 
   factory AssistantResponse.fromJson(Map<String, dynamic> map) {
     final wireStatus = map['status'];
@@ -525,6 +784,11 @@ class AssistantResponse {
       }
       AssistantSessionMessage.validatePage(messages, rawOlderCursor as int?);
     }
+    final recommendation = map['recommendation'] is Map
+        ? RecommendationResponse.fromJson(
+            Map<String, dynamic>.from(map['recommendation'] as Map),
+          )
+        : null;
     return AssistantResponse(
       status: status,
       session: map['session'] == null
@@ -544,11 +808,7 @@ class AssistantResponse {
           ? AssistantHistoryIncomplete.legacyLimitExceeded
           // Unknown future reasons are still shown as incomplete history.
           : AssistantHistoryIncomplete.invalidRecords,
-      recommendation: map['recommendation'] is Map
-          ? RecommendationResponse.fromJson(
-              Map<String, dynamic>.from(map['recommendation'] as Map),
-            )
-          : null,
+      recommendation: recommendation,
       lastRecommendation: map['lastRecommendation'] is Map
           ? RecommendationResponse.fromJson(
               Map<String, dynamic>.from(map['lastRecommendation'] as Map),
@@ -568,7 +828,23 @@ class AssistantResponse {
       deletedSessionId: map['sessionId'] as String?,
       notices:
           (map['notices'] as List?)?.whereType<String>().toList() ?? const [],
-      recommendationReference: status == AssistantResponseStatus.recommendation
+      followup: status == AssistantResponseStatus.followup
+          ? AssistantFollowup.fromJson(map['followup'])
+          : null,
+      more: status == AssistantResponseStatus.moreResults
+          ? AssistantMoreResults.fromJson(map['more'])
+          : null,
+      answerFocus: AssistantMetric.fromJson(map['answerFocus']),
+      display: AssistantFirstDisplay.fromJson(
+        map['display'],
+        (recommendation?.mainResults.length ?? 0) +
+            (recommendation?.alternatives.length ?? 0),
+      ),
+      additionalSearch: map['additionalSearch'] as String?,
+      conversationReset: map['conversationReset'] == true,
+      recommendationReference:
+          status == AssistantResponseStatus.recommendation ||
+              status == AssistantResponseStatus.moreResults
           ? AssistantRecommendationProvenance.fromJson(
               map['recommendationReference'],
             )
