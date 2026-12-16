@@ -1420,6 +1420,14 @@ class _ExplanationCard extends StatelessWidget {
             ),
           );
         }),
+        // These show current Google details of restaurants. Other explanations
+        // are about how Nom Nom works. Aligned with the text above.
+        if (explanation.kind == 'comparison' ||
+            explanation.kind == 'restaurant_reason')
+          Transform.translate(
+            offset: const Offset(-10, 0),
+            child: const GoogleMapsAttribution(),
+          ),
       ],
     ),
   );

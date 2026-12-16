@@ -405,7 +405,17 @@ async function interpretWithDeadline(
   }
 }
 
+/** Stored for every comparison or details answer. Never change this text: it identifies saved messages. */
 const followupReviewed = "Earlier recommendations were reviewed.";
+/**
+ * Shown in history instead of answers that are not stored. They cover one or
+ * several restaurants, because a saved answer does not record which.
+ */
+export const earlierAnswerText = {
+  followup: "We looked at some recommendations together earlier. The original details are no longer available, but I'd be happy to help you look at them again or compare them using the latest information. Just tell me which places you have in mind.",
+  restaurant: "We looked at this restaurant together earlier. I can't show its details here right now, but I'd be happy to help with the latest information. Just tell me which place you have in mind.",
+  explanation: "I explained something for you here earlier. The original answer is no longer available, but just ask me again and I'll be happy to help.",
+} as const;
 
 function assistantMessage(response: AssistantTurnResponse): string {
   switch (response.status) {
@@ -512,7 +522,8 @@ async function restoreHistoryMessage(message: RestorableMessage, prompt: string,
   void messageId; void recommendationGenerationId; void recommendationPlaces; void recommendationRanks; void recommendationShown;
   const text = safeHistoryText(message.role, message.text);
   if (message.role !== "assistant" || message.responseKind !== "explanation") {
-    return {...base, text, createdAt: message.createdAt.toISOString()};
+    return {...base, text: message.role === "assistant" && text === followupReviewed ? earlierAnswerText.followup : text,
+      createdAt: message.createdAt.toISOString()};
   }
   const currentReference = context.session.lastRecommendation;
   const matchesCurrent = isStoredFollowupReference(followupReference) && isRecommendationReference(currentReference) &&
@@ -522,14 +533,15 @@ async function restoreHistoryMessage(message: RestorableMessage, prompt: string,
   if (!isStoredFollowupReference(followupReference) || !context.history || !group ||
       !isRecommendationMessage(group, followupReference.recommendationMessageId) ||
       (group.recommendationGenerationId !== followupReference.generationId && !matchesCurrent) || Date.now() >= context.deadline) {
-    return {...base, text: "Earlier explanation unavailable.", createdAt: message.createdAt.toISOString()};
+    return {...base, text: isStoredFollowupReference(followupReference) ? earlierAnswerText.restaurant : earlierAnswerText.explanation,
+      createdAt: message.createdAt.toISOString()};
   }
   const reference = {kind: "recommendation_reference" as const, version: 1 as const,
     generationId: followupReference.generationId, messageId: followupReference.recommendationMessageId,
     mainPlaceIds: [followupReference.placeId], alternativePlaceIds: []};
   const result = await answerHistoryQuestion(reference, {ordinal: 1}, context.history, context.now);
   const explanation = currentFollowupExplanation(result, prompt, context.profileHalal || context.session.state.hard.halalRequired === true || /\bhalal\b/i.test(prompt));
-  return {...base, text: explanation?.title ?? "Earlier restaurant details are unavailable.",
+  return {...base, text: explanation?.title ?? earlierAnswerText.restaurant,
     ...(explanation ? {explanation} : {}), createdAt: message.createdAt.toISOString()};
 }
 

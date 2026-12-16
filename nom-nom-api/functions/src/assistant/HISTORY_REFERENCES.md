@@ -85,7 +85,7 @@ Behind the same flag, Group Dining may select a restaurant from any valid earlie
 
 ## Follow-ups and more options (deployed 2026-12-16)
 
-Comparisons, details and "more options" for restaurants already shown. The backend part is live in revision `assistantturnv1-00020-wus`. Later changes are listed under "Wording and retry refinements".
+Comparisons, details and "more options" for restaurants already shown. First released in revision `assistantturnv1-00020-wus`. Later changes are listed under "Wording and retry refinements".
 
 - **Interpretation.** Gemini returns only an intent (`converse`, `compare`, `details`, `more`) and what the user pointed at: positions, ranges, batches, or a name the user typed. It receives counts, the user's previous message and any pending question (`conversationContext`). It never receives restaurant names from Google, Place IDs or generation ids; `interpreterState` removes `shownList` and `pending` from the state first. Common greetings are answered from fixed text without Gemini.
 - **One cumulative list.** `lastRecommendation` always keeps the complete reference. `state.shownList` stores the positions in it that were shown and the size of each batch, so positions, comparisons and the next batch use only shown restaurants. Hidden candidates are never compared. A reset clears the reference and tells the app (`conversationReset`) to drop its lists.
@@ -102,7 +102,9 @@ Comparisons, details and "more options" for restaurants already shown. The backe
 
 **Rollback.** Rolling the backend back is safe for stored data: the older code ignores `shownList`, `pending`, `recommendationRanks` and `recommendationShown`. Until each chat's next turn, it can include the positions and Nom Nom ids of `shownList` in the conversation state sent to Gemini; these contain no Place ID or Google content. The new app detects an older server from its `invalid-argument` reply, resends the turn once without `client`, and continues without follow-up support. That reply is sent before any interpretation, search or write, and both attempts carry the same `expectedRevision`, so one message cannot be saved twice. Timeouts and other errors are never resent. In history, the new fixed sentences show as "Earlier assistant message unavailable." and batch rank labels restart at 1 until the backend is updated again.
 
-## Wording and retry refinements (2026-12-16, local only, not deployed)
+## Wording and retry refinements (backend deployed 2026-12-16)
+
+Live in revision `assistantturnv1-00021-nur` (commit `56760d9`), with no environment, secret or rules change. Try again, bold text, short names and the live comparison layout are in the app, so they reach users with the next app build.
 
 - **Friendlier fixed replies.** `conversationReplies` has one or two sentences per topic, chosen by the session revision, so a retried turn gets the same one and no extra Gemini request is made. History shows only whitelisted sentences (`storedConversationReplies`). Never remove a released sentence from that list, or saved chats lose it.
 - **"Rating" or "reviews".** When Nom Nom has just asked which one the user means, the session keeps `pendingTarget` (scope and positions only) beside `pending` for one turn. A message that is only that answer is resolved without Gemini, for the same restaurants. Longer messages, and questions that used a restaurant name, are interpreted as usual.
@@ -113,8 +115,20 @@ Comparisons, details and "more options" for restaurants already shown. The backe
 
 **Rollback.** Revision 00020 ignores `pendingTarget` and drops it on the next turn. It shows the new fixed replies in saved chats as "Earlier assistant message unavailable." until the backend is updated again.
 
+## Earlier answers in history (2026-12-17, local only, not deployed)
+
+Comparison and details answers are not stored, because they contain Google restaurant data. The stored message stays the fixed sentence "Earlier recommendations were reviewed."
+
+- **Friendlier text when loaded.** `earlierAnswerText` replaces that sentence, and the two explanation placeholders, only in the response. Existing chats improve without any write or migration, and the app needs no update for it. One text covers comparisons and single restaurants, because the saved message does not record which it was. It offers a new look at the latest information and never promises the original answer.
+- **Attribution.** Comparison and restaurant answers shown as an explanation card now end with the Google Maps logo, using the same widget as restaurant cards. General explanations have none. This part needs an app build.
+
+**Policy finding (checked 2026-12-17; an interpretation, not legal advice or Google approval).** The Terms of Service allow caching only where the Service Specific Terms permit it (§3.2.3(b)), and those permit Place IDs (§A.3) and 30-day coordinates (§15.3) for the Places API. Putting a name, rating or price into a sentence does not change that. The chat-history exceptions cover "Grounded Output" of Maps Experience Agent Tools (§10.2.2) and Grounding with Google Maps (Google Cloud terms §20(m)). Nom Nom uses neither product, so it does not rely on them.
+
+**Possible future enhancement: "View Comparison".** A new comparison message could store the source message id, the compared positions and the metric, but no Google attributes and no winner. A button would then load current details on request, with the existing limit of 5 lookups. Not implemented. Earlier comparisons could not use it, the current answer may differ from the original, and the open question about stored order and grouping would also cover these positions.
+
 ## Known limitations
 
+- **Attribution** uses the 12 dp logo everywhere, as decided by the project owner; the logo test still expects 16 dp. An answer that also mentions the official Halal directory names that source in its own text, above the same logo.
 - **Name matching in a reopened chat** works for lists of up to 5 restaurants; longer lists need positions.
 - **Priority-conflict turns** do not store message references, so only their latest version (through the session's current reference) can be selected for a group.
 - **Feature-state changes** reach earlier and restored cards only on the next activation or refresh, or when a tap is refused with `unavailable`; there is no listener on `systemConfig`, which clients cannot read.

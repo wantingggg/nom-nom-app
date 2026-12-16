@@ -10,6 +10,7 @@ import {CurrentPlace} from "../src/assistant/history-followup.js";
 import {isRecommendationReference} from "../src/assistant/recommendation-reference.js";
 import {compareWithFreshDetails, firstDisplay, nextBatch, resolveReferences, shownEntries} from "../src/assistant/shown-list.js";
 import {GooglePlacesPage} from "../src/recommendation/retrieval/contracts.js";
+import {earlierAnswerText} from "../src/assistant/orchestrator.js";
 
 const sessionId = "123e4567-e89b-42d3-a456-426614174000";
 const now = new Date("2026-12-16T00:00:00.000Z");
@@ -351,6 +352,43 @@ test("a reopened chat compares with current details, within the lookup limit", a
   assert.deepEqual(lookups, [ids[1], ids[9]]);
   assert.equal(places.calls, searches);
   assert.doesNotMatch(JSON.stringify(sessions.commits), /Fresh place|4\.2 stars/);
+});
+
+test("saved answers get a friendly text when loaded, without lookups or new storage", async () => {
+  const {sessions, lookups, transport, places} = chat([]);
+  const legacy = (text: string, responseKind: string, extra = {}) => [
+    {role: "user", text: "Compare the first two", responseKind: null, createdAt: now},
+    {role: "assistant", text, responseKind, createdAt: now, ...extra},
+  ];
+  const stored = [
+    ...legacy("Earlier recommendations were reviewed.", "followup"),
+    ...legacy("An explanation was provided.", "explanation"),
+    ...legacy("An explanation was provided.", "explanation", {followupReference: {
+      placeId: "place-01", generationId: "generation-x", recommendationMessageId: "message-x"}}),
+    ...legacy("Restaurant recommendations are ready.", "recommendation"),
+    {role: "user", text: "Earlier recommendations were reviewed.", responseKind: null, createdAt: now},
+  ];
+  const before = JSON.stringify(stored);
+  const load = {...sessions, load: async () => sessions.value, loadMessages: async () => stored};
+  const response = await orchestrateAssistantTurn("user-1", {action: "resume_chat", sessionId}, {
+    transport, sessions: load as unknown as AssistantSessionRepository, now: () => now,
+    recommendation: {loadProfile: async () => ({exists: true, data: {}}), placesTransport: places},
+    history: {details: async (id) => {
+      lookups.push(id);
+      return null;
+    }},
+  });
+  assert.equal(response.status, "session_loaded");
+  if (response.status !== "session_loaded") return;
+  assert.deepEqual(response.messages.map((message) => message.text), [
+    "Compare the first two", earlierAnswerText.followup,
+    "Compare the first two", earlierAnswerText.explanation,
+    "Compare the first two", earlierAnswerText.restaurant,
+    "Compare the first two", "Restaurant recommendations are ready.",
+    "Earlier recommendations were reviewed.",
+  ], "the user's own words are never replaced");
+  assert.equal(JSON.stringify(stored), before);
+  assert.deepEqual([lookups.length, places.calls, transport.calls.length, sessions.commits.length], [0, 0, 0, 0]);
 });
 
 test("older apps get a text answer and never an unknown status", async () => {

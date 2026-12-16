@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
+import 'package:nom_nom_mobile/widgets/google_photo_attribution.dart';
 import 'package:nom_nom_mobile/widgets/nom_nom_mascot.dart';
 import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/utils/recommendation_explanation.dart';
@@ -359,6 +360,81 @@ void main() {
     expect(
       tester.getRect(assistantAvatar).right,
       lessThan(tester.getRect(find.text(assistantText)).left),
+    );
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets('current Google details in a reopened chat are attributed', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 1400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _Client();
+    final session = {
+      'sessionId': '123e4567-e89b-42d3-a456-426614174000',
+      'revision': 4,
+      'updatedAt': '2026-11-18T10:00:00.000Z',
+      'expiresAt': '2026-12-18T10:00:00.000Z',
+    };
+    Map<String, Object> saved(
+      String text, [
+      String? kind,
+      List<String> points = const [],
+    ]) => {
+      'role': 'assistant',
+      'text': text,
+      'createdAt': '2026-11-18T10:00:00.000Z',
+      if (kind != null)
+        'explanation': {'kind': kind, 'title': 'Title $kind', 'points': points},
+    };
+    client.responses
+      ..clear()
+      ..addAll([
+        {
+          'status': 'session_list',
+          'sessions': [session],
+        },
+        {
+          'status': 'session_loaded',
+          'session': session,
+          'messages': [
+            saved('We looked at some recommendations together earlier.'),
+            saved('Compared', 'comparison', [
+              'Cafe One\nGoogle rating: 4.5 stars',
+              'Cafe Two\nGoogle rating: Unavailable',
+            ]),
+            saved('Details', 'restaurant_reason', ['It serves Thai food.']),
+            saved('Ranking', 'ranking_method', ['How it works.']),
+          ],
+        },
+      ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AssistantScreen(
+          service: AssistantService(
+            callableClient: client,
+            authState: _Auth(),
+            enabled: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    // The comparison and the restaurant answer, not the fixed messages.
+    final logo = find.byType(GoogleMapsAttribution);
+    expect(logo, findsNWidgets(2));
+    final comparison = find.textContaining('Cafe Two\n• Google rating');
+    final image = find.descendant(of: logo.first, matching: find.byType(Image));
+    expect(
+      tester.getTopLeft(image).dy,
+      greaterThanOrEqualTo(tester.getBottomLeft(comparison).dy),
+    );
+    expect(
+      tester.getTopLeft(image).dx,
+      closeTo(tester.getTopLeft(comparison).dx, 1),
+    );
+    expect(
+      tester.getTopLeft(find.text('Title restaurant_reason')).dy,
+      greaterThan(tester.getBottomLeft(image).dy),
     );
     expect(tester.takeException(), isNull);
   });

@@ -16,6 +16,7 @@ import {
 } from "../src/assistant/index.js";
 import {RecommendationReference} from "../src/assistant/recommendation-reference.js";
 import {PlacesTransport} from "../src/recommendation/index.js";
+import {earlierAnswerText} from "../src/assistant/orchestrator.js";
 
 const emulator = process.env.FIRESTORE_EMULATOR_HOST;
 const skip = !emulator;
@@ -271,14 +272,14 @@ test("callable: explanations restore only from the exact earlier message in the 
   await db.collection("users").doc(owner).collection("assistantSessions").doc(sessionId).update({lastRecommendation: null});
   const isolated = await page(sessionId, undefined, dependencies(detailCalls));
   const unavailable = isolated.messages.find((m) => m.turn === 13 && m.turnPart === 1);
-  assert.equal(unavailable?.text, "Earlier explanation unavailable.");
+  assert.equal(unavailable?.text, earlierAnswerText.restaurant);
   assert.equal(unavailable?.explanation, undefined);
 
   // A referenced message whose generation no longer matches is reported as unavailable, not fabricated.
   await explanationDoc.ref.update({"followupReference.recommendationMessageId": ref.messageId});
   await messages.doc(ref.messageId).update({recommendationGenerationId: "other-generation"});
   const mismatched = await page(sessionId, undefined, dependencies(detailCalls));
-  assert.equal(mismatched.messages.find((m) => m.turn === 13 && m.turnPart === 1)?.text, "Earlier explanation unavailable.");
+  assert.equal(mismatched.messages.find((m) => m.turn === 13 && m.turnPart === 1)?.text, earlierAnswerText.restaurant);
   assert.deepEqual(detailCalls, ["place-one"], "no provider lookups for unverifiable explanations");
 });
 

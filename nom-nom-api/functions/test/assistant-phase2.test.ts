@@ -32,6 +32,7 @@ import {
 } from "../src/recommendation/retrieval/contracts.js";
 import {safeStoredRecommendation} from "../src/assistant/stored-safety.js";
 import {isRecommendationReference} from "../src/assistant/recommendation-reference.js";
+import {earlierAnswerText} from "../src/assistant/orchestrator.js";
 
 const origin = {source: "gps" as const, latitude: 3, longitude: 101};
 const sessionId = "00000000-0000-4000-8000-000000000001";
@@ -1041,7 +1042,7 @@ test("resume reconstructs matching first and second explanations with fresh fact
   assert.deepEqual(explanations.map((message) => message.explanation?.placeId), ["place-one", "place-two"]);
   assert.ok(explanations[0].explanation);
   assert.match(explanations[0].explanation.points.join(" "), /4\.7/);
-  assert.equal(resumed.messages[resumed.messages.length - 1]?.text, "Earlier explanation unavailable.");
+  assert.equal(resumed.messages[resumed.messages.length - 1]?.text, earlierAnswerText.restaurant);
   assert.equal(detailsCount - before, 2);
   assert.ok(setup.sessions.value);
   setup.sessions.value.lastRecommendation = {kind: "recommendation_reference", version: 1,
