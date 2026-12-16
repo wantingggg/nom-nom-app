@@ -11,7 +11,8 @@ import 'package:nom_nom_mobile/services/assistant_service.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
 
-const _timeoutText = 'Nom Nom took too long to reply. Please try again.';
+const _timeoutText =
+    "Sorry, that took a little longer than expected. Let's try again.";
 
 class _Auth implements AssistantAuthState {
   @override
@@ -30,6 +31,11 @@ class _Client implements AssistantCallableClient {
   final turns = <Map<String, dynamic>>[];
   late Completer<Object?> _turn;
 
+  /// Saved messages returned when the chat is reloaded; null fails the load.
+  List<Map<String, Object>>? saved;
+  var loads = 0;
+  int savedRevision = 1;
+
   @override
   Future<Object?> call(String name, Map<String, dynamic> data) async {
     switch (data['action']) {
@@ -37,6 +43,18 @@ class _Client implements AssistantCallableClient {
         return {'status': 'session_created', 'session': _session(0)};
       case 'list_chats_page':
         return {'status': 'session_list', 'sessions': <Object>[]};
+      case 'load_messages_page':
+        loads++;
+        if (saved == null) {
+          throw FirebaseFunctionsException(code: 'unavailable', message: 'x');
+        }
+        return {
+          'status': 'message_page',
+          'session': _session(savedRevision),
+          'messages': saved,
+          'olderCursor': null,
+          'recommendationRefreshRequired': false,
+        };
     }
     turns.add(data);
     return (_turn = Completer()).future;
@@ -49,11 +67,10 @@ class _Client implements AssistantCallableClient {
     'session': _session(revision),
   });
 
-  void timeOut() => _turn.completeError(
-    FirebaseFunctionsException(
-      code: 'deadline-exceeded',
-      message: 'Gemini interpretation timed out.',
-    ),
+  void timeOut() => fail('deadline-exceeded');
+
+  void fail(String code) => _turn.completeError(
+    FirebaseFunctionsException(code: code, message: 'Internal wording.'),
   );
 }
 
@@ -111,7 +128,188 @@ Future<void> _send(WidgetTester tester, String text) async {
   expect(_focused(tester), isFalse);
 }
 
+Map<String, Object> _saved(int turn, String role, String text) => {
+  'messageId': 'm$turn$role',
+  'role': role,
+  'text': text,
+  'turn': turn,
+  'turnPart': role == 'user' ? 0 : 1,
+  'orderSource': 'sequenced',
+  'createdAt': '2026-12-15T10:00:00.000Z',
+};
+
+final _tryAgain = find.text('Try again');
+
 void main() {
+  _test('Try again resends the failed message once, in place', .macOS, (
+    tester,
+    client,
+  ) async {
+    await _send(tester, 'Japanese around RM30');
+    client.reply('Which location?', 1);
+    await tester.pumpAndSettle();
+    expect(_tryAgain, findsNothing);
+    await _send(tester, 'Bandar Sunway');
+    client.timeOut();
+    await tester.pumpAndSettle();
+
+    // Inside the same bubble, below the message, in the Nom Nom brown.
+    final button = find.ancestor(
+      of: _tryAgain,
+      matching: find.byWidgetPredicate((widget) => widget is TextButton),
+    );
+    expect(
+      find.descendant(of: button, matching: find.byIcon(Icons.refresh_rounded)),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<TextButton>(button).style!.foregroundColor!.resolve({}),
+      const Color(0xFF92400E),
+    );
+    expect(tester.getSize(button).height, greaterThanOrEqualTo(44));
+    expect(
+      tester.getTopLeft(_tryAgain).dy,
+      greaterThan(tester.getBottomLeft(find.text(_timeoutText)).dy),
+    );
+
+    await tester.tap(_tryAgain);
+    await tester.tap(_tryAgain, warnIfMissed: false);
+    await tester.pump();
+    expect(client.turns, hasLength(3));
+    expect(client.turns[2], client.turns[1]);
+    expect(_tryAgain, findsNothing);
+    expect(_text(tester), isEmpty);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    client.reply('Any cuisine?', 2);
+    await tester.pumpAndSettle();
+    expect(find.text('Bandar Sunway'), findsOneWidget);
+    expect(find.text(_timeoutText), findsNothing);
+    expect(find.text('Any cuisine?'), findsOneWidget);
+  });
+
+  _test('Try again keeps a different draft', .macOS, (tester, client) async {
+    await _send(tester, 'Sushi');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    await tester.enterText(_field, 'My next idea');
+    await tester.tap(_tryAgain);
+    await tester.pump();
+    expect(client.turns.last['message'], 'Sushi');
+    expect(_text(tester), 'My next idea');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    expect(_text(tester), 'My next idea');
+    expect(_tryAgain, findsOneWidget);
+  });
+
+  _test('a different message leaves nothing old to retry', .macOS, (
+    tester,
+    client,
+  ) async {
+    await _send(tester, 'Sushi');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    await _send(tester, 'Ramen');
+    expect(_tryAgain, findsNothing);
+    client.reply('Where?', 1);
+    await tester.pumpAndSettle();
+    expect(_tryAgain, findsNothing);
+  });
+
+  _test('only errors worth repeating offer Try again', .macOS, (
+    tester,
+    client,
+  ) async {
+    for (final (code, offered) in [
+      ('unavailable', true),
+      ('internal', true),
+      ('resource-exhausted', true),
+      ('invalid-argument', false),
+      ('failed-precondition', false),
+      ('not-found', false),
+      ('unauthenticated', false),
+      ('aborted', false),
+    ]) {
+      await _send(tester, 'Message for $code');
+      client.fail(code);
+      await tester.pump();
+      if (code == 'invalid-argument') client.fail(code);
+      await tester.pumpAndSettle();
+      expect(_tryAgain, offered ? findsOneWidget : findsNothing, reason: code);
+      expect(find.textContaining('Internal wording'), findsNothing);
+    }
+  });
+
+  _test('a message saved by the first attempt is not sent twice', .macOS, (
+    tester,
+    client,
+  ) async {
+    await _send(tester, 'Sushi');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    client.saved = [
+      _saved(1, 'user', 'Sushi'),
+      _saved(1, 'assistant', 'Where?'),
+    ];
+    await tester.tap(_tryAgain);
+    await tester.pump();
+    client.fail('aborted');
+    await tester.pumpAndSettle();
+    expect(client.turns, hasLength(2));
+    expect(client.loads, 1);
+    expect(find.text('Sushi'), findsOneWidget);
+    expect(find.text('Where?'), findsOneWidget);
+    expect(find.textContaining('already gone through'), findsOneWidget);
+    expect(_tryAgain, findsNothing);
+    expect(_text(tester), isEmpty);
+    // The next message continues from the reloaded chat.
+    await _send(tester, 'Sunway');
+    expect(client.turns.last['expectedRevision'], 1);
+    client.reply('Any budget?', 2);
+    await tester.pumpAndSettle();
+  });
+
+  _test('a chat changed elsewhere is shown, never overwritten', .macOS, (
+    tester,
+    client,
+  ) async {
+    await _send(tester, 'Sushi');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    client.saved = [
+      _saved(1, 'user', 'Burger'),
+      _saved(1, 'assistant', 'Where?'),
+    ];
+    await tester.tap(_tryAgain);
+    await tester.pump();
+    client.fail('aborted');
+    await tester.pumpAndSettle();
+    expect(client.turns, hasLength(2));
+    expect(find.text('Burger'), findsOneWidget);
+    expect(find.textContaining('updated somewhere else'), findsOneWidget);
+    expect(_tryAgain, findsNothing);
+    expect(_text(tester), 'Sushi');
+  });
+
+  _test('an unclear result stays tied to the original state', .macOS, (
+    tester,
+    client,
+  ) async {
+    await _send(tester, 'Sushi');
+    client.timeOut();
+    await tester.pumpAndSettle();
+    await tester.tap(_tryAgain);
+    await tester.pump();
+    client.fail('aborted');
+    await tester.pumpAndSettle();
+    expect(find.textContaining("couldn't check whether"), findsOneWidget);
+    await tester.tap(_tryAgain);
+    await tester.pump();
+    expect(client.turns.last['expectedRevision'], 0);
+    client.reply('Where?', 1);
+    await tester.pumpAndSettle();
+  });
+
   _test('desktop: typing continues after a reply without a click', .macOS, (
     tester,
     client,

@@ -171,7 +171,7 @@ export function resolveReferences(
   const scoped = followup.scope === "latest_batch" ? inBatch(entries, "latest") :
     followup.scope === "previous_batch" ? inBatch(entries, "previous") : entries;
   if (scoped.length === 0) {
-    return {problem: "There isn't an earlier batch in this list. Which restaurants do you mean?"};
+    return {problem: "I don't see an earlier batch in this list. Which restaurants do you mean?"};
   }
   if (followup.references.length === 0) return {entries: scoped, names: []};
   const chosen = new Map<string, ShownEntry>();
@@ -186,7 +186,7 @@ export function resolveReferences(
     if (picked === null) {
       return {problem: pool.length === 0 ?
         "I can't find that batch in this list. Which restaurants do you mean?" :
-        `I've shown ${pool.length} restaurant${pool.length === 1 ? "" : "s"} there, so I can't find that position. Which one do you mean?`};
+        `I've only shown ${pool.length} restaurant${pool.length === 1 ? "" : "s"} there, so I can't find that position. Which one do you mean?`};
     }
     for (const entry of picked) chosen.set(entry.placeId, entry);
   }
@@ -286,7 +286,7 @@ function best<T>(
 const reviews = (place: CurrentPlace): Measure | null => place.userRatingCount === undefined ?
   null : {key: [-place.userRatingCount], label: `${place.userRatingCount.toLocaleString("en")} Google reviews`};
 const rating = (place: CurrentPlace): Measure | null => place.rating === undefined ?
-  null : {key: [-place.rating], label: `${place.rating.toFixed(1)} out of 5 on Google`};
+  null : {key: [-place.rating], label: `${place.rating.toFixed(1)} stars on Google`};
 const rmPrice = (place: CurrentPlace): Measure | null => place.priceRangeMyr === undefined ? null : {
   key: [place.priceRangeMyr.start, place.priceRangeMyr.end ?? Number.MAX_SAFE_INTEGER],
   label: place.priceRangeMyr.end === undefined ? `from about RM${place.priceRangeMyr.start}` :
@@ -299,7 +299,7 @@ const levelPrice = (place: CurrentPlace): Measure | null => {
 
 function missing(places: CurrentPlace[], measured: CurrentPlace[], what: string): string[] {
   const without = places.filter((place) => !measured.includes(place)).map((place) => place.name);
-  return without.length === 0 ? [] : [`I couldn't compare ${joined(without)}, because ${what}.`];
+  return without.length === 0 ? [] : [`I left out ${joined(without)}, because ${what}.`];
 }
 
 function ranked(
@@ -309,9 +309,9 @@ function ranked(
   unavailable: string,
 ): string[] {
   const result = best(places, measure);
-  if (result === null) return [`I can't tell, because ${unavailable} for any of them.`];
+  if (result === null) return [`I can't tell yet, because ${unavailable} for any of them.`];
   if (result.measured.length === 1 && places.length > 1) {
-    return [`Only ${result.winners[0].name} has this information (${result.label}), so I can't compare them.`];
+    return [`Only ${result.winners[0].name} has this information (${result.label}), so I can't compare them yet.`];
   }
   return [
     result.winners.length > 1 ? `${joined(result.winners.map((place) => place.name))} are tied (${result.label}).` :
@@ -334,12 +334,17 @@ function cheapest(places: CurrentPlace[]): string[] {
 }
 
 function facts(place: CurrentPlace, currentLocation?: {latitude: number; longitude: number}): string {
-  const values = [
-    rating(place)?.label, reviews(place)?.label, (rmPrice(place) ?? levelPrice(place))?.label,
-    currentLocation && place.location ?
-      `${distanceKm(currentLocation, place.location).toFixed(1)} km from you` : undefined,
-  ].filter((value): value is string => value !== undefined);
-  return `${place.name}: ${values.length ? values.join(", ") : "no current details available"}.`;
+  const price = place.priceRangeMyr;
+  const level = priceLevels.indexOf(place.priceLevel ?? "");
+  return [
+    place.name,
+    `Google rating: ${place.rating === undefined ? "Unavailable" : `${place.rating.toFixed(1)} stars`}`,
+    `Google reviews: ${place.userRatingCount?.toLocaleString("en") ?? "Unavailable"}`,
+    price === undefined && level >= 0 ? `Google price level: ${priceLevelNames[level]}` :
+      `Estimated price: ${price === undefined ? "Unavailable" : price.end === undefined ? `from RM${price.start}` : `RM${price.start}–${price.end}`}`,
+    ...(currentLocation && place.location ?
+      [`Distance: ${distanceKm(currentLocation, place.location).toFixed(1)} km from you, in a straight line`] : []),
+  ].join("\n");
 }
 
 function placeOf(item: PublicRecommendationItem): CurrentPlace {
@@ -407,17 +412,17 @@ export async function compareWithFreshDetails(
   const places = new Map<string, CurrentPlace>();
   if (resolved.names.length > 0) {
     if (all.length > maximumLookups) {
-      return {problem: "I can't safely match names in a longer list from an earlier chat. Please use their positions, such as the second and fourth."};
+      return {problem: "That list is a bit long for me to match names safely. Could you use positions instead, such as the second and fourth?"};
     }
     for (const [id, place] of await lookUp(all.map((entry) => entry.placeId), history)) places.set(id, place);
-    if (places.size < all.length) return {problem: "Some restaurant details are unavailable right now, so I can't safely match that name. Please use its position in the list."};
+    if (places.size < all.length) return {problem: "Some restaurant details are unavailable right now, so I can't be sure about that name. Could you use its position in the list?"};
     for (const name of resolved.names) {
       const wanted = normalizedName(name);
       const matches = all.filter((entry) => wanted.length > 1 &&
         normalizedName(places.get(entry.placeId)?.name ?? "").includes(wanted));
       if (matches.length !== 1) {
         return {problem: matches.length === 0 ? `I can't find "${name}" in the restaurants I showed you. Which one do you mean?` :
-          `More than one restaurant matches "${name}". Please use its position in the list.`};
+          `More than one restaurant matches "${name}". Could you use its position in the list?`};
       }
       if (!selected.includes(matches[0])) selected = [...selected, matches[0]];
     }
@@ -425,8 +430,8 @@ export async function compareWithFreshDetails(
   const metric = followup.metric ?? "overview";
   if (metric === "nearest" && currentLocation === undefined || metric === "nearest" && followup.distanceFrom === "search_area") {
     return {problem: followup.distanceFrom === "search_area" ?
-      "Saved chats don't keep the point I searched from, so I can't measure from that area any more. I can tell you which is nearest to you, or you can start a new search there." :
-      "I don't have a reliable current location, so I can't tell which is nearest to you. Please check your location access, or ask for a new search in an area you choose."};
+      "Saved chats don't keep the point I searched from, so I can't measure from there any more. I can check which is nearest to you, or we can start a new search there." :
+      "I don't have a reliable current location, so I can't tell which is nearest to you. Could you check your location access, or pick an area for a new search?"};
   }
   const total = selected.length;
   if (metric === "best_match") {
@@ -442,7 +447,7 @@ export async function compareWithFreshDetails(
     const place = places.get(entry.placeId);
     return place === undefined ? [] : [place];
   });
-  if (found.length === 0) return {problem: "I couldn't load the current restaurant details. Please try again later."};
+  if (found.length === 0) return {problem: "Sorry, I couldn't load the restaurant details just now. Please try again in a moment."};
   const points = metric === "best_match" ? found.length === 1 ?
     [`${found[0].name} came first in Nom Nom's original order${total > 1 ? ` of the ${total} restaurants compared` : ""}.`] :
     [...found.map((place, index) => `${place.name} came first in ${index === 0 ? "the original search" : "a later search"}.`),
@@ -460,13 +465,13 @@ export async function compareWithFreshDetails(
     points.push(`Current details were unavailable for ${selected.length - found.length} of them.`);
   }
   if (metric !== "best_match" && total > selected.length) {
-    points.push(`I can check ${maximumLookups} restaurants at a time in an earlier chat, so this covers ${selected.length} of the ${total} you asked about.`);
+    points.push(`In an earlier chat I can check ${maximumLookups} places at a time, so this covers ${selected.length} of the ${total} you asked about.`);
   }
-  points.push(metric === "best_match" ? "The original Match scores aren't kept after a chat is reopened." :
-    "These are current Google details, not the ones from when I recommended them.");
+  points.push(metric === "best_match" ? "The original Match scores aren't kept once a chat is reopened." :
+    "These are current Google details, so they may differ from when I first suggested these places.");
   return {explanation: {
     kind: "comparison",
-    title: metric === "overview" ? "Here's how they compare" : "Here's what I found",
+    title: metric === "overview" ? "Let's take a closer look" : "Here's what I found",
     points,
     placeId: null,
   }};

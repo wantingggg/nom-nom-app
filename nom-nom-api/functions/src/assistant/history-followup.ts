@@ -77,7 +77,7 @@ export function googleHistoryDetails(apiKey: string, fetcher: typeof fetch = fet
     if (place.id !== id || typeof place.displayName?.text !== "string" || !place.displayName.text.trim() ||
         (place.types !== undefined && (!Array.isArray(place.types) || !place.types.every((x: unknown) => typeof x === "string"))) ||
         (place.primaryType !== undefined && typeof place.primaryType !== "string")) return null;
-    return {id, name: place.displayName.text, types: [...(Array.isArray(place.types) ? place.types as string[] : []),
+    return {id, name: place.displayName.text.replace(/\s+/g, " ").trim(), types: [...(Array.isArray(place.types) ? place.types as string[] : []),
       ...(typeof place.primaryType === "string" ? [place.primaryType] : [])],
     ...(typeof place.rating === "number" && Number.isFinite(place.rating) && place.rating >= 0 && place.rating <= 5 ? {rating: place.rating} : {}),
     ...(typeof place.priceLevel === "string" && ["PRICE_LEVEL_FREE", "PRICE_LEVEL_INEXPENSIVE", "PRICE_LEVEL_MODERATE", "PRICE_LEVEL_EXPENSIVE", "PRICE_LEVEL_VERY_EXPENSIVE"].includes(place.priceLevel) ? {priceLevel: place.priceLevel} : {}),
@@ -116,20 +116,20 @@ export async function answerHistoryQuestion(
   reference: RecommendationReference, target: HistoryTarget, dependencies: HistoryDependencies, now: Date,
 ): Promise<{place?: CurrentPlace; official: boolean; google: boolean; registryUnavailable: boolean; problem?: string}> {
   const ids = [...reference.mainPlaceIds, ...reference.alternativePlaceIds];
-  if ("name" in target && ids.length > 5) return {official: false, google: false, registryUnavailable: false, problem: "There are too many previous results to identify that name safely. Please use its position in the list."};
+  if ("name" in target && ids.length > 5) return {official: false, google: false, registryUnavailable: false, problem: "That list is a bit long for me to match a name safely. Could you tell me its position instead?"};
   const selected = "ordinal" in target ? ids.slice(target.ordinal - 1, target.ordinal) : ids.slice(0, 5);
-  if (!selected.length) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't find that position in the latest recommendations."};
+  if (!selected.length) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't find that position in your latest recommendations. Which one do you mean?"};
   let results: (CurrentPlace | null)[];
   try {
     results = await deadline((signal) => Promise.all(selected.map((id) => dependencies.details(id, signal))), dependencies.timeoutMs ?? 5000);
   } catch (_) {
-    return {official: false, google: false, registryUnavailable: false, problem: "I couldn't load the current restaurant details. Please try again later."};
+    return {official: false, google: false, registryUnavailable: false, problem: "Sorry, I couldn't load the restaurant details just now. Please try again in a moment."};
   }
-  if (results.some((place, index) => place === null || place.id !== selected[index])) return {official: false, google: false, registryUnavailable: false, problem: "Some restaurant details are unavailable, so I can't safely identify the restaurant."};
+  if (results.some((place, index) => place === null || place.id !== selected[index])) return {official: false, google: false, registryUnavailable: false, problem: "Some restaurant details are unavailable right now, so I can't be sure which one you mean."};
   const normalize = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-  if ("name" in target && normalize(target.name).length < 2) return {official: false, google: false, registryUnavailable: false, problem: "Please give the restaurant's position in the list."};
+  if ("name" in target && normalize(target.name).length < 2) return {official: false, google: false, registryUnavailable: false, problem: "Could you tell me the restaurant's position in the list?"};
   const matches = (results as CurrentPlace[]).filter((place) => !("name" in target) || normalize(place.name).includes(normalize(target.name)));
-  if (matches.length !== 1) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't identify a unique restaurant. Please use its position in the list."};
+  if (matches.length !== 1) return {official: false, google: false, registryUnavailable: false, problem: "I couldn't tell which restaurant you mean. Could you use its position in the list?"};
   const place = matches[0];
   let official = false;
   let registryUnavailable = dependencies.registry === undefined;

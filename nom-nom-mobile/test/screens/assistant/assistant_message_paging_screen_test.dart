@@ -193,7 +193,9 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(
-      find.text('Nom Nom AI is temporarily unavailable. Please try again.'),
+      find.text(
+        "Sorry, I can't be reached right now. Please try again in a moment.",
+      ),
       findsOneWidget,
     );
     expect(_message('user 11.'), findsOneWidget);

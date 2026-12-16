@@ -197,6 +197,8 @@ export interface AssistantConversationState {
   searchQuery?: string;
   shownList?: ShownListState;
   pending?: PendingQuestion;
+  /** Which shown restaurants a pending "rating or reviews?" was about. */
+  pendingTarget?: Pick<AssistantFollowup, "scope" | "references">;
 }
 
 export interface AssistantReducerContext {

@@ -116,7 +116,7 @@ test("small talk uses neither the interpreter nor a search", async () => {
     assert.equal(response.status, "clarification", message);
   }
   assert.equal(transport.calls.length + places.calls, 0);
-  assert.match(sessions.commits[0].assistantMessage, /What are you craving/);
+  assert.match(sessions.commits[0].assistantMessage, /craving today|Hungry for something/);
 });
 
 test("other wording of small talk is answered without a search, and requests still search", async () => {
@@ -149,14 +149,48 @@ test("a live comparison is passed to the app without any Places call", async () 
   assert.deepEqual(first.status === "followup" && first.followup.references, [{kind: "position", index: 2, from: "start"}]);
 });
 
-test("highest review asks, and the answer arrives with its context", async () => {
-  const {send, transport} = chat([reply("recommend"), compare({metric: "reviews_or_rating"}), compare({metric: "most_reviews"})]);
+test("highest review asks, and a plain answer keeps its scope without the interpreter", async () => {
+  const asked = {metric: "reviews_or_rating", scope: "latest_batch", references: [{kind: "range", count: 2, from: "start"}]};
+  const {send, transport, sessions, places} = chat([reply("recommend"), compare(asked)]);
   await send("Recommend food");
-  const question = await send("which is the highest review");
-  assert.match(question.status === "clarification" ? question.question : "", /most reviews.*highest rating/);
-  assert.equal((await send("reviews")).status, "followup");
-  assert.equal(transport.calls[2].context?.pendingQuestion, "reviews_or_rating");
-  assert.equal(transport.calls[2].context?.previousUserMessage, "which is the highest review");
+  const searches = places.calls;
+  const question = await send("highest review of the first two");
+  assert.match(question.status === "clarification" ? question.question : "", /highest rating or the most reviews/);
+  const before = structuredClone(sessions.value);
+  for (const [message, metric] of [[" Rating! ", "highest_rating"], ["most reviews", "most_reviews"]]) {
+    sessions.value = structuredClone(before);
+    const answer = await send(message);
+    assert.equal(answer.status, "followup");
+    if (answer.status !== "followup") return;
+    assert.equal(answer.followup.metric, metric);
+    assert.equal(answer.followup.scope, "latest_batch");
+    assert.deepEqual(answer.followup.references, asked.references);
+    assert.equal(sessions.value.state.pending, undefined);
+    assert.equal(sessions.value.state.pendingTarget, undefined);
+  }
+  assert.equal(transport.calls.length, 2);
+  assert.equal(places.calls, searches);
+});
+
+test("longer answers, unasked answers, names and new searches still use the interpreter", async () => {
+  const ask = compare({metric: "reviews_or_rating"});
+  const named = compare({metric: "reviews_or_rating", references: [{kind: "name", text: "My place"}]});
+  const rating = compare({metric: "highest_rating"});
+  const {send, transport, sessions} = chat([reply("recommend", {answerFocus: "reviews_or_rating"}), reply("recommend"), rating, ask, rating, named, rating]);
+  await send("highest review ramen near me");
+  await send("rating");
+  assert.equal(transport.calls.length, 2);
+  await send("rating");
+  assert.equal(transport.calls.length, 3);
+  await send("highest review");
+  await send("rating but only the halal ones");
+  assert.equal(transport.calls.length, 5);
+  assert.equal(transport.calls[4].context?.pendingQuestion, "reviews_or_rating");
+  assert.doesNotMatch(JSON.stringify(transport.calls[4].state), /pendingTarget/);
+  await send("highest review of My place");
+  assert.equal(sessions.value.state.pendingTarget, undefined);
+  await send("rating");
+  assert.equal(transport.calls.length, 7);
 });
 
 test("a comparison without a list searches once, but not when a list is meant", async () => {
@@ -208,7 +242,7 @@ test("one further search excludes everything shown, keeps the area and is then e
   assert.equal(sessions.value.state.shownList?.previous?.length, 1);
   const after = places.calls;
   const done = await send("more");
-  assert.match(done.status === "clarification" ? done.question : "", /everything I could find.*further away, up to about 10 km/);
+  assert.match(done.status === "clarification" ? done.question : "", /explored all the matching options.*further away, up to about 10 km/);
   assert.equal(places.calls, after);
   assert.equal(sessions.value.state.pending, "wider_search");
   assert.equal(sessions.value.state.soft.preferredDistanceKm, undefined);
@@ -316,7 +350,7 @@ test("a reopened chat compares with current details, within the lookup limit", a
   await send("compare the second and the last");
   assert.deepEqual(lookups, [ids[1], ids[9]]);
   assert.equal(places.calls, searches);
-  assert.doesNotMatch(JSON.stringify(sessions.commits), /Fresh place|4\.2/);
+  assert.doesNotMatch(JSON.stringify(sessions.commits), /Fresh place|4\.2 stars/);
 });
 
 test("older apps get a text answer and never an unknown status", async () => {
@@ -365,8 +399,8 @@ test("fresh comparisons report ties, missing data and mixed prices honestly", as
     JSON.stringify(await compareWithFreshDetails([{generationId: "g", placeIds: Object.keys(data), batchSizes: [3]}],
       {metric, scope: "shown", references: [], distanceFrom: "unspecified", aspect: "about", refersToShownList: true, widerArea: false, ...more} as never,
       {details: async (id) => ({id, name: id, types: [], ...data[id]})}, location));
-  assert.match(await ask("highest_rating"), /place-01 and place-02 are tied.*couldn't compare place-03/);
-  assert.match(await ask("cheapest"), /place-01 looks the cheapest \(about RM10–20\).*couldn't compare place-03/);
+  assert.match(await ask("highest_rating"), /place-01 and place-02 are tied.*left out place-03/);
+  assert.match(await ask("cheapest"), /place-01 looks the cheapest \(about RM10–20\).*left out place-03/);
   assert.match(await ask("most_reviews"), /can't tell/);
   assert.match(await ask("nearest"), /don't have a reliable current location/);
   assert.match(await ask("nearest", {latitude: 3.1, longitude: 101.6}), /place-01 is the nearest to you/);

@@ -117,6 +117,11 @@ AssistantAnswer _ask(
   AssistantShownList(segments),
 ], location: location);
 
+List<String> _bold(AssistantAnswer answer) => [
+  for (final part in answer.parts)
+    if (part.bold) part.text,
+];
+
 List<String> _ids(AssistantAnswer answer) => [
   for (final card in answer.cards) card.item.restaurant.placeId,
 ];
@@ -305,7 +310,7 @@ void main() {
         ],
       );
       expect(_ids(hidden), ['place-9']);
-      expect(hidden.text, contains('Of the 10 restaurants'));
+      expect(hidden.text, contains("of the 10 places I've shown you"));
       expect(hidden.text, contains('900 Google reviews'));
     });
 
@@ -341,11 +346,13 @@ void main() {
           _segment(3, places: {1: _with(rating: 4.6), 2: _with(rating: 4.6)}),
         ],
       );
-      expect(answer.text, contains('Cafe 1 and Cafe 2 are tied'));
-      expect(answer.text, contains("couldn't include Cafe 3"));
+      expect(answer.text, contains('Two places are tied'));
+      expect(_bold(answer), ['Cafe 1', 'Cafe 2']);
+      expect('4.6 stars'.allMatches(answer.text), hasLength(1));
+      expect(answer.text, contains("One other place doesn't have"));
       expect(
         _ask({'metric': 'most_reviews'}, [_segment(3)]).text,
-        contains("can't tell"),
+        contains("can't compare these yet"),
       );
     });
 
@@ -365,7 +372,7 @@ void main() {
       );
       expect(_ids(answer), ['place-2']);
       expect(answer.text, contains('about RM10–20'));
-      expect(answer.text, contains("couldn't include Cafe 3"));
+      expect(answer.text, contains("doesn't have an RM price range"));
     });
 
     test('best match keeps the original ranking and separates searches', () {
@@ -391,8 +398,178 @@ void main() {
           _segment(4, places: {2: _with(rating: 4.4, reviews: 80)}),
         ],
       );
-      expect(answer.text, contains('ranked it 2 of 4'));
+      expect(answer.text, contains('ranked 2 of 4'));
       expect(_ids(answer), ['place-2']);
+    });
+  });
+
+  group('wording', () {
+    AssistantAnswer compare(
+      Map<int, _Place> places, {
+      int count = 2,
+      List<AssistantListSegment>? segments,
+      Map<String, Object>? origin,
+    }) => _ask({
+      'references': [for (var i = 1; i <= count; i++) _at(i)],
+    }, segments ?? [_segment(count, places: places, origin: origin)]);
+
+    test('a question about one batch says so', () {
+      final list = [
+        _segment(
+          10,
+          shown: 10,
+          places: {
+            2: _with(price: (1, 5)),
+            7: _with(price: (10, 20)),
+            8: _with(price: (30, 40)),
+          },
+        ),
+      ];
+      String scoped(String scope) =>
+          _ask({'metric': 'cheapest', 'scope': scope}, list).text;
+      expect(
+        scoped('latest_batch'),
+        contains('of the 5 places in your latest batch'),
+      );
+      expect(scoped('latest_batch'), contains('Cafe 7'));
+      expect(scoped('shown'), contains("of the 10 places I've shown you"));
+    });
+
+    test('long names are shortened only while they stay clear', () {
+      List<String> names(List<String> names) => _bold(
+        _ask(
+          {'metric': 'overview'},
+          [
+            _segment(
+              names.length,
+              places: {
+                for (final (i, name) in names.indexed) i + 1: _with(name: name),
+              },
+            ),
+          ],
+        ),
+      ).take(names.length).toList();
+      expect(
+        names([
+          'Shin Jjajang•Budae Jjigae | Formerly Known As Tsuruhashi',
+          'Oiso Korean Restaurant_Nu Sentral Mall',
+          'DubuYo @ Nu Sentral',
+          'W Cafe Menara Shell - KL Sentral',
+        ]),
+        [
+          'Shin Jjajang•Budae Jjigae',
+          'Oiso Korean Restaurant',
+          'DubuYo',
+          'W Cafe Menara Shell',
+        ],
+      );
+      const kept = [
+        'Ken-Chan Curry | NU Sentral',
+        'Ken-Chan Curry | Pavilion',
+        'Restoran | Ali Maju',
+        'Noodle Bar (Non-Halal)',
+      ];
+      expect(names(kept), kept);
+      // The shortened form must not match another full name either.
+      expect(names(['Sushi Go | KLCC', 'Sushi Go']), [
+        'Sushi Go | KLCC',
+        'Sushi Go',
+      ]);
+    });
+
+    test('cards keep the full name and text in names stays plain', () {
+      const name = '**Fake** <b>Grill</b> [link](x) | Mall';
+      final answer = _ask(
+        {
+          'intent': 'details',
+          'references': [_at(1)],
+        },
+        [
+          _segment(1, places: {1: _with(name: name)}),
+        ],
+      );
+      expect(_bold(answer), [name]);
+      expect(answer.cards.single.item.restaurant.name, name);
+    });
+
+    test('missing details and the searched area read naturally', () {
+      final answer = compare(
+        {1: _with(rating: 4.5, km: 1), 2: _with(reviews: 1200)},
+        origin: const {
+          'source': 'selected_area',
+          'latitude': 3.14,
+          'longitude': 101.69,
+          'label': 'Federal Territory of Kuala Lumpur',
+        },
+      );
+      expect(answer.text, contains('Google rating: 4.5 stars'));
+      expect(answer.text, contains('Google reviews: 1,200'));
+      expect('Unavailable'.allMatches(answer.text), hasLength(5));
+      expect(answer.text, contains('from Kuala Lumpur.'));
+      expect(answer.text, isNot(contains('Federal')));
+    });
+
+    test('a large tie stays short', () {
+      final answer = _ask(
+        {'metric': 'highest_rating'},
+        [
+          _segment(
+            8,
+            shown: 8,
+            places: {for (var i = 1; i <= 8; i++) i: _with(rating: 4.5)},
+          ),
+        ],
+      );
+      expect(_bold(answer), hasLength(5));
+      expect(answer.text, contains('and three more'));
+      expect(answer.cards, hasLength(5));
+    });
+
+    test('a suggestion states only what the details show', () {
+      final answer = compare({
+        1: _with(rating: 4.7, reviews: 90, price: (10, 20), km: 1),
+        2: _with(rating: 4.2, reviews: 900, price: (15, 30), km: 1),
+      });
+      expect(
+        answer.text,
+        contains(
+          "I'd suggest Cafe 1, based on your preferences. It has the higher "
+          'Match, is rated higher and looks cheaper. On the other hand, '
+          'Cafe 2 has more reviews.',
+        ),
+      );
+      final three = compare({
+        1: _with(rating: 4.7, reviews: 90),
+        2: _with(rating: 4.2, reviews: 900),
+        3: _with(rating: 4.1, reviews: 50),
+      }, count: 3);
+      expect(three.text, contains('has the highest rating'));
+      expect(three.text, contains('do better on number of reviews'));
+    });
+
+    test('overlapping or open price ranges are not called cheaper', () {
+      final answer = compare({
+        1: _with(rating: 4.7, price: (1, 20)),
+        2: _with(rating: 4.2, price: (10, 15)),
+      });
+      expect(answer.text, contains("I'd suggest Cafe 1"));
+      expect(answer.text, isNot(contains('cheaper')));
+    });
+
+    test('no suggestion without comparable details or one ranking', () {
+      expect(compare({}).text, isNot(contains('suggest')));
+      final rated = {
+        for (var i = 1; i <= 2; i++) i: _with(rating: 4.0 + i / 10),
+      };
+      expect(compare(rated).text, contains('suggest'));
+      final separate = _ask(
+        {
+          'references': [_at(1), _at(2)],
+        },
+        [_segment(1, places: rated), _segment(1, first: 2, places: rated)],
+      );
+      expect(separate.text, isNot(contains('suggest')));
+      expect(separate.text, contains("can't be compared"));
     });
   });
 
@@ -441,7 +618,7 @@ void main() {
       ]) {
         final answer = nearest('user', location: location);
         expect(answer.text, contains("can't get a reliable current location"));
-        expect(answer.text, contains('From Kuala Lumpur instead'));
+        expect(answer.text, contains('from Kuala Lumpur instead'));
       }
     });
   });
@@ -575,7 +752,7 @@ void main() {
       );
       await controller.sendMessage('best rated near me');
       final answer = controller.entries[controller.entries.length - 2];
-      expect(answer.text, contains('Cafe 7 has the highest rating'));
+      expect(answer.text, contains('of the 7 matches I found: 4.9'));
       expect(answer.answerCards.single.item.restaurant.placeId, 'place-7');
       expect(controller.entries.last.recommendationPositions, [0, 1, 2, 3]);
       await controller.sendMessage('more');
@@ -587,7 +764,10 @@ void main() {
         ['place-5', 'place-6'],
       );
       await controller.sendMessage('best of them?');
-      expect(controller.entries.last.text, contains('Of the 7 restaurants'));
+      expect(
+        controller.entries.last.text,
+        contains("of the 7 places I've shown you"),
+      );
       await controller.sendMessage('compare first, second and last');
       expect(
         [
@@ -614,7 +794,7 @@ void main() {
       );
       await controller.sendMessage('nearest cafe');
       final answer = controller.entries[controller.entries.length - 2];
-      expect(answer.text, contains('Cafe 2 is the nearest'));
+      expect(answer.text, contains('Cafe 2 is the closest'));
       expect(answer.text, contains('the location used for this search'));
       expect(answer.answerCards, isEmpty);
     });
@@ -763,7 +943,7 @@ void main() {
       expect(refreshed, 1);
       expect(
         controller.entries.last.text,
-        contains('Cafe 2 is the nearest to you'),
+        contains('Cafe 2 is the closest to you'),
       );
     });
   });
@@ -831,7 +1011,7 @@ void main() {
       await tester.tap(find.byIcon(Icons.send_rounded));
       await tester.pumpAndSettle();
     }
-    expect(find.textContaining('Cafe 2 is the nearest to you'), findsOneWidget);
+    expect(find.textContaining('Cafe 2 is the closest to you'), findsOneWidget);
     expect(find.textContaining('0.0 km from you'), findsOneWidget);
     expect(server.turns.first['origin']['latitude'], 3.01);
     expect(server.turns.first['client']['currentLocation'], {

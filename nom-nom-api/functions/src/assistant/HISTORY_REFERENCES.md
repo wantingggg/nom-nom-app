@@ -83,9 +83,9 @@ Behind the same flag, Group Dining may select a restaurant from any valid earlie
   - Cards without provenance (older servers, flag off, `no_results`) offer no action, as before.
   - Live cards keep Match percentages; restored cards keep Rank labels.
 
-## Follow-ups and more options (2026-12-16, not deployed)
+## Follow-ups and more options (deployed 2026-12-16)
 
-Comparisons, details and "more options" for restaurants already shown.
+Comparisons, details and "more options" for restaurants already shown. The backend part is live in revision `assistantturnv1-00020-wus`. Later changes are listed under "Wording and retry refinements".
 
 - **Interpretation.** Gemini returns only an intent (`converse`, `compare`, `details`, `more`) and what the user pointed at: positions, ranges, batches, or a name the user typed. It receives counts, the user's previous message and any pending question (`conversationContext`). It never receives restaurant names from Google, Place IDs or generation ids; `interpreterState` removes `shownList` and `pending` from the state first. Common greetings are answered from fixed text without Gemini.
 - **One cumulative list.** `lastRecommendation` always keeps the complete reference. `state.shownList` stores the positions in it that were shown and the size of each batch, so positions, comparisons and the next batch use only shown restaurants. Hidden candidates are never compared. A reset clears the reference and tells the app (`conversationReset`) to drop its lists.
@@ -101,6 +101,17 @@ Comparisons, details and "more options" for restaurants already shown.
 **Deployment order.** Deploy `assistantTurnV1` first, with `ASSISTANT_HISTORY_REFERENCES_ENABLED` unchanged, then release the app. Apps from before this change keep working: they never send `client`, so they receive only existing statuses (comparisons arrive as `explanation` from current details, and "more" as a short message). `groupVotingV1` needs no change.
 
 **Rollback.** Rolling the backend back is safe for stored data: the older code ignores `shownList`, `pending`, `recommendationRanks` and `recommendationShown`. Until each chat's next turn, it can include the positions and Nom Nom ids of `shownList` in the conversation state sent to Gemini; these contain no Place ID or Google content. The new app detects an older server from its `invalid-argument` reply, resends the turn once without `client`, and continues without follow-up support. That reply is sent before any interpretation, search or write, and both attempts carry the same `expectedRevision`, so one message cannot be saved twice. Timeouts and other errors are never resent. In history, the new fixed sentences show as "Earlier assistant message unavailable." and batch rank labels restart at 1 until the backend is updated again.
+
+## Wording and retry refinements (2026-12-16, local only, not deployed)
+
+- **Friendlier fixed replies.** `conversationReplies` has one or two sentences per topic, chosen by the session revision, so a retried turn gets the same one and no extra Gemini request is made. History shows only whitelisted sentences (`storedConversationReplies`). Never remove a released sentence from that list, or saved chats lose it.
+- **"Rating" or "reviews".** When Nom Nom has just asked which one the user means, the session keeps `pendingTarget` (scope and positions only) beside `pending` for one turn. A message that is only that answer is resolved without Gemini, for the same restaurants. Longer messages, and questions that used a restaurant name, are interpreted as usual.
+- **App answers.** Bold text is a list of parts built by the app, never markup read from text, so names and messages cannot change how an answer is shown. Short names are used only in the app's conversational text and only while they identify one restaurant shown; cards keep the full Google name. A suggestion appears only for 2 to 5 restaurants from one ranking with a clear highest Match and comparable details.
+- **Try again.** Retryable errors offer a button in the error bubble. It resends the same text with the original `expectedRevision`, only when tapped. If the server answers `aborted`, the app loads the saved chat: it either finds the message already saved, or shows the newer chat without sending anything.
+
+**Compatibility.** `pendingTarget` is optional and holds no Google content. It is removed before anything is sent to Gemini. The refinements do not depend on each other: older apps work with the new backend (compared restaurants in a reopened chat show one detail per line), and the new app works with revision 00020.
+
+**Rollback.** Revision 00020 ignores `pendingTarget` and drops it on the next turn. It shows the new fixed replies in saved chats as "Earlier assistant message unavailable." until the backend is updated again.
 
 ## Known limitations
 

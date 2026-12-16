@@ -29,6 +29,7 @@ import '../home/home_screen.dart';
 import '../home/restaurant_details_screen.dart';
 import '../profile/profile_preferences_screen.dart';
 import 'assistant_controller.dart';
+import 'assistant_followup_answers.dart';
 import 'assistant_group_activity.dart';
 import 'assistant_host_eligibility.dart';
 import 'assistant_historical_recommendations.dart';
@@ -279,11 +280,20 @@ class _AssistantScreenState extends State<AssistantScreen> {
     super.dispose();
   }
 
-  Future<void> _send([String? suggested]) async {
+  /// Sends the failed message again, keeping any other text being written.
+  Future<void> _retry() async {
+    final message = _controller.failedMessage;
+    if (message == null || _controller.retryEntryId == null) return;
+    await _send(message, true);
+  }
+
+  Future<void> _send([String? suggested, bool keepDraft = false]) async {
     final message = (suggested ?? _textController.text).trim();
     if (message.isEmpty || _controller.isBusy) return;
     _anchor = null;
-    _textController.clear();
+    if (!keepDraft || _textController.text.trim() == message) {
+      _textController.clear();
+    }
     final location = _reliableLocation;
     final request = _controller.sendMessage(
       message,
@@ -295,7 +305,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     setState(() {});
     await request;
     if (!mounted) return;
-    final failed = _controller.failedMessage;
+    final failed = _controller.unsentMessage;
     if (failed != null && _textController.text.isEmpty) {
       // Ready to retry by hand; nothing is sent again automatically.
       _textController.value = TextEditingValue(
@@ -670,6 +680,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
                 key: _keyFor(entry.id),
                 child: _MessageGroup(
                   entry: entry,
+                  onRetry: entry.id == _controller.retryEntryId ? _retry : null,
                   onRestaurantTap: _openDetails,
                   onHistoricalRestaurantTap: _openHistoricalDetails,
                   groupService: _groupService,
@@ -914,7 +925,9 @@ class _MessageGroup extends StatelessWidget {
     this.onOpenGroup,
     this.refreshSignal,
     this.onHistoricalRestaurantTap,
+    this.onRetry,
   });
+  final VoidCallback? onRetry;
   final GroupDiningService groupService;
   final void Function(Restaurant restaurant)? onHistoricalRestaurantTap;
   final int? currentSessionRevision;
@@ -1003,8 +1016,10 @@ class _MessageGroup extends StatelessWidget {
                     widthFactor: isUser ? .9 : 1,
                     child: _Bubble(
                       text: entry.text,
+                      parts: entry.parts,
                       isUser: isUser,
                       isError: entry.isError,
+                      onRetry: onRetry,
                     ),
                   ),
                 ),
@@ -1118,10 +1133,18 @@ class _Bubble extends StatelessWidget {
     required this.text,
     required this.isUser,
     this.isError = false,
+    this.parts,
+    this.onRetry,
   });
   final String text;
   final bool isUser;
   final bool isError;
+
+  /// [text] with its bold parts, when the app wrote it.
+  final List<AssistantTextPart>? parts;
+
+  /// Shows "Try again" below the message.
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -1144,16 +1167,59 @@ class _Bubble extends StatelessWidget {
               ),
             ],
     ),
-    child: Text(
-      text,
-      style: TextStyle(
-        fontFamily: AppTheme.poppinsFont,
-        fontSize: 12,
-        height: 1.55,
-        color: isUser ? Colors.white : AppTheme.darkText,
-      ),
-    ),
+    child: onRetry == null
+        ? _message
+        : Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _message,
+              const SizedBox(height: 4),
+              TextButton.icon(
+                onPressed: onRetry,
+                style: TextButton.styleFrom(
+                  foregroundColor: AppTheme.brown,
+                  padding: const EdgeInsets.only(right: 12),
+                  minimumSize: const Size(44, 44),
+                  visualDensity: VisualDensity.standard,
+                  alignment: Alignment.centerLeft,
+                  textStyle: const TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: const Text('Try again'),
+              ),
+            ],
+          ),
   );
+
+  Widget get _message {
+    final style = TextStyle(
+      fontFamily: AppTheme.poppinsFont,
+      fontSize: 12,
+      height: 1.55,
+      color: isUser ? Colors.white : AppTheme.darkText,
+    );
+    final parts = this.parts;
+    if (parts == null) return Text(text, style: style);
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (final part in parts)
+            TextSpan(
+              text: part.text,
+              style: part.bold
+                  ? const TextStyle(fontWeight: FontWeight.w700)
+                  : null,
+            ),
+        ],
+      ),
+      style: style,
+    );
+  }
 }
 
 class _ScrollAnchor {
@@ -1316,20 +1382,44 @@ class _ExplanationCard extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 6),
-        ...explanation.points.map<Widget>(
-          (point) => Padding(
+        ...explanation.points.map<Widget>((point) {
+          const style = TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 12,
+            height: 1.45,
+            color: AppTheme.mutedText,
+          );
+          // A compared restaurant: its name, then one detail per line.
+          if (explanation.kind == 'comparison' && point.contains('\n')) {
+            final lines = point.split('\n');
+            return Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text.rich(
+                TextSpan(
+                  children: [
+                    TextSpan(
+                      text: lines.first,
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.darkText,
+                      ),
+                    ),
+                    for (final line in lines.skip(1))
+                      TextSpan(text: '\n• $line'),
+                  ],
+                ),
+                style: style,
+              ),
+            );
+          }
+          return Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
               '• ${point.startsWith('Listed in the official Halal directory when checked on ') ? halalEvidenceLabel('officially_verified') : point}',
-              style: const TextStyle(
-                fontFamily: AppTheme.poppinsFont,
-                fontSize: 12,
-                height: 1.45,
-                color: AppTheme.mutedText,
-              ),
+              style: style,
             ),
-          ),
-        ),
+          );
+        }),
       ],
     ),
   );

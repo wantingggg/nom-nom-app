@@ -18,6 +18,7 @@ import {
   AssistantConversationState,
   AssistantFollowup,
   AssistantGroundedExplanation,
+  AssistantInterpretation,
   AssistantPagedMessage,
   AssistantSessionRecord,
   AssistantSessionMessage,
@@ -33,7 +34,7 @@ import {
   interpreterState,
   reduceAssistantConversation,
 } from "./reducer.js";
-import {conversationReplies, smallTalkTopic} from "./conversation-replies.js";
+import {conversationReply, ratingOrReviewsAnswer, smallTalkTopic} from "./conversation-replies.js";
 import {compareWithFreshDetails, earlierSegments, firstDisplay, firstShown, groupRanks, ListSegment, nextBatch, referencePlaceIds, resolveReferences, shownEntries, shownListFor} from "./shown-list.js";
 import {NamedLocationResolver} from "./location-resolver.js";
 import {
@@ -434,7 +435,7 @@ function currentFollowupExplanation(
   return {
     kind: "restaurant_reason", title: result.place.name, placeId: result.place.id,
     points: [
-      "Here's what I can tell you from the current details.",
+      "Here's what I can tell you right now.",
       ...facts,
       ...(facts.length ? [] : ["Current cuisine, rating and price details aren't available."]),
       ...(/\b(why|rank|match|score)\b/i.test(message) ? ["These current details don't establish the original ranking reasons or Match score."] : []),
@@ -655,8 +656,8 @@ async function loadMessagePage(
   };
 }
 
-const reviewsOrRatingQuestion = "Do you mean the one with the most reviews, or the one with the highest rating?";
-const emptySearchQuestion = "Your last search didn't find any restaurants, so there's no list to use. Would you like to change the cuisine, budget or area?";
+const reviewsOrRatingQuestion = "Just to check, do you mean the highest rating or the most reviews?";
+const emptySearchQuestion = "Your last search didn't find any restaurants, so I don't have a list to look at yet. Shall we try a different cuisine, budget or area?";
 
 /** The user asks about their own position, so a named area no longer applies. */
 const nearUserPattern = /\b(?:near(?:by|er|est)?|close(?:r|st)?|around|beside)(?: to)? (?:me|my (?:current )?(?:location|place|position))\b|\b(?:my current location|where i am)\b/i;
@@ -782,22 +783,25 @@ export async function orchestrateAssistantTurn(
       saved: Partial<Pick<AssistantSessionCommit, "state" | "assistantMessage" | "responseKind" |
         "followupReference" | "batch" | "shownRanks">> & {
           pending?: AssistantConversationState["pending"];
+          pendingTarget?: AssistantConversationState["pendingTarget"];
           newReference?: RecommendationReference;
         } = {},
     ): Promise<AssistantTurnResponse> => {
-      const {pending, newReference, ...rest} = saved;
+      const {pending, pendingTarget, newReference, ...rest} = saved;
       const state = cloneState(rest.state ?? session.state);
       const committed = await dependencies.sessions.commit(userId, session.sessionId, {
         expectedRevision: request.expectedRevision,
         lastRecommendation: newReference ?? reference, userMessage: request.message,
         assistantMessage: assistantMessage({...body, session: summary(session)} as AssistantTurnResponse),
         responseKind: body.status, now, ...rest,
-        state: {...state, ...(pending === undefined ? {} : {pending})},
+        state: {...state, ...(pending === undefined ? {} : {pending}),
+          ...(pendingTarget === undefined ? {} : {pendingTarget})},
       });
       return {...body, session: summary(committed)} as AssistantTurnResponse;
     };
-    const ask = (question: string, pending?: AssistantConversationState["pending"]) =>
-      finish({status: "clarification", question, issues: []}, {pending});
+    const ask = (question: string, pending?: AssistantConversationState["pending"],
+      pendingTarget?: AssistantConversationState["pendingTarget"]) =>
+      finish({status: "clarification", question, issues: []}, {pending, pendingTarget});
     const say = (text: string) => finish(
       {status: "clarification", question: text, issues: []}, {assistantMessage: text},
     );
@@ -822,7 +826,7 @@ export async function orchestrateAssistantTurn(
     /** One restaurant of the shown list, from current details only. */
     const answerFromFreshDetails = async (target: {ordinal: number} | {name: string; intentAmbiguous?: boolean}): Promise<AssistantTurnResponse> => {
       if (reference === null || dependencies.history === undefined) {
-        return await ask("I can't load those restaurant details right now. Please ask for new recommendations.");
+        return await ask("Sorry, I can't load those restaurant details right now. You can ask me for new recommendations instead.");
       }
       const profileHalal = await halalPreference(userId, dependencies);
       const {segments} = await shownSegments();
@@ -844,14 +848,14 @@ export async function orchestrateAssistantTurn(
     };
 
     const topic = smallTalkTopic(request.message, session.state.pending !== undefined);
-    if (topic !== null) return await say(conversationReplies[topic]);
+    if (topic !== null) return await say(conversationReply(topic, session.revision));
 
     const list = reference === null ? null : shownListFor(reference, session.state);
     /** The app still holds the details of exactly this list. */
     const isLive = reference !== null && client?.generationId === reference.generationId;
     const historyTarget = directHistoryTarget(request.message);
     if (historyTarget !== null && reference === null) {
-      return await ask("I can't safely identify that earlier recommendation. Please ask for new recommendations.");
+      return await ask("I can't tell which earlier recommendation that was. Shall we look for some new recommendations?");
     }
     if (historyTarget !== null && reference !== null && list !== null &&
         (dependencies.history !== undefined || isLive)) {
@@ -870,7 +874,6 @@ export async function orchestrateAssistantTurn(
       }
     }
 
-    const context = await conversationContext(userId, session, reference, dependencies);
     const loadedProfile = await dependencies.recommendation.loadProfile(userId);
     const profile = parseSavedProfilePreferences(loadedProfile);
 
@@ -887,8 +890,8 @@ export async function orchestrateAssistantTurn(
           return {clarification: {
             status: "clarification",
             question: resolved.status === "ambiguous" ?
-              `I found more than one match for ${state.locationQuery}. Which area do you mean?` :
-              `I could not confirm ${state.locationQuery} in Malaysia. Which nearby area should I use?`,
+              `I found more than one place called ${state.locationQuery}. Which area do you mean?` :
+              `I couldn't find ${state.locationQuery} in Malaysia. Is there a nearby area I could use?`,
             issues: [{
               code: resolved.status === "ambiguous" ?
                 "ambiguous_location" : "location_not_found",
@@ -922,7 +925,7 @@ export async function orchestrateAssistantTurn(
       if (ids.length === 0) return await ask(emptySearchQuestion);
       if (client === undefined) {
         // Apps from before this feature cannot show a further batch.
-        return await ask("I can't show more from this list in this version of the app. Please update it, or ask me for a different cuisine or area.");
+        return await ask("This version of the app can't show more from this list. You can update it, or ask me for a different cuisine or area.");
       }
       const next = widerArea ? null : nextBatch(reference, list.shown, requested);
       if (next !== null) {
@@ -943,23 +946,23 @@ export async function orchestrateAssistantTurn(
       const radiusKm = Math.max(5, session.state.soft.preferredDistanceKm ?? profile.preferredDistanceKm ?? 0);
       const widerKm = Math.min(50, radiusKm * 2);
       const exhausted = (note: string) => limitKm !== undefined ?
-        {question: `${note} I kept to your ${limitKm} km limit. You can change the distance, cuisine, budget or area if you'd like more.`} :
-        widerKm <= radiusKm ? {question: `${note} You can change the cuisine, budget or area if you'd like more.`} :
-          {question: `${note} Your preferences are unchanged. Would you like me to look further away, up to about ${widerKm} km? You can also change the cuisine, budget or area.`,
+        {question: `${note} I kept to your ${limitKm} km limit. If you'd like more, we can change the distance, cuisine, budget or area.`} :
+        widerKm <= radiusKm ? {question: `${note} If you'd like more, we can change the cuisine, budget or area.`} :
+          {question: `${note} Would you like me to search a little further away, up to about ${widerKm} km? Your other preferences stay the same.`,
             pending: "wider_search" as const};
       if (widerArea && limitKm !== undefined) {
         return await ask(`Your maximum distance is ${limitKm} km. What new maximum should I use?`);
       }
       if (widerArea && widerKm <= radiusKm) {
-        return await ask("I'm already searching as far as I can. You can change the cuisine, budget or area if you'd like more.");
+        return await ask("I'm already searching as far as I can. If you'd like more, we can change the cuisine, budget or area.");
       }
       if (!widerArea && list.extraSearchUsed === true) {
-        const {question, pending} = exhausted("I've shown you everything I could find for this search.");
+        const {question, pending} = exhausted("Looks like we've explored all the matching options I could find.");
         return await ask(question, pending);
       }
       const liveOrigin = isLive ? client.searchOrigin : undefined;
       if (liveOrigin === undefined && request.origin === undefined && session.state.locationQuery === undefined) {
-        return await ask("Which location should I search around?");
+        return await ask("Where should I look? Tell me an area, or turn on location access.");
       }
       const state = cloneState(session.state);
       if (widerArea) state.soft.preferredDistanceKm = widerKm;
@@ -978,8 +981,8 @@ export async function orchestrateAssistantTurn(
       const used = {...list, extraSearchUsed: true as const};
       if (newReference === null || recommendation.error !== null || referencePlaceIds(newReference).length === 0) {
         const {question, pending} = widerArea ?
-          {question: `I looked up to about ${widerKm} km away and found nothing new that fits your preferences. You can change the cuisine, budget or area if you'd like more.`, pending: undefined} :
-          exhausted("I searched again and found nothing new that fits your preferences.");
+          {question: `I looked up to about ${widerKm} km away and found nothing new that fits your preferences. We could try a different cuisine, budget or area.`, pending: undefined} :
+          exhausted("I took another look and found nothing new that fits your preferences.");
         return await finish({status: "clarification", question, issues: []},
           {state: {...session.state, shownList: used}, pending});
       }
@@ -1001,12 +1004,15 @@ export async function orchestrateAssistantTurn(
     ): Promise<AssistantTurnResponse | "search"> => {
       if (intent === "more") return await moreOptions(asked.widerArea, asked.count);
       if (asked.metric === "reviews_or_rating") {
-        return await ask(reviewsOrRatingQuestion, "reviews_or_rating");
+        // A typed name is not kept here, so that answer is interpreted instead.
+        const named = asked.references.some((item) => item.kind === "name");
+        return await ask(reviewsOrRatingQuestion, "reviews_or_rating", reference === null || named ?
+          undefined : {scope: asked.scope, references: asked.references});
       }
       if (reference === null) {
         return intent === "compare" && !asked.refersToShownList &&
           asked.references.length === 0 && asked.scope === "shown" ? "search" :
-          await ask("I don't have a restaurant list from this chat to look at. Would you like me to find some restaurants?");
+          await ask("I haven't shown you any restaurants in this chat yet. Shall I find some for you?");
       }
       const kind = intent === "compare" ? "compare" as const : "details" as const;
       const empty = referencePlaceIds(reference).length === 0;
@@ -1015,10 +1021,10 @@ export async function orchestrateAssistantTurn(
       }
       if (empty) return await ask(emptySearchQuestion);
       if (asked.scope === "previous_search") {
-        return await ask("I can only look at the latest list in an earlier chat. Please ask about that list, or start a new search.");
+        return await ask("In an earlier chat I can only look at the latest list. You can ask about that one, or start a new search.");
       }
       if (dependencies.history === undefined) {
-        return await ask("I can't load those restaurant details right now. Please ask for new recommendations.");
+        return await ask("Sorry, I can't load those restaurant details right now. You can ask me for new recommendations instead.");
       }
       const {segments, complete} = await shownSegments();
       const scopeNote = complete ? [] :
@@ -1041,11 +1047,19 @@ export async function orchestrateAssistantTurn(
       }, {assistantMessage: followupReviewed, responseKind: "followup"});
     };
 
-    const interpretation = await interpretWithDeadline(
+    // A plain "rating" or "reviews" answers the question just asked about the
+    // same restaurants, so it needs no interpreter. Anything else does.
+    const target = session.state.pending === "reviews_or_rating" ? session.state.pendingTarget : undefined;
+    const metric = target === undefined ? null : ratingOrReviewsAnswer(request.message);
+    const interpretation: AssistantInterpretation = target !== undefined && metric !== null ? {
+      schemaVersion: 1, language: "en", intent: "compare", operations: [], ambiguities: [],
+      contradictions: [], clarificationQuestion: null, explanationTarget: null,
+      followup: {...target, metric, distanceFrom: "unspecified", aspect: "about", refersToShownList: true, widerArea: false},
+    } : await interpretWithDeadline(
       dependencies,
       request.message,
       session,
-      context,
+      await conversationContext(userId, session, reference, dependencies),
     );
     const replaced = interpretation.operations.some((item) =>
       item.field === "location_query" && (item.kind === "set" || item.kind === "replace"));
@@ -1056,7 +1070,7 @@ export async function orchestrateAssistantTurn(
     let searchInterpretation = interpretation;
     let answerFocus = interpretation.answerFocus === "overview" ? undefined : interpretation.answerFocus;
     if (!needsClarification && interpretation.intent === "converse") {
-      return await say(conversationReplies[interpretation.topic ?? "off_topic"]);
+      return await say(conversationReply(interpretation.topic ?? "off_topic", session.revision));
     }
     if (!needsClarification && followup !== undefined) {
       const answer = await answerFollowup(interpretation.intent, followup);
@@ -1077,7 +1091,7 @@ export async function orchestrateAssistantTurn(
       if (!(error instanceof AssistantConversationConflictError)) throw error;
       const body: SessionTurnResponseBody = {
         status: "clarification",
-        question: "Those importance preferences conflict. Which criterion should take priority?",
+        question: "Those priorities pull in different directions. Which one matters most to you?",
         issues: [{
           code: "priority_conflict",
           message: "The interpreted AHP relationships cannot all be true.",
@@ -1130,7 +1144,7 @@ export async function orchestrateAssistantTurn(
     } else if (interpretation.intent === "reset") {
       responseWithoutSession = {
         status: "clarification",
-        question: "Your chat preferences are cleared. What would you like to eat?",
+        question: "All cleared, we're starting fresh! What would you like to eat?",
         issues: [],
         conversationReset: true,
       };
@@ -1140,8 +1154,8 @@ export async function orchestrateAssistantTurn(
       responseWithoutSession = {
         status: "clarification",
         question: nearUser ?
-          "I can't see your current location right now. Please check your location access, or tell me which area to search around." :
-          "Which location should I search around?",
+          "I can't see your current location right now. Could you check your location access, or tell me an area to search around?" :
+          "Where should I look? Tell me an area, or turn on location access.",
         issues: [{
           code: "search_origin_required",
           message: "A current or selected search location is required.",

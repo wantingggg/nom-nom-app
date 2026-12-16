@@ -146,7 +146,7 @@ void main() {
       expect(controller.olderMessagesCursor, 16);
       expect(
         controller.olderMessagesError,
-        'Nom Nom AI is temporarily unavailable. Please try again.',
+        "Sorry, I can't be reached right now. Please try again in a moment.",
       );
       expect(controller.isLoadingOlderMessages, isFalse);
 

@@ -24,6 +24,7 @@ class AssistantChatEntry {
     this.groupProvenance,
     this.answerCards = const [],
     this.recommendationPositions,
+    this.parts,
   });
 
   /// Stable identity for de-duplication and scroll anchoring: the server
@@ -63,6 +64,9 @@ class AssistantChatEntry {
   /// Positions of [recommendation] to show, when not simply its first five.
   final List<int>? recommendationPositions;
 
+  /// [text] with its bold parts. Only for answers written by the app.
+  final List<AssistantTextPart>? parts;
+
   AssistantChatEntry withoutCurrentRecommendation() => AssistantChatEntry(
     id: id,
     role: role,
@@ -80,8 +84,18 @@ class AssistantChatEntry {
     groupProvenance: groupProvenance,
     answerCards: answerCards,
     recommendationPositions: recommendationPositions,
+    parts: parts,
   );
 }
+
+/// A message that could not be sent, and the exact state it was sent against.
+typedef _FailedMessage = ({
+  String text,
+  String sessionId,
+  int revision,
+  Set<String> entryIds,
+  String? retryEntryId,
+});
 
 /// Outcome of a request for older messages.
 enum AssistantOlderMessagesResult { loaded, nothingNew, failed, discarded }
@@ -125,10 +139,17 @@ class AssistantController {
   /// False once this server has rejected the follow-up request fields.
   bool _serverSupportsClient = true;
 
-  /// The last message, when sending it failed. Nothing resends it.
-  String? get failedMessage => _failedMessage;
-  String? _failedMessage;
-  Set<String> _failedEntryIds = const {};
+  /// The last message, when sending it failed. Nothing resends it unless the
+  /// user asks.
+  String? get failedMessage => _failed?.text;
+  _FailedMessage? _failed;
+
+  /// The error that offers "Try again", when sending again could work.
+  String? get retryEntryId => _failed?.retryEntryId;
+
+  /// The last message, when the server does not have it: for the input box.
+  String? get unsentMessage => _failed?.text ?? _unsentAfterReload;
+  String? _unsentAfterReload;
 
   /// Changes whenever the open conversation is replaced or cleared.
   int get conversationEpoch => _conversationEpoch;
@@ -147,8 +168,8 @@ class AssistantController {
   }
 
   void _clearFailedMessage() {
-    _failedMessage = null;
-    _failedEntryIds = const {};
+    _failed = null;
+    _unsentAfterReload = null;
   }
 
   String _localId() => 'local:${++_localIds}';
@@ -348,26 +369,31 @@ class AssistantController {
           response.session?.sessionId != sessionId) {
         throw const AssistantServiceException(
           kind: AssistantServiceErrorKind.malformedResponse,
-          message: 'The assistant response could not be read.',
+          message: 'Sorry, I couldn\'t read that chat. Let\'s try again.',
         );
       }
       // Validated and current: only now replace the displayed conversation.
-      _resetConversationPaging();
-      session = response.session;
-      recommendationRefreshRequired = response.recommendationRefreshRequired;
-      savedRecommendation = recommendationRefreshRequired
-          ? null
-          : response.lastRecommendation;
-      olderMessagesCursor = paged ? response.olderCursor : null;
-      historyIncomplete = paged ? response.historyIncomplete : null;
-      entries = _currentRecommendationConsistent(
-        response.messages.map(_restoredEntry).toList(growable: false),
-      );
+      _showLoaded(response);
     } catch (_) {
       if (_current(generation)) rethrow;
     } finally {
       if (_current(generation)) isBusy = false;
     }
+  }
+
+  void _showLoaded(AssistantResponse response) {
+    final paged = response.status == AssistantResponseStatus.messagePage;
+    _resetConversationPaging();
+    session = response.session;
+    recommendationRefreshRequired = response.recommendationRefreshRequired;
+    savedRecommendation = recommendationRefreshRequired
+        ? null
+        : response.lastRecommendation;
+    olderMessagesCursor = paged ? response.olderCursor : null;
+    historyIncomplete = paged ? response.historyIncomplete : null;
+    entries = _currentRecommendationConsistent(
+      response.messages.map(_restoredEntry).toList(growable: false),
+    );
   }
 
   /// Loads the page before the oldest loaded turn and prepends it.
@@ -506,11 +532,14 @@ class AssistantController {
     if (message.isEmpty || isBusy || session == null || !_valid) return false;
     final generation = _begin();
     final sessionId = session!.sessionId;
-    final revision = session!.revision;
-    // Retrying the same message replaces its failed attempt.
-    final replaced = message == _failedMessage
-        ? _failedEntryIds
-        : const <String>{};
+    // Retrying the same message replaces its failed attempt. It is sent
+    // against the same revision, so the server refuses it if the first
+    // attempt was saved after all or the chat has moved on.
+    final retried = _failed?.text == message && _failed?.sessionId == sessionId
+        ? _failed
+        : null;
+    final revision = retried?.revision ?? session!.revision;
+    final replaced = retried?.entryIds ?? const <String>{};
     _clearFailedMessage();
     final userEntryId = _localId();
     entries = [
@@ -560,24 +589,90 @@ class AssistantController {
       entries = [...entries, ..._entriesFor(response, measuredFrom)];
       return true;
     } on AssistantServiceException catch (error) {
-      if (_current(generation) && session?.sessionId == sessionId) {
-        final errorEntryId = _localId();
-        _failedMessage = message;
-        _failedEntryIds = {userEntryId, errorEntryId};
-        entries = [
-          ...entries,
-          AssistantChatEntry(
-            id: errorEntryId,
-            role: 'assistant',
-            text: error.message,
-            isError: true,
-          ),
-        ];
+      bool live() => _current(generation) && session?.sessionId == sessionId;
+      if (!live()) return false;
+      var shown = error;
+      if (retried != null && error.kind == AssistantServiceErrorKind.conflict) {
+        final reloaded = await _loadAfterConflict(sessionId);
+        if (!live()) return false;
+        if (reloaded != null) {
+          return _showAfterConflict(reloaded, message, revision);
+        }
+        // Still unknown whether it was saved. Trying again is safe.
+        shown = const AssistantServiceException(
+          kind: AssistantServiceErrorKind.unavailable,
+          message:
+              'Sorry, I couldn\'t check whether your message went through. '
+              'Let\'s try again.',
+        );
       }
+      final errorEntryId = _localId();
+      _failed = (
+        text: message,
+        sessionId: sessionId,
+        revision: revision,
+        entryIds: {userEntryId, errorEntryId},
+        retryEntryId: shown.isRetryable ? errorEntryId : null,
+      );
+      entries = [
+        ...entries,
+        AssistantChatEntry(
+          id: errorEntryId,
+          role: 'assistant',
+          text: shown.message,
+          isError: true,
+        ),
+      ];
       return false;
     } finally {
       if (_current(generation)) isBusy = false;
     }
+  }
+
+  Future<AssistantResponse?> _loadAfterConflict(String sessionId) async {
+    try {
+      final response = await service.send(
+        AssistantLoadMessagesPageRequest(sessionId),
+      );
+      return response.status == AssistantResponseStatus.messagePage &&
+              response.session?.sessionId == sessionId
+          ? response
+          : null;
+    } on AssistantServiceException {
+      return null;
+    }
+  }
+
+  /// A retry was refused because the chat has moved on. Shows the chat as it
+  /// is saved; the message is there when the first attempt did go through.
+  bool _showAfterConflict(
+    AssistantResponse response,
+    String message,
+    int revision,
+  ) {
+    final saved = response.messages.any(
+      (item) =>
+          item.role == 'user' &&
+          item.turn == revision + 1 &&
+          item.text.trim() == message,
+    );
+    _showLoaded(response);
+    if (!saved) _unsentAfterReload = message;
+    entries = [
+      ...entries,
+      AssistantChatEntry(
+        id: _localId(),
+        role: 'assistant',
+        text: saved
+            ? 'Good news, your message had already gone through, so I\'ve '
+                  'refreshed the chat instead of sending it twice. If an answer '
+                  'looks shorter than you expected, just ask me again.'
+            : 'This chat was updated somewhere else, so I\'ve refreshed it and '
+                  'haven\'t sent your message. Please take a quick look before '
+                  'sending it again.',
+      ),
+    ];
+    return saved;
   }
 
   /// Sends a turn with what the app still holds. A server from before
@@ -660,13 +755,20 @@ class AssistantController {
       id: _localId(),
       role: 'assistant',
       text: answer.text,
+      parts: answer.parts,
       answerCards: answer.cards,
       recommendationSessionId: response.session?.sessionId,
     );
+    final turn = response.session?.revision ?? 0;
     if (response.followup case final followup?) {
       return [
         answer(
-          answerAssistantFollowup(followup, _searches, location: location),
+          answerAssistantFollowup(
+            followup,
+            _searches,
+            location: location,
+            turn: turn,
+          ),
         ),
       ];
     }
@@ -688,17 +790,16 @@ class AssistantController {
     final result = answerAssistantMetric(
       focus,
       items,
-      subject:
-          'Of the ${items.length} matching '
-          '${items.length == 1 ? 'restaurant' : 'restaurants'} I found',
+      scope: 'the ${items.length} matches I found',
       justSearched: true,
+      turn: turn,
     );
     final display = response.display;
     return [
       answer(
         display == null
             ? result
-            : AssistantAnswer(result.text, [
+            : result.withCards([
                 for (final position in display.answer) items[position],
               ]),
       ),
@@ -734,8 +835,9 @@ class AssistantController {
         id: _localId(),
         role: 'assistant',
         text:
-            'Here are ${next.length == 1 ? 'one more option' : '${next.length} more options'} '
-            'for the same request.',
+            '${const ['Of course! ', ''][(response.session?.revision ?? 0) % 2]}'
+            '${next.length == 1 ? 'Here\'s one more option' : 'Here are ${_countWord(next.length)} more options'} '
+            'from the same search.',
         recommendationSessionId: response.session?.sessionId,
         answerCards: [
           for (final item in next)
@@ -753,8 +855,8 @@ class AssistantController {
       id: _localId(),
       role: 'assistant',
       text:
-          'I have more options from this earlier list. Tap below to load their '
-          'current details.',
+          'There are more options in this earlier list. Tap below to load '
+          'their current details.',
       historicalRecommendation: more.places,
       recommendationSessionId: response.session?.sessionId,
       groupProvenance: response.recommendationReference,
@@ -770,11 +872,51 @@ class AssistantController {
       recommendation: entry.recommendation,
       explanation: entry.explanation,
       isError: entry.isError,
+      parts: entry.parts,
       recommendationSessionId: entry.recommendationSessionId,
       recommendationSessionRevision: entry.recommendationSessionRevision,
       groupProvenance: entry.groupProvenance,
       recommendationPositions: response.display?.list,
     );
+  }
+
+  static String _countWord(int count) => switch (count) {
+    2 => 'two',
+    3 => 'three',
+    4 => 'four',
+    5 => 'five',
+    _ => '$count',
+  };
+
+  /// Says how many cards follow, without promising that each one fits fully:
+  /// alternatives are labelled on their own cards.
+  String _recommendationText(AssistantResponse response) {
+    final recommendation = response.recommendation!;
+    final total =
+        recommendation.mainResults.length + recommendation.alternatives.length;
+    final count =
+        response.display?.list.length ??
+        (total < assistantRecommendationDisplayLimit
+            ? total
+            : assistantRecommendationDisplayLimit);
+    final other = response.display?.answer.isNotEmpty ?? false;
+    if (other) {
+      return count == 1
+          ? 'Here\'s another option based on your preferences.'
+          : 'Here are ${_countWord(count)} other options based on your '
+                'preferences.';
+    }
+    final first = (response.session?.revision ?? 0).isEven;
+    if (count == 1) {
+      return first
+          ? 'Here you go! I found one place based on your preferences.'
+          : 'I found one place for you, based on your preferences.';
+    }
+    return first
+        ? 'Here you go! These ${_countWord(count)} are based on your '
+              'preferences.'
+        : 'I found some places for you! Here are ${_countWord(count)} based on '
+              'your preferences.';
   }
 
   AssistantChatEntry _liveEntryFor(AssistantResponse response) {
@@ -786,13 +928,13 @@ class AssistantController {
       AssistantResponseStatus.recommendation => AssistantChatEntry(
         role: 'assistant',
         text: switch (response.additionalSearch) {
-          null => 'Here are some restaurants based on your dining preferences.',
+          null => _recommendationText(response),
           'wider_area' =>
-            'I looked further away and found these. They were ranked '
-                'separately, so their Match scores can\'t be compared with the '
-                'earlier ones.',
+            'I looked a little further away and found these for you. They were '
+                'ranked separately, so their Match scores can\'t be compared '
+                'with the earlier ones.',
           _ =>
-            'I searched once more with the same preferences and found these. '
+            'I had another look with the same preferences and found these. '
                 'They were ranked separately, so their Match scores can\'t be '
                 'compared with the earlier ones.',
         },
@@ -804,25 +946,27 @@ class AssistantController {
       AssistantResponseStatus.noResults => AssistantChatEntry(
         role: 'assistant',
         text:
-            'No restaurants matched all of your required preferences. You can change a requirement and try again.',
+            'I couldn\'t find a place that fits everything you asked for. '
+            'Shall we change one thing, like the cuisine, budget or area?',
         recommendation: response.recommendation,
       ),
       AssistantResponseStatus.priorityConflict => AssistantChatEntry(
         role: 'assistant',
         text:
             response.recommendation?.error?.message ??
-            'Those priorities conflict. Tell me which one matters most.',
+            'Those priorities pull in different directions. Which one matters '
+                'most to you?',
       ),
       AssistantResponseStatus.explanation => AssistantChatEntry(
         role: 'assistant',
-        text: response.explanation?.title ?? 'Here is the explanation.',
+        text: response.explanation?.title ?? 'Here\'s the explanation.',
         explanation: response.explanation,
       ),
       AssistantResponseStatus.controlledError => AssistantChatEntry(
         role: 'assistant',
         text:
             response.errorMessage ??
-            'I could not safely complete that request.',
+            'Sorry, I couldn\'t complete that request.',
         isError: true,
       ),
       _ => const AssistantChatEntry(

@@ -12,6 +12,7 @@ enum AssistantServiceErrorKind {
   timeout,
   unavailable,
   malformedResponse,
+  rejected,
   unknown,
 }
 
@@ -19,6 +20,21 @@ class AssistantServiceException implements Exception {
   const AssistantServiceException({required this.kind, required this.message});
   final AssistantServiceErrorKind kind;
   final String message;
+
+  /// Whether sending the same message again could work.
+  bool get isRetryable => switch (kind) {
+    AssistantServiceErrorKind.timeout ||
+    AssistantServiceErrorKind.unavailable ||
+    AssistantServiceErrorKind.malformedResponse ||
+    AssistantServiceErrorKind.unknown => true,
+    AssistantServiceErrorKind.featureDisabled ||
+    AssistantServiceErrorKind.unauthenticated ||
+    AssistantServiceErrorKind.invalidRequest ||
+    AssistantServiceErrorKind.notFound ||
+    AssistantServiceErrorKind.conflict ||
+    AssistantServiceErrorKind.rejected => false,
+  };
+
   @override
   String toString() => message;
 }
@@ -93,14 +109,15 @@ class AssistantService {
     } on FormatException {
       throw const AssistantServiceException(
         kind: AssistantServiceErrorKind.malformedResponse,
-        message: 'The assistant response could not be read.',
+        message: 'Sorry, I couldn\'t read that reply. Let\'s try again.',
       );
     } on AssistantServiceException {
       rethrow;
     } catch (_) {
       throw const AssistantServiceException(
         kind: AssistantServiceErrorKind.unavailable,
-        message: 'Nom Nom AI is temporarily unavailable. Please try again.',
+        message:
+            'Sorry, I can\'t be reached right now. Please try again in a moment.',
       );
     }
   }
@@ -113,27 +130,40 @@ class AssistantService {
       ),
       'invalid-argument' => const AssistantServiceException(
         kind: AssistantServiceErrorKind.invalidRequest,
-        message: 'That request could not be understood safely.',
+        message:
+            'Sorry, I couldn\'t use that request. Could you try it another way?',
       ),
       'not-found' => const AssistantServiceException(
         kind: AssistantServiceErrorKind.notFound,
-        message: 'This chat is no longer available.',
+        message: 'Sorry, this chat is no longer available.',
       ),
       'aborted' => const AssistantServiceException(
         kind: AssistantServiceErrorKind.conflict,
-        message: 'This chat changed elsewhere. Refresh and try again.',
+        message:
+            'This chat was updated somewhere else. Please reopen it from your chat '
+            'history and try again.',
       ),
       'deadline-exceeded' => const AssistantServiceException(
         kind: AssistantServiceErrorKind.timeout,
-        message: 'Nom Nom took too long to reply. Please try again.',
+        message:
+            'Sorry, that took a little longer than expected. Let\'s try again.',
       ),
       'unavailable' => const AssistantServiceException(
         kind: AssistantServiceErrorKind.unavailable,
-        message: 'Nom Nom AI is temporarily unavailable. Please try again.',
+        message:
+            'Sorry, I can\'t be reached right now. Please try again in a moment.',
+      ),
+      'failed-precondition' ||
+      'permission-denied' ||
+      'already-exists' ||
+      'out-of-range' ||
+      'unimplemented' => const AssistantServiceException(
+        kind: AssistantServiceErrorKind.rejected,
+        message: 'Sorry, I can\'t complete that right now.',
       ),
       _ => const AssistantServiceException(
         kind: AssistantServiceErrorKind.unknown,
-        message: 'Nom Nom could not complete this message. Please try again.',
+        message: 'Sorry, something went wrong on my side. Let\'s try again.',
       ),
     };
   }

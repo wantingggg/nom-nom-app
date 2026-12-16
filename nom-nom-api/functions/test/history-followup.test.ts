@@ -46,7 +46,7 @@ test("names require unique matching and failed evidence never becomes official",
     calls++; return {id, name: "Sushi King", types: ["halal_restaurant"]};
   }}, now);
   assert.equal(calls, 2);
-  assert.match(result.problem ?? "", /unique/);
+  assert.match(result.problem ?? "", /which restaurant you mean/);
   const single = await answerHistoryQuestion(reference, {ordinal: 1}, {details: async (id) => ({id, name: "Sushi", types: ["halal_restaurant"]}),
     registry: {loadByPlaceIds: async () => {
       throw new Error("unavailable");

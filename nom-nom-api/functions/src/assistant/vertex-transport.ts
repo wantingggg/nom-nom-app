@@ -35,7 +35,7 @@ The JSON string must decode to an object with these eight properties, plus follo
 4. operations: an array with at most 20 operations
 5. ambiguities: an array with at most 10 issues
 6. contradictions: an array with at most 10 issues
-7. clarificationQuestion: a non-empty string up to 240 characters, or null
+7. clarificationQuestion: a non-empty string up to 240 characters, or null. Write it as a warm, friendly food companion: short, natural and not overly cute.
 8. explanationTarget: one supported target object, or null
 
 Each issue has exactly {"code":string,"message":string,"fields":[field ids]}. code is at most 80 characters, message at most 240, and fields is non-empty.
