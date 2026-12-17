@@ -24,15 +24,27 @@ BoxDecoration _surfaceDecoration({double radius = 18}) {
 }
 
 class ProfileRecommendationsMenu extends StatelessWidget {
-  const ProfileRecommendationsMenu({super.key, this.onPreferencesChanged});
+  const ProfileRecommendationsMenu({
+    super.key,
+    this.onPreferencesChanged,
+    this.onLocationSaved,
+  });
 
+  /// Food Preferences or Budget & Distance was saved.
   final VoidCallback? onPreferencesChanged;
 
-  Future<void> _open(BuildContext context, Widget screen) async {
+  /// Location Settings was saved, even if the location is the same.
+  final VoidCallback? onLocationSaved;
+
+  Future<void> _open(
+    BuildContext context,
+    Widget screen,
+    VoidCallback? onSaved,
+  ) async {
     final saved = await Navigator.of(
       context,
     ).push<bool>(MaterialPageRoute(builder: (_) => screen));
-    if (saved == true && context.mounted) onPreferencesChanged?.call();
+    if (saved == true && context.mounted) onSaved?.call();
   }
 
   @override
@@ -42,19 +54,22 @@ class ProfileRecommendationsMenu extends StatelessWidget {
         icon: Icons.restaurant_outlined,
         title: 'Food Preferences',
         subtitle: 'Cuisine and Halal preferences',
-        onTap: () => _open(context, const FoodPreferencesScreen()),
+        onTap: () =>
+            _open(context, const FoodPreferencesScreen(), onPreferencesChanged),
       ),
       _ProfileMenuItem(
         icon: Icons.tune_rounded,
         title: 'Budget & Distance',
         subtitle: 'Your discovery filters',
-        onTap: () => _open(context, const BudgetDistanceScreen()),
+        onTap: () =>
+            _open(context, const BudgetDistanceScreen(), onPreferencesChanged),
       ),
       _ProfileMenuItem(
         icon: Icons.location_on_outlined,
         title: 'Location Settings',
         subtitle: 'Use your current location',
-        onTap: () => _open(context, const LocationSettingsScreen()),
+        onTap: () =>
+            _open(context, const LocationSettingsScreen(), onLocationSaved),
       ),
     ],
   );
@@ -66,12 +81,14 @@ class ProfilePreferencesScreen extends StatefulWidget {
     this.sharedDirectory,
     this.embedded = false,
     this.onPreferencesChanged,
+    this.onLocationSaved,
     this.signOut,
     this.deleteAccount,
   });
   final DirectorySharedController? sharedDirectory;
   final bool embedded;
   final VoidCallback? onPreferencesChanged;
+  final VoidCallback? onLocationSaved;
 
   /// Test seam; defaults to [AuthService.signOut].
   final Future<void> Function()? signOut;
@@ -263,6 +280,7 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
               const _SectionLabel(title: 'Your recommendations'),
               ProfileRecommendationsMenu(
                 onPreferencesChanged: widget.onPreferencesChanged,
+                onLocationSaved: widget.onLocationSaved,
               ),
               const SizedBox(height: 24),
               SizedBox(

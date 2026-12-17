@@ -363,80 +363,184 @@ void main() {
     );
     expect(tester.takeException(), isNull);
   });
-  testWidgets('current Google details in a reopened chat are attributed', (
-    tester,
-  ) async {
-    await tester.binding.setSurfaceSize(const Size(320, 1400));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    final client = _Client();
-    final session = {
-      'sessionId': '123e4567-e89b-42d3-a456-426614174000',
-      'revision': 4,
-      'updatedAt': '2026-11-18T10:00:00.000Z',
-      'expiresAt': '2026-12-18T10:00:00.000Z',
-    };
-    Map<String, Object> saved(
-      String text, [
-      String? kind,
-      List<String> points = const [],
-    ]) => {
-      'role': 'assistant',
-      'text': text,
-      'createdAt': '2026-11-18T10:00:00.000Z',
-      if (kind != null)
-        'explanation': {'kind': kind, 'title': 'Title $kind', 'points': points},
-    };
-    client.responses
-      ..clear()
-      ..addAll([
-        {
-          'status': 'session_list',
-          'sessions': [session],
-        },
-        {
-          'status': 'session_loaded',
-          'session': session,
-          'messages': [
-            saved('We looked at some recommendations together earlier.'),
-            saved('Compared', 'comparison', [
-              'Cafe One\nGoogle rating: 4.5 stars',
-              'Cafe Two\nGoogle rating: Unavailable',
-            ]),
-            saved('Details', 'restaurant_reason', ['It serves Thai food.']),
-            saved('Ranking', 'ranking_method', ['How it works.']),
-          ],
-        },
-      ]);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: AssistantScreen(
-          service: AssistantService(
-            callableClient: client,
-            authState: _Auth(),
-            enabled: true,
+  group('reopened comparison card', () {
+    const intro = "Let's take a closer look";
+    const note =
+        'These are current Google details, so they may differ from when I '
+        'first suggested these places.';
+    const longName =
+        'Shin Jjajang•Budae Jjigae | Formerly Known As Tsuruhashi: Charcoal '
+        'Fire • NU Sentral';
+
+    Future<void> open(
+      WidgetTester tester,
+      List<(String, String, List<String>)> answers, {
+      double width = 390,
+      double textScale = 1,
+    }) async {
+      await tester.binding.setSurfaceSize(Size(width, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final client = _Client();
+      final session = {
+        'sessionId': '123e4567-e89b-42d3-a456-426614174000',
+        'revision': 4,
+        'updatedAt': '2026-11-18T10:00:00.000Z',
+        'expiresAt': '2026-12-18T10:00:00.000Z',
+      };
+      client.responses
+        ..clear()
+        ..addAll([
+          {
+            'status': 'session_list',
+            'sessions': [session],
+          },
+          {
+            'status': 'session_loaded',
+            'session': session,
+            'messages': [
+              for (final (title, kind, points) in answers)
+                {
+                  'role': 'assistant',
+                  'text': title,
+                  'createdAt': '2026-11-18T10:00:00.000Z',
+                  'explanation': {
+                    'kind': kind,
+                    'title': title,
+                    'points': points,
+                  },
+                },
+            ],
+          },
+        ]);
+      await tester.pumpWidget(
+        MaterialApp(
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: AssistantScreen(
+            service: AssistantService(
+              callableClient: client,
+              authState: _Auth(),
+              enabled: true,
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    // The comparison and the restaurant answer, not the fixed messages.
-    final logo = find.byType(GoogleMapsAttribution);
-    expect(logo, findsNWidgets(2));
-    final comparison = find.textContaining('Cafe Two\n• Google rating');
-    final image = find.descendant(of: logo.first, matching: find.byType(Image));
-    expect(
-      tester.getTopLeft(image).dy,
-      greaterThanOrEqualTo(tester.getBottomLeft(comparison).dy),
-    );
-    expect(
-      tester.getTopLeft(image).dx,
-      closeTo(tester.getTopLeft(comparison).dx, 1),
-    );
-    expect(
-      tester.getTopLeft(find.text('Title restaurant_reason')).dy,
-      greaterThan(tester.getBottomLeft(image).dy),
-    );
-    expect(tester.takeException(), isNull);
+      );
+      await tester.pumpAndSettle();
+    }
+
+    const overview = [
+      'Cafe One\nGoogle rating: 4.9 stars\nGoogle reviews: 354\n'
+          'Estimated price: RM1–20',
+      '$longName\nGoogle rating: Unavailable\nGoogle reviews: 1,887\n'
+          'Google price level: inexpensive\n'
+          'Distance: 1.2 km from you, in a straight line',
+      'Current details were unavailable for 1 of them.',
+      note,
+    ];
+
+    testWidgets('shows aligned rows, a divider, a note and the logo', (
+      tester,
+    ) async {
+      await open(tester, [(intro, 'comparison', overview)]);
+      expect(find.text(intro), findsOneWidget);
+      for (final name in ['Cafe One', longName]) {
+        expect(
+          tester.widget<Text>(find.text(name)).style!.fontWeight,
+          FontWeight.w700,
+        );
+      }
+      for (final text in [
+        '⭐ 4.9',
+        '354',
+        'RM1–20',
+        'Unavailable',
+        '1,887',
+        'inexpensive',
+        '1.2 km from you, in a straight line',
+      ]) {
+        expect(find.text(text), findsOneWidget, reason: text);
+      }
+      // Labels share the left edge and values the right edge.
+      expect(
+        tester.getTopLeft(find.text('Estimated price')).dx,
+        tester.getTopLeft(find.text('Cafe One')).dx,
+      );
+      expect(
+        tester.getTopRight(find.text('354')).dx,
+        closeTo(tester.getTopRight(find.text('RM1–20')).dx, .1),
+      );
+      expect(
+        tester.getTopRight(find.text('⭐ 4.9')).dx,
+        closeTo(tester.getTopRight(find.text('1,887')).dx, .1),
+      );
+      final divider = tester.getCenter(find.byType(Divider)).dy;
+      expect(
+        divider,
+        greaterThan(tester.getBottomLeft(find.text('RM1–20')).dy),
+      );
+      expect(divider, lessThan(tester.getTopLeft(find.text(longName)).dy));
+
+      final info = find.textContaining(note);
+      expect(tester.widget<Text>(info).data, contains('unavailable for 1'));
+      final box = find
+          .ancestor(of: info, matching: find.byType(Container))
+          .first;
+      final boxStyle = tester.widget<Container>(box).decoration;
+      expect((boxStyle! as BoxDecoration).color, const Color(0xFFFFFBEB));
+      final card = find.ancestor(of: box, matching: find.byType(Container));
+      final cardStyle = tester.widget<Container>(card.first).decoration;
+      expect((cardStyle! as BoxDecoration).color, Colors.white);
+
+      final logo = find.byType(GoogleMapsAttribution);
+      expect(logo, findsOneWidget);
+      expect(
+        tester.getTopLeft(logo).dy,
+        greaterThanOrEqualTo(tester.getBottomLeft(box).dy),
+      );
+      expect(
+        tester.getTopRight(logo).dx,
+        closeTo(tester.getTopRight(box).dx, .1),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('fits a narrow screen with large text', (tester) async {
+      await open(
+        tester,
+        [(intro, 'comparison', overview)],
+        width: 320,
+        textScale: 2,
+      );
+      expect(find.text(longName), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a one-question answer stays a sentence', (tester) async {
+      const winner = 'Cafe: One has the highest rating (4.9 stars on Google).';
+      await open(tester, [
+        ("Here's what I found", 'comparison', [winner, note]),
+      ]);
+      expect(find.text(winner), findsOneWidget);
+      expect(find.text(note), findsOneWidget);
+      expect(find.byIcon(Icons.info_outline_rounded), findsOneWidget);
+      expect(find.byType(Divider), findsNothing);
+      expect(find.byType(GoogleMapsAttribution), findsOneWidget);
+    });
+
+    testWidgets('other answer cards keep their design', (tester) async {
+      await open(tester, [
+        ('Current restaurant', 'restaurant_reason', ['It serves Thai food.']),
+        ('How it ranks', 'ranking_method', ['Filters come first.']),
+      ]);
+      expect(find.text('Current restaurant'), findsNWidgets(2));
+      expect(find.text('• It serves Thai food.'), findsOneWidget);
+      expect(find.text('• Filters come first.'), findsOneWidget);
+      expect(find.byType(GoogleMapsAttribution), findsOneWidget);
+    });
   });
   testWidgets('shows guidance without a refresh button for saved results', (
     tester,

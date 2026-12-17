@@ -115,7 +115,9 @@ Live in revision `assistantturnv1-00021-nur` (commit `56760d9`), with no environ
 
 **Rollback.** Revision 00020 ignores `pendingTarget` and drops it on the next turn. It shows the new fixed replies in saved chats as "Earlier assistant message unavailable." until the backend is updated again.
 
-## Earlier answers in history (2026-12-17, local only, not deployed)
+## Earlier answers in history (backend deployed 2026-12-17)
+
+Live in revision `assistantturnv1-00022-juq` (commit `d4ed300`), with no environment, secret or rules change.
 
 Comparison and details answers are not stored, because they contain Google restaurant data. The stored message stays the fixed sentence "Earlier recommendations were reviewed."
 

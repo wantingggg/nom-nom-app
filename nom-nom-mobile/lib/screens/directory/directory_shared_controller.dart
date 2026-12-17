@@ -93,6 +93,16 @@ class DirectorySharedController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Drops results from an area that is no longer searched. Filters stay.
+  void clearResults(String? uid) {
+    if (!isSession(uid)) return;
+    request = null;
+    response = null;
+    restaurants = const [];
+    hasResults = false;
+    notifyListeners();
+  }
+
   Future<void> apply(
     HomeExplicitFilters value,
     String query,

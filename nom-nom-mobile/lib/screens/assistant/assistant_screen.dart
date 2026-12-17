@@ -1044,7 +1044,9 @@ class _MessageGroup extends StatelessWidget {
           ),
           if (entry.explanation case final explanation?) ...[
             const SizedBox(height: 8),
-            _ExplanationCard(explanation: explanation),
+            explanation.kind == 'comparison'
+                ? _ComparisonCard(points: explanation.points)
+                : _ExplanationCard(explanation: explanation),
           ],
           if (recommendation?.retrievalWarnings.contains(
                 'halal_verification_unavailable',
@@ -1389,29 +1391,6 @@ class _ExplanationCard extends StatelessWidget {
             height: 1.45,
             color: AppTheme.mutedText,
           );
-          // A compared restaurant: its name, then one detail per line.
-          if (explanation.kind == 'comparison' && point.contains('\n')) {
-            final lines = point.split('\n');
-            return Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text.rich(
-                TextSpan(
-                  children: [
-                    TextSpan(
-                      text: lines.first,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.darkText,
-                      ),
-                    ),
-                    for (final line in lines.skip(1))
-                      TextSpan(text: '\n• $line'),
-                  ],
-                ),
-                style: style,
-              ),
-            );
-          }
           return Padding(
             padding: const EdgeInsets.only(top: 4),
             child: Text(
@@ -1420,10 +1399,9 @@ class _ExplanationCard extends StatelessWidget {
             ),
           );
         }),
-        // These show current Google details of restaurants. Other explanations
+        // This shows current Google details of a restaurant. Other explanations
         // are about how Nom Nom works. Aligned with the text above.
-        if (explanation.kind == 'comparison' ||
-            explanation.kind == 'restaurant_reason')
+        if (explanation.kind == 'restaurant_reason')
           Transform.translate(
             offset: const Offset(-10, 0),
             child: const GoogleMapsAttribution(),
@@ -1431,6 +1409,151 @@ class _ExplanationCard extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// A comparison made after a chat was reopened, from current Google details.
+/// The message above it carries the title. Each point is either a restaurant
+/// (its name, then "label: value" lines), a sentence, or a note.
+class _ComparisonCard extends StatelessWidget {
+  const _ComparisonCard({required this.points});
+  final List<String> points;
+
+  static const _text = TextStyle(
+    fontFamily: AppTheme.poppinsFont,
+    fontSize: 12,
+    height: 1.45,
+    color: AppTheme.darkText,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final restaurants = points.where((point) => point.contains('\n')).toList();
+    final others = points.where((point) => !point.contains('\n'));
+    // Beside restaurants, every sentence is a note about them. Alone, the
+    // sentences are the answer, and only these two are notes.
+    bool isNote(String point) =>
+        restaurants.isNotEmpty ||
+        point.startsWith('These are current Google details') ||
+        point.startsWith('The original Match scores');
+    final answers = others.where((point) => !isNote(point)).toList();
+    final notes = others.where(isNote).toList();
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (index, restaurant) in restaurants.indexed) ...[
+            if (index > 0)
+              const Divider(height: 25, thickness: 1, color: Color(0xFFE2E8F0)),
+            ..._restaurant(restaurant.split('\n')),
+          ],
+          for (final (index, answer) in answers.indexed)
+            Padding(
+              padding: EdgeInsets.only(top: index == 0 ? 0 : 8),
+              child: Text(answer, style: _text),
+            ),
+          if (notes.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFBEB),
+                border: Border.all(color: const Color(0xFFF4D998)),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(
+                    Icons.info_outline_rounded,
+                    size: 18,
+                    color: AppTheme.brown,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      notes.join('\n'),
+                      style: _text.copyWith(
+                        fontSize: 11,
+                        color: AppTheme.brown,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          // In the same corner as on restaurant cards.
+          const Align(
+            alignment: Alignment.centerRight,
+            child: GoogleMapsAttribution(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Iterable<Widget> _restaurant(List<String> lines) sync* {
+    yield Text(
+      lines.first,
+      style: _text.copyWith(fontSize: 14, fontWeight: FontWeight.w700),
+    );
+    for (final line in lines.skip(1)) {
+      yield Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: _detail(line),
+      );
+    }
+  }
+
+  Widget _detail(String line) {
+    final split = line.indexOf(': ');
+    if (split < 0) return Text(line, style: _text);
+    final label = line.substring(0, split);
+    final value = line.substring(split + 2);
+    final missing = value == 'Unavailable';
+    final isPrice = label == 'Estimated price' || label == 'Google price level';
+    return MergeSemantics(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(
+            flex: 2,
+            child: Text(
+              label == 'Google reviews' ? 'Reviews' : label,
+              style: _text.copyWith(color: AppTheme.mutedText),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            flex: 3,
+            child: Text(
+              label == 'Google rating' && value.endsWith(' stars')
+                  ? '⭐ ${value.substring(0, value.length - 6)}'
+                  : value,
+              textAlign: TextAlign.end,
+              style: _text.copyWith(
+                fontWeight: missing ? null : FontWeight.w500,
+                color: missing
+                    ? AppTheme.mutedText
+                    : isPrice
+                    ? AppTheme.brown
+                    : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 String assistantRecommendationMatchLabel({

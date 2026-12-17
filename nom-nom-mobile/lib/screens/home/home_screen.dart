@@ -12,7 +12,6 @@ import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
-import '../profile/location_settings_screen.dart' show resolveSavedArea;
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 import '../group_dining/group_dining_screen.dart';
@@ -86,6 +85,10 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _showMap = false;
   int _shellSession = 0;
   bool _profilePreferencesChanged = false;
+  bool _profileLocationSaved = false;
+
+  /// The saved location Home last used, to tell when Profile changes it.
+  SavedHomeLocation? _savedLocation;
   final ValueNotifier<int?> _shellSelectionRequest = ValueNotifier(null);
   final ValueNotifier<int> _assistantRefresh = ValueNotifier(0);
   final ValueNotifier<int> _favouritesRefresh = ValueNotifier(0);
@@ -241,6 +244,8 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         if (user != null) _shellSession++;
         _profilePreferencesChanged = false;
+        _profileLocationSaved = false;
+        _savedLocation = null;
         _showMap = false;
         _profilePreferencesKnown = false;
         _hasLoadedRefinePreferences = false;
@@ -328,8 +333,14 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (session == null) return;
     final outcome = await _originResolver.resolveSaved(() async {
+      final generation = _originResolver.generation;
       final profile = await _profileService.getCurrentUserProfile();
-      if (_isCurrentSession(session)) _applyProfilePreferences(profile);
+      if (_isCurrentSession(session)) {
+        _applyProfilePreferences(profile);
+        if (generation == _originResolver.generation) {
+          _savedLocation = savedHomeLocation(profile);
+        }
+      }
       return profile;
     });
     if (!_isCurrentSession(session) ||
@@ -408,34 +419,136 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  /// [locationSaved] means Location Settings was saved. When nothing else
+  /// changed ([preferencesChanged] false) and the location is the same, the
+  /// current results are kept and nothing is searched.
   Future<void> _refreshHomeAfterProfile({
     bool allowCovered = false,
-  }) => runGuardedHomePreferenceRefresh(
-    guard: _authSession,
-    currentUid: () => FirebaseAuth.instance.currentUser?.uid,
-    canApply: () =>
-        mounted && (allowCovered || ModalRoute.of(context)?.isCurrent == true),
-    load: _profileService.getCurrentUserProfile,
-    apply: (profile) async {
-      _applyProfilePreferences(profile);
-      // An area saved in Profile replaces the fallback.
-      if (_origin.isFallback && profile['useCurrentLocation'] != true) {
-        final area = resolveSavedArea(profile['baseArea'] as String?);
-        if (area != null) {
-          setState(() => _originResolver.selectArea(area));
-          _animateTo(area.location);
+    bool preferencesChanged = true,
+    bool locationSaved = false,
+  }) {
+    final generation = _originResolver.generation;
+    return runGuardedHomePreferenceRefresh(
+      guard: _authSession,
+      currentUid: () => FirebaseAuth.instance.currentUser?.uid,
+      canApply: () =>
+          mounted &&
+          (allowCovered || ModalRoute.of(context)?.isCurrent == true),
+      load: _profileService.getCurrentUserProfile,
+      apply: (profile) async {
+        _applyProfilePreferences(profile);
+        var search = preferencesChanged;
+        // A location chosen on Home while this was loading is newer.
+        if (generation == _originResolver.generation) {
+          final adopted = await _adoptSavedLocation(
+            savedHomeLocation(profile),
+            locationSaved: locationSaved,
+          );
+          if (adopted == null) return;
+          search = search || adopted;
         }
+        if (search) {
+          await _loadNearbyRestaurants(
+            center: _cameraTarget,
+            focusExactMatch: false,
+          );
+        }
+      },
+      onError: (_) {
+        // Tried again the next time Profile is left.
+        if (locationSaved) _profileLocationSaved = true;
+        setState(() => _profilePreferencesKnown = false);
+        _showHomeError('Could not refresh your preferences. Please try again.');
+      },
+    );
+  }
+
+  /// Moves Home to the location saved in Profile if it changed. Returns
+  /// whether a new search is needed, or null when something newer (another
+  /// choice, an account change) has taken over.
+  Future<bool?> _adoptSavedLocation(
+    SavedHomeLocation saved, {
+    required bool locationSaved,
+  }) async {
+    final previous = _savedLocation;
+    _savedLocation = saved;
+    final origin = _origin;
+    final inArea = origin.source == RecommendationOriginSource.selectedArea;
+    final changed = previous == null ? locationSaved : saved != previous;
+
+    final area = saved.area;
+    if (area != null) {
+      final sameArea = origin.manualArea && origin.areaName == area.name;
+      if (inArea && sameArea) return false;
+      // A position picked on the map is kept unless the saved area changed.
+      if (!changed && !origin.isFallback && !(locationSaved && inArea)) {
+        return false;
       }
-      await _loadNearbyRestaurants(
-        center: _cameraTarget,
-        focusExactMatch: false,
+      final sameSearch =
+          inArea && !origin.isResolving && origin.target == area.location;
+      setState(() => _originResolver.selectArea(area));
+      if (sameSearch) return false;
+      _showNewSearchArea();
+      return true;
+    }
+
+    if (!saved.current || origin.source == RecommendationOriginSource.gps) {
+      return false;
+    }
+    // Saving again retries a device location that was unavailable.
+    if (!changed && !(locationSaved && inArea && !origin.isResolving)) {
+      return false;
+    }
+    final session = _authSession.capture(
+      FirebaseAuth.instance.currentUser?.uid,
+    );
+    if (session == null) return null;
+    final outcome = await _originResolver.useCurrentLocation();
+    if (!_isCurrentSession(session) ||
+        outcome == HomeLocationOutcome.superseded) {
+      return null;
+    }
+    if (outcome == HomeLocationOutcome.unavailable) {
+      if (_origin.isResolving) {
+        // This replaced the initial lookup, so finish that one.
+        await _initializeMapLocation();
+        return null;
+      }
+      _showHomeError(
+        'Your current location isn’t available. Still searching around '
+        '$_locationLabel.',
       );
-    },
-    onError: (_) {
-      setState(() => _profilePreferencesKnown = false);
-      _showHomeError('Could not refresh your preferences. Please try again.');
-    },
-  );
+      return false;
+    }
+    unawaited(_showCurrentLocationMarker(_origin.target, session));
+    _showNewSearchArea();
+    return true;
+  }
+
+  /// Removes the previous area's results, so they cannot reappear if the
+  /// search for a newly chosen location fails.
+  void _clearPreviousAreaResults() {
+    setState(() {
+      _restaurants = const [];
+      _markerIcons = const {};
+      _selectedRestaurant = null;
+      _latestRecommendationResponse = null;
+    });
+    _directoryController.clearResults(FirebaseAuth.instance.currentUser?.uid);
+  }
+
+  /// Moves the map to the location saved in Profile.
+  void _showNewSearchArea() {
+    final camera = CameraPosition(target: _cameraTarget, zoom: 15.5);
+    _clearPreviousAreaResults();
+    setState(() {
+      _pendingSearchTarget = null;
+      _showSearchThisArea = false;
+      _lastVisibleCamera = camera;
+    });
+    // Not animated: the map may be hidden behind another tab or the list.
+    _mapController?.moveCamera(CameraUpdate.newCameraPosition(camera));
+  }
 
   Future<void> _loadCurrentLocationMarkerIfAuthorized(
     HomeAuthSessionToken session,
@@ -532,7 +645,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// The user asked for their current location (map button or picker).
-  Future<void> _moveToCurrentLocation() async {
+  Future<void> _moveToCurrentLocation({bool clearResults = false}) async {
     final session = _authSession.capture(
       FirebaseAuth.instance.currentUser?.uid,
     );
@@ -558,6 +671,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final location = _origin.target;
     setState(() {});
+    if (clearResults) _clearPreviousAreaResults();
     unawaited(_showCurrentLocationMarker(location, session));
     unawaited(
       _saveLocationChoice(
@@ -566,6 +680,7 @@ class _HomeScreenState extends State<HomeScreen> {
           useCurrentLocation: true,
           currentLocation: GeoPoint(location.latitude, location.longitude),
         ),
+        (current: true, area: null),
         'Unable to save your location setting.',
       ),
     );
@@ -578,10 +693,12 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<void> _saveLocationChoice(
     HomeAuthSessionToken session,
     Future<void> Function() save,
+    SavedHomeLocation saved,
     String failureMessage,
   ) async {
     try {
       await save();
+      if (_isCurrentSession(session)) _savedLocation = saved;
     } catch (_) {
       if (!mounted || !_isCurrentSession(session)) return;
       ScaffoldMessenger.of(
@@ -665,18 +782,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!_isCurrentSession(session) || selection == null) return;
 
     if (selection.useCurrentLocation) {
-      await _moveToCurrentLocation();
+      await _moveToCurrentLocation(
+        clearResults: _origin.source != RecommendationOriginSource.gps,
+      );
       return;
     }
 
     final area = selection.area;
     if (area == null) return;
 
+    final newArea = _cameraTarget != area.location;
     setState(() => _originResolver.selectArea(area));
+    if (newArea) _clearPreviousAreaResults();
     unawaited(
       _saveLocationChoice(
         session,
         () => _profileService.saveSelectedArea(area.name),
+        (current: false, area: area),
         'Unable to save the selected area.',
       ),
     );
@@ -1308,9 +1430,19 @@ class _HomeScreenState extends State<HomeScreen> {
           _directoryFavouritesRefresh.value++;
           unawaited(_loadFavouriteIds());
         }
-        if (previous == 4 && _profilePreferencesChanged) {
+        if (previous == 4 &&
+            (_profilePreferencesChanged || _profileLocationSaved)) {
+          final preferencesChanged = _profilePreferencesChanged;
+          final locationSaved = _profileLocationSaved;
           _profilePreferencesChanged = false;
-          unawaited(_refreshHomeAfterProfile());
+          _profileLocationSaved = false;
+          unawaited(
+            _refreshHomeAfterProfile(
+              allowCovered: locationSaved,
+              preferencesChanged: preferencesChanged,
+              locationSaved: locationSaved,
+            ),
+          );
         }
       },
       groupBuilder: (_) => const GroupDiningScreen(embedded: true),
@@ -1329,6 +1461,7 @@ class _HomeScreenState extends State<HomeScreen> {
         embedded: true,
         sharedDirectory: _directoryController,
         onPreferencesChanged: () => _profilePreferencesChanged = true,
+        onLocationSaved: () => _profileLocationSaved = true,
       ),
       directory: DirectoryViewStack(
         showingMap: _showMap,

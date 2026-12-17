@@ -6,6 +6,19 @@ import '../../models/malaysian_area.dart';
 import '../../models/recommendation_request.dart';
 import '../profile/location_settings_screen.dart' show resolveSavedArea;
 
+/// The location saved in a profile: the device location, or a named area.
+/// [area] is null when nothing recognisable is saved.
+typedef SavedHomeLocation = ({bool current, MalaysianArea? area});
+
+SavedHomeLocation savedHomeLocation(Map<String, dynamic> profile) {
+  if (profile['useCurrentLocation'] == true) return (current: true, area: null);
+  final saved = profile['baseArea'] ?? profile['selectedArea'];
+  return (
+    current: false,
+    area: resolveSavedArea(saved is String ? saved : null),
+  );
+}
+
 /// Where Home and Bite Directory search from. Coordinates, name and source are
 /// always replaced together, so the shown location matches the one used.
 class HomeOrigin {
@@ -104,6 +117,9 @@ class HomeOriginResolver {
   HomeOrigin _origin = HomeOrigin.resolving;
   HomeOrigin get origin => _origin;
 
+  /// Changes whenever a location is chosen or requested.
+  int get generation => _generation;
+
   /// Forgets everything and discards pending requests (account change).
   void reset() {
     _generation++;
@@ -128,11 +144,7 @@ class HomeOriginResolver {
     MalaysianArea? area;
     try {
       final profile = await loadProfile().timeout(profileTimeout);
-      if (profile['useCurrentLocation'] != true) {
-        area = resolveSavedArea(
-          profile['baseArea'] as String? ?? profile['selectedArea'] as String?,
-        );
-      }
+      area = savedHomeLocation(profile).area;
     } catch (_) {
       // Without a readable profile, try the device location.
     }

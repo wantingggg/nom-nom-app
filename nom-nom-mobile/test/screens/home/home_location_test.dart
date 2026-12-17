@@ -10,6 +10,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart' show GoogleMap;
 // ignore: depend_on_referenced_packages
 import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart';
 import 'package:nom_nom_mobile/models/malaysian_area.dart';
@@ -17,9 +18,11 @@ import 'package:nom_nom_mobile/models/restaurant.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
 import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/home/location_picker_screen.dart';
+import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/services/location_service.dart';
 import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/services/user_profile_service.dart';
+import 'package:nom_nom_mobile/widgets/bottom_navigation_bar.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
@@ -29,6 +32,12 @@ class _FakeUser extends Fake
   _FakeUser(this.uid);
   @override
   final String uid;
+  @override
+  String? get displayName => 'Test';
+  @override
+  String? get email => null;
+  @override
+  String? get photoURL => null;
 }
 
 class _FakeAuth extends FirebaseAuthPlatform {
@@ -75,6 +84,51 @@ class _FakeMaps extends GoogleMapsFlutterPlatform {
   }) => const SizedBox.expand();
 }
 
+/// A map with a working controller, recording where the camera is sent.
+class _RecordingMaps extends Fake
+    with MockPlatformInterfaceMixin
+    implements GoogleMapsFlutterPlatform {
+  final moves = <Object>[];
+
+  @override
+  Widget buildViewWithConfiguration(
+    int creationId,
+    void Function(int id) onPlatformViewCreated, {
+    required MapWidgetConfiguration widgetConfiguration,
+    MapConfiguration mapConfiguration = const MapConfiguration(),
+    MapObjects mapObjects = const MapObjects(),
+    Set<Factory<OneSequenceGestureRecognizer>> gestureRecognizers = const {},
+  }) => _CreatedMap(() => onPlatformViewCreated(creationId));
+
+  @override
+  Future<void> moveCamera(CameraUpdate update, {required int mapId}) async =>
+      moves.add(update.toJson());
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      invocation.memberName.toString().contains('"on')
+      ? const Stream<Never>.empty()
+      : Future<void>.value();
+}
+
+class _CreatedMap extends StatefulWidget {
+  const _CreatedMap(this.onCreated);
+  final VoidCallback onCreated;
+  @override
+  State<_CreatedMap> createState() => _CreatedMapState();
+}
+
+class _CreatedMapState extends State<_CreatedMap> {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => widget.onCreated());
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
+}
+
 class _FakeLocation extends Fake implements LocationService {
   Future<Position> Function() position = () async => throw StateError('denied');
   Future<String?> Function() locality = () async => 'George Town';
@@ -90,13 +144,20 @@ class _FakeLocation extends Fake implements LocationService {
 class _FakeProfile extends Fake implements UserProfileService {
   Map<String, dynamic> profile = {};
   final saved = <String>[];
+  Future<Map<String, dynamic>> Function()? load;
+  Object? saveError;
 
   @override
-  Future<Map<String, dynamic>> getCurrentUserProfile() async => profile;
+  Future<Map<String, dynamic>> getCurrentUserProfile() async =>
+      load == null ? profile : await load!();
   @override
   Future<List<String>> getFavouriteIds() async => const [];
   @override
-  Future<void> saveSelectedArea(String area) async => saved.add(area);
+  Future<void> saveSelectedArea(String area) async {
+    if (saveError != null) throw saveError!;
+    saved.add(area);
+  }
+
   @override
   Future<void> saveLocationPreferences({
     required bool useCurrentLocation,
@@ -107,7 +168,11 @@ class _FakeProfile extends Fake implements UserProfileService {
 
 class _FakeRestaurants extends Fake implements RestaurantService {
   final searches = <({double lat, double lng, String query})>[];
+  final strictHalal = <bool>[];
   Object? error;
+
+  /// Answers a search by its latitude; no restaurants when unset.
+  Future<List<Restaurant>> Function(double latitude)? results;
 
   @override
   Future<List<Restaurant>> findNearby({
@@ -122,8 +187,9 @@ class _FakeRestaurants extends Fake implements RestaurantService {
     bool strictHalal = false,
   }) async {
     searches.add((lat: latitude, lng: longitude, query: query));
+    this.strictHalal.add(strictHalal);
     if (error != null) throw error!;
-    return const [];
+    return results == null ? const [] : await results!(latitude);
   }
 }
 
@@ -177,6 +243,52 @@ Future<void> _pump(
   );
   await _settle(tester);
 }
+
+Restaurant _restaurantIn(MalaysianArea area) => Restaurant(
+  id: 'place-${area.name}',
+  name: '${area.name} Cafe',
+  address: area.name,
+  latitude: area.latitude,
+  longitude: area.longitude,
+  userRatingCount: 1,
+  types: const [],
+);
+
+/// Marker images are drawn outside the test clock.
+Future<void> _settleImages(WidgetTester tester) async {
+  for (var i = 0; i < 12; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+}
+
+Future<void> _tapTab(WidgetTester tester, int index) async {
+  tester
+      .widget<AppBottomNavigation>(find.byType(AppBottomNavigation))
+      .onSelected(index);
+  await _settle(tester);
+}
+
+/// Visits Profile, reports what was saved there, and returns Home.
+Future<void> _leaveProfile(
+  WidgetTester tester, {
+  bool location = false,
+  bool preferences = false,
+}) async {
+  await _tapTab(tester, 4);
+  final profile = tester.widget<ProfilePreferencesScreen>(
+    find.byType(ProfilePreferencesScreen),
+  );
+  if (location) profile.onLocationSaved!();
+  if (preferences) profile.onPreferencesChanged!();
+  await _tapTab(tester, 0);
+  await _settleImages(tester);
+}
+
+GoogleMap _map(WidgetTester tester) =>
+    tester.widget<GoogleMap>(find.byType(GoogleMap, skipOffstage: false));
 
 void _expectSearches(List<MalaysianArea> areas) => expect(
   _restaurants.searches.map((s) => (s.lat, s.lng)).toList(),
@@ -421,4 +533,413 @@ void main() {
       expect(errors, isEmpty);
     });
   }
+
+  group('a location saved in Profile', () {
+    final puchong = findMalaysianArea('Puchong')!;
+    final byLatitude = {
+      for (final area in [sunway, ipoh, puchong]) area.latitude: area,
+    };
+
+    setUp(() {
+      _profile.profile = {'baseArea': 'Ipoh'};
+      _restaurants.results = (latitude) async {
+        final area = byLatitude[latitude];
+        return area == null ? const [] : [_restaurantIn(area)];
+      };
+    });
+
+    void expectShown(WidgetTester tester, MalaysianArea area) {
+      expect(find.text(area.name), findsWidgets);
+      expect(find.text('${area.name} Cafe'), findsOneWidget);
+      expect(find.text('1 restaurant found'), findsOneWidget);
+      expect(_map(tester).markers.map((m) => m.position), [area.location]);
+    }
+
+    /// Picks an area from the map header, then returns to the list.
+    Future<void> chooseOnMap(WidgetTester tester, String area) async {
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      await tester.tap(find.widgetWithText(TextButton, 'Ipoh'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField).last, area);
+      await _settle(tester);
+      await tester.tap(find.text(area).last);
+      await _settle(tester);
+      await tester.tap(find.byTooltip('Show list view'));
+      await _settle(tester);
+    }
+
+    testWidgets('moves the label, search, map, markers and list together', (
+      tester,
+    ) async {
+      final maps = _RecordingMaps();
+      final original = GoogleMapsFlutterPlatform.instance;
+      GoogleMapsFlutterPlatform.instance = maps;
+      addTearDown(() => GoogleMapsFlutterPlatform.instance = original);
+      await _pump(tester);
+      await _settleImages(tester);
+      expectShown(tester, ipoh);
+
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh, puchong]);
+      expectShown(tester, puchong);
+      expect(find.text('Ipoh Cafe'), findsNothing);
+      expect(_map(tester).initialCameraPosition.target, puchong.location);
+      expect(
+        maps.moves.last.toString(),
+        contains('${puchong.latitude}, ${puchong.longitude}'),
+      );
+
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      expect(find.text('Puchong'), findsOneWidget);
+      _expectSearches([ipoh, puchong]);
+    });
+
+    testWidgets('makes no request when it is unchanged', (tester) async {
+      await _pump(tester);
+      await _settleImages(tester);
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh]);
+      expectShown(tester, ipoh);
+      // Leaving Profile without saving changes nothing either.
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester);
+      _expectSearches([ipoh]);
+    });
+
+    testWidgets('food or budget changes still refresh the same area', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await _leaveProfile(tester, preferences: true);
+      _expectSearches([ipoh, ipoh]);
+    });
+
+    testWidgets('food and location changes together search once', (
+      tester,
+    ) async {
+      await _pump(tester);
+      _profile.profile = {'baseArea': 'Puchong', 'halalPreference': true};
+      await _leaveProfile(tester, location: true, preferences: true);
+      _expectSearches([ipoh, puchong]);
+    });
+
+    testWidgets('keeps the search text and filters', (tester) async {
+      await _pump(tester);
+      await tester.enterText(find.byType(TextField).first, 'ramen');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _settleImages(tester);
+      await tester.tap(find.textContaining('Halal').first);
+      await _settleImages(tester);
+      expect(_restaurants.strictHalal.last, isTrue);
+      final before = _restaurants.searches.length;
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester, location: true);
+      expect(_restaurants.searches, hasLength(before + 1));
+      expect(_restaurants.searches.last.lat, puchong.latitude);
+      expect(_restaurants.searches.last.query, 'ramen');
+      expect(_restaurants.strictHalal.last, isTrue);
+      expect(find.widgetWithText(TextField, 'ramen'), findsOneWidget);
+    });
+
+    testWidgets('a failed search never shows the previous area', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await _settleImages(tester);
+      _profile.profile = {'baseArea': 'Puchong'};
+      _restaurants.error = const RestaurantServiceException('Search failed.');
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh, puchong]);
+      expect(find.text('Puchong'), findsOneWidget);
+      expect(find.text('Could not load restaurants'), findsOneWidget);
+      expect(find.text('0 restaurants found'), findsOneWidget);
+      expect(find.text('Ipoh Cafe'), findsNothing);
+      expect(_map(tester).markers, isEmpty);
+
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      expect(
+        find.text('Could not load restaurants in this area.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Showing previous results'), findsNothing);
+
+      // Retry searches the new area.
+      _restaurants.error = null;
+      await tester.tap(find.byTooltip('Try again'));
+      await _settleImages(tester);
+      _expectSearches([ipoh, puchong, puchong]);
+      expect(_map(tester).markers.map((m) => m.position), [puchong.location]);
+    });
+
+    testWidgets('a slow search for the previous area is ignored', (
+      tester,
+    ) async {
+      final slow = Completer<List<Restaurant>>();
+      _restaurants.results = (latitude) => latitude == ipoh.latitude
+          ? slow.future
+          : Future.value([_restaurantIn(puchong)]);
+      await _pump(tester);
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester, location: true);
+      expectShown(tester, puchong);
+      slow.complete([_restaurantIn(ipoh)]);
+      await _settleImages(tester);
+      expectShown(tester, puchong);
+    });
+
+    testWidgets('an area chosen on Home meanwhile wins', (tester) async {
+      await _pump(tester);
+      final slow = Completer<Map<String, dynamic>>();
+      _profile.load = () => slow.future;
+      await _leaveProfile(tester, location: true);
+      await chooseOnMap(tester, 'Bandar Sunway');
+      slow.complete({'baseArea': 'Puchong'});
+      await _settleImages(tester);
+      _expectSearches([ipoh, sunway]);
+      expectShown(tester, sunway);
+    });
+
+    testWidgets('replaces a Home choice that could not be saved', (
+      tester,
+    ) async {
+      await _pump(tester);
+      _profile.saveError = StateError('offline');
+      await chooseOnMap(tester, 'Puchong');
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh, puchong, ipoh]);
+      expectShown(tester, ipoh);
+    });
+
+    testWidgets('a searched map position survives an unchanged save', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      _map(tester).onCameraMove!(
+        CameraPosition(target: sunway.location, zoom: 14),
+      );
+      _map(tester).onCameraIdle!();
+      await _settle(tester);
+      await tester.tap(find.textContaining('Search this area'));
+      await _settle(tester);
+      _expectSearches([ipoh, sunway]);
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh, sunway]);
+      // A different saved area does replace it.
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh, sunway, puchong]);
+    });
+
+    testWidgets('switching to the current location searches once there', (
+      tester,
+    ) async {
+      await _pump(tester);
+      _profile.profile = {'useCurrentLocation': true};
+      _location.position = () async => _position(5.4, 100.3);
+      await _leaveProfile(tester, location: true);
+      expect(_restaurants.searches, hasLength(2));
+      expect(_restaurants.searches.last.lat, 5.4);
+      expect(find.text('George Town'), findsOneWidget);
+      expect(find.text('Ipoh Cafe'), findsNothing);
+      // Saved again unchanged: nothing more.
+      await _leaveProfile(tester, location: true);
+      expect(_restaurants.searches, hasLength(2));
+    });
+
+    testWidgets('without GPS says the previous area is still used', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await _settleImages(tester);
+      _profile.profile = {'useCurrentLocation': true};
+      await _leaveProfile(tester, location: true);
+      expect(
+        find.text(
+          'Your current location isn’t available. Still searching around '
+          'Ipoh.',
+        ),
+        findsOneWidget,
+      );
+      _expectSearches([ipoh]);
+      expectShown(tester, ipoh);
+
+      // Saving again once GPS works uses it.
+      _location.position = () async => _position(5.4, 100.3);
+      await _leaveProfile(tester, location: true);
+      expect(_restaurants.searches.last.lat, 5.4);
+      expect(_restaurants.searches, hasLength(2));
+    });
+
+    testWidgets('replaces a device location still being found', (tester) async {
+      final gps = Completer<Position>();
+      _profile.profile = {'useCurrentLocation': true};
+      _location.position = () => gps.future;
+      await _pump(tester);
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester, location: true);
+      gps.complete(_position(5.4, 100.3));
+      await _settleImages(tester);
+      _expectSearches([puchong]);
+      expectShown(tester, puchong);
+    });
+
+    testWidgets('the same area as the fallback drops the label only', (
+      tester,
+    ) async {
+      _profile.profile = {};
+      await _pump(tester);
+      expect(find.text(_fallbackText), findsOneWidget);
+      _profile.profile = {'baseArea': 'Bandar Sunway'};
+      await _leaveProfile(tester, location: true);
+      expect(find.text(_fallbackText), findsNothing);
+      _expectSearches([sunway]);
+    });
+
+    testWidgets('is tried again after the profile could not be read', (
+      tester,
+    ) async {
+      await _pump(tester);
+      _profile.load = () async => throw StateError('offline');
+      await _leaveProfile(tester, location: true);
+      _expectSearches([ipoh]);
+      _profile.load = null;
+      _profile.profile = {'baseArea': 'Puchong'};
+      await _leaveProfile(tester);
+      _expectSearches([ipoh, puchong]);
+    });
+
+    testWidgets('never reaches the next account', (tester) async {
+      await _pump(tester);
+      final slow = Completer<Map<String, dynamic>>();
+      _profile.load = () => slow.future;
+      await _leaveProfile(tester, location: true);
+      _profile
+        ..load = null
+        ..profile = {'baseArea': 'Bandar Sunway'};
+      _auth.signIn('second');
+      await _settleImages(tester);
+      slow.complete({'baseArea': 'Puchong'});
+      await _settleImages(tester);
+      _expectSearches([ipoh, sunway]);
+      expectShown(tester, sunway);
+    });
+  });
+
+  group('a failed search after the map header picker', () {
+    final puchong = findMalaysianArea('Puchong')!;
+
+    Future<void> openPicker(WidgetTester tester) async {
+      _profile.profile = {'baseArea': 'Ipoh'};
+      _restaurants.results = (latitude) async => [
+        _restaurantIn(latitude == ipoh.latitude ? ipoh : puchong),
+      ];
+      await _pump(tester);
+      await _settleImages(tester);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      expect(_map(tester).markers.map((m) => m.position), [ipoh.location]);
+      _restaurants.error = const RestaurantServiceException('Search failed.');
+      await tester.tap(find.widgetWithText(TextButton, 'Ipoh'));
+      await _settle(tester);
+    }
+
+    Future<void> chooseArea(WidgetTester tester, String area) async {
+      await tester.enterText(find.byType(TextField).last, area);
+      await _settle(tester);
+      await tester.tap(find.text(area).last);
+      await _settle(tester);
+    }
+
+    Future<void> expectCleared(WidgetTester tester) async {
+      expect(_map(tester).markers, isEmpty);
+      expect(
+        find.text('Could not load restaurants in this area.'),
+        findsOneWidget,
+      );
+      await tester.tap(find.byTooltip('Show list view'));
+      await _settle(tester);
+      expect(find.text('Ipoh Cafe'), findsNothing);
+      expect(find.text('0 restaurants found'), findsOneWidget);
+      expect(find.text('Could not load restaurants'), findsOneWidget);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+    }
+
+    testWidgets('clears the old area and retries the new one', (tester) async {
+      await openPicker(tester);
+      await chooseArea(tester, 'Puchong');
+      _expectSearches([ipoh, puchong]);
+      expect(find.text('Puchong'), findsOneWidget);
+      await expectCleared(tester);
+
+      _restaurants.error = null;
+      await tester.tap(find.byTooltip('Try again'));
+      await _settleImages(tester);
+      _expectSearches([ipoh, puchong, puchong]);
+      expect(_map(tester).markers.map((m) => m.position), [puchong.location]);
+    });
+
+    testWidgets('clears the old area for the current location too', (
+      tester,
+    ) async {
+      await openPicker(tester);
+      _location.position = () async => _position(5.4, 100.3);
+      await tester.tap(
+        find
+            .textContaining(RegExp('current location', caseSensitive: false))
+            .first,
+      );
+      await _settle(tester);
+      expect(_restaurants.searches, hasLength(2));
+      await expectCleared(tester);
+      await tester.tap(find.byTooltip('Try again'));
+      await _settle(tester);
+      expect(_restaurants.searches, hasLength(3));
+      expect(_restaurants.searches.last.lat, 5.4);
+    });
+
+    testWidgets('keeps results when the same area is chosen again', (
+      tester,
+    ) async {
+      await openPicker(tester);
+      await chooseArea(tester, 'Ipoh');
+      _expectSearches([ipoh, ipoh]);
+      expect(_map(tester).markers.map((m) => m.position), [ipoh.location]);
+    });
+  });
+
+  testWidgets('the Profile menu reports location separately, never on Back', (
+    tester,
+  ) async {
+    final calls = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProfileRecommendationsMenu(
+            onPreferencesChanged: () => calls.add('preferences'),
+            onLocationSaved: () => calls.add('location'),
+          ),
+        ),
+      ),
+    );
+    Future<void> open(String title, bool? result) async {
+      await tester.tap(find.text(title));
+      await _settle(tester);
+      tester.state<NavigatorState>(find.byType(Navigator)).pop(result);
+      await _settle(tester);
+    }
+
+    await open('Location Settings', null);
+    expect(calls, isEmpty);
+    await open('Location Settings', true);
+    await open('Food Preferences', true);
+    await open('Budget & Distance', true);
+    expect(calls, ['location', 'preferences', 'preferences']);
+  });
 }
