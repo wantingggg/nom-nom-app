@@ -81,6 +81,45 @@ class GroupDiningMapAction extends StatelessWidget {
   );
 }
 
+/// The map header's location label: no background until pressed, brown on
+/// hover, and an outline only for keyboard focus.
+final _locationLabelColor = WidgetStateProperty.resolveWith<Color?>(
+  (states) =>
+      states.contains(WidgetState.hovered) ||
+          states.contains(WidgetState.pressed) ||
+          states.contains(WidgetState.focused)
+      ? AppTheme.brown
+      : AppTheme.mutedText,
+);
+final _locationLabelStyle = ButtonStyle(
+  padding: const WidgetStatePropertyAll(EdgeInsets.zero),
+  minimumSize: const WidgetStatePropertyAll(Size.zero),
+  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+  alignment: Alignment.centerLeft,
+  textStyle: WidgetStatePropertyAll(
+    AppTheme.splashDescription.copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+      letterSpacing: 0.3,
+    ),
+  ),
+  foregroundColor: _locationLabelColor,
+  iconColor: _locationLabelColor,
+  overlayColor: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.pressed)
+        ? AppTheme.brown.withValues(alpha: 0.1)
+        : Colors.transparent,
+  ),
+  shape: WidgetStatePropertyAll(
+    RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+  ),
+  side: WidgetStateProperty.resolveWith(
+    (states) => states.contains(WidgetState.focused)
+        ? const BorderSide(color: AppTheme.brown, width: 1.5)
+        : BorderSide.none,
+  ),
+);
+
 class _HomeScreenState extends State<HomeScreen> {
   bool _showMap = false;
   int _shellSession = 0;
@@ -775,6 +814,13 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (_) => LocationPickerScreen(
           selectedArea: _origin.areaName,
           useCurrentLocation: !_origin.manualArea && !_origin.isFallback,
+          currentSearchArea: switch (_origin) {
+            HomeOrigin(isResolving: true) => null,
+            HomeOrigin(source: RecommendationOriginSource.mapPosition) =>
+              'a selected map position',
+            HomeOrigin(areaName: 'Current location') => 'your current location',
+            HomeOrigin(:final areaName) => areaName,
+          },
         ),
       ),
     );
@@ -1552,28 +1598,29 @@ class _HomeScreenState extends State<HomeScreen> {
                               onChooseArea: _openLocationPicker,
                             )
                           : TextButton.icon(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                alignment: Alignment.centerLeft,
-                              ),
+                              style: _locationLabelStyle,
                               onPressed: _openLocationPicker,
                               icon: const Icon(
                                 Icons.location_on_rounded,
                                 color: Color(0xFFE53935),
                                 size: 18,
                               ),
-                              label: Text(
-                                _locationLabel,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppTheme.splashDescription.copyWith(
-                                  fontSize: 12,
-                                  color: AppTheme.mutedText,
-                                  fontWeight: FontWeight.w500,
-                                  letterSpacing: 0.3,
-                                ),
+                              label: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _locationLabel,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 2),
+                                  const Icon(
+                                    Icons.keyboard_arrow_down_rounded,
+                                    size: 16,
+                                  ),
+                                ],
                               ),
                             ),
                     ),

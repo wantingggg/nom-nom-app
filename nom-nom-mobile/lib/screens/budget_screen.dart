@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
+import '../widgets/scroll_when_needed.dart';
 import 'distance_screen.dart';
 
 class BudgetScreen extends StatefulWidget {
@@ -24,7 +25,7 @@ class _BudgetScreenState extends State<BudgetScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(
-        child: Padding(
+        child: ScrollWhenNeeded(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

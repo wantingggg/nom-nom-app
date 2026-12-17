@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../services/user_profile_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/nom_nom_mascot.dart';
+import '../widgets/scroll_when_needed.dart';
 import 'home/home_screen.dart';
 
 class DistanceScreen extends StatefulWidget {
@@ -52,7 +53,7 @@ class _DistanceScreenState extends State<DistanceScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(
-        child: Padding(
+        child: ScrollWhenNeeded(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

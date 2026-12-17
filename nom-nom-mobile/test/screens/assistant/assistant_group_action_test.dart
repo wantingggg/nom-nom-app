@@ -863,7 +863,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(Dialog),
           matching: find.widgetWithText(FilledButton, 'Select'),
         ),
       );
@@ -886,7 +886,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(Dialog),
           matching: find.widgetWithText(FilledButton, 'Select'),
         ),
       );
@@ -964,7 +964,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(
-        of: find.byType(AlertDialog),
+        of: find.byType(Dialog),
         matching: find.widgetWithText(FilledButton, 'Select'),
       ),
     );
@@ -1000,7 +1000,7 @@ void main() {
     expect(find.textContaining('reset the current votes'), findsOneWidget);
     await tester.tap(
       find.descendant(
-        of: find.byType(AlertDialog),
+        of: find.byType(Dialog),
         matching: find.widgetWithText(FilledButton, 'Select'),
       ),
     );
@@ -1029,7 +1029,7 @@ void main() {
       expect(find.textContaining('reset the current votes'), findsNothing);
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(Dialog),
           matching: find.widgetWithText(FilledButton, 'Select'),
         ),
       );
@@ -1103,7 +1103,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(Dialog),
           matching: find.widgetWithText(FilledButton, 'Select'),
         ),
       );

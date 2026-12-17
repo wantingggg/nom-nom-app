@@ -4,6 +4,7 @@ import '../../services/group_dining_service.dart';
 import '../../services/group_vote_request.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
 import 'group_session.dart';
 
 class GroupVotingPanel extends StatefulWidget {
@@ -112,27 +113,15 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
     if (busy || !currentSession) return;
     final requestedRound = round;
     final selectionId = widget.selection['selectionId'];
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Reopen Voting?'),
-        content: const Text(
+    final confirmed = await showNomNomConfirmationDialog(
+      context,
+      title: 'Reopen Voting?',
+      description:
           'This will reopen voting for the selected restaurant. All group members will be able to change their votes again.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Reopen Voting'),
-          ),
-        ],
-      ),
+      confirmLabel: 'Reopen Voting',
     );
     if (!currentSession ||
-        confirmed != true ||
+        !confirmed ||
         round != requestedRound ||
         widget.selection['selectionId'] != selectionId ||
         widget.selection['state'] != 'confirmed') {

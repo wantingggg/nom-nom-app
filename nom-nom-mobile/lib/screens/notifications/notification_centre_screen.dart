@@ -7,6 +7,8 @@ import '../../theme/app_theme.dart';
 import '../../utils/notification_text.dart';
 import '../../widgets/nom_nom_empty_state.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_page_header.dart';
+import '../../widgets/scrolling_page.dart';
 import '../group_dining/group_dining_screen.dart';
 
 const _unavailableMessage = 'This group is no longer available.';
@@ -199,158 +201,148 @@ class _NotificationCentreScreenState extends State<NotificationCentreScreen> {
     final hasUnread = _items.any((item) => !item.read);
     return Scaffold(
       backgroundColor: AppTheme.background,
-      appBar: AppBar(
-        title: Text(
-          'Notifications',
-          style: AppTheme.brandName.copyWith(
-            fontSize: 20,
-            fontWeight: FontWeight.w400,
-          ),
-        ),
-        backgroundColor: AppTheme.background,
-      ),
       body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 0, 20, 0),
-              child: Text(
-                'Stay updated on your group dining activities.',
-                style: TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 12,
-                  color: AppTheme.mutedText,
+        child: RefreshIndicator(
+          color: AppTheme.brown,
+          // Reloading shows its own indicator in the page.
+          onRefresh: () async {
+            if (!_loading) unawaited(_load());
+          },
+          child: ScrollingPage(
+            header: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const NomNomPageHeader.list(
+                  title: 'Notifications',
+                  subtitle: 'Stay updated on your group dining activities.',
                 ),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 8),
-              // On narrow screens or with large text, Mark all as read moves
-              // below the filters instead of squeezing them.
-              child: SizedBox(
-                width: double.infinity,
-                child: Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  runSpacing: 4,
-                  children: [
-                    Wrap(
-                      spacing: 8,
+                const SizedBox(height: 4),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                  // On narrow screens or with large text, Mark all as read moves
+                  // below the filters instead of squeezing them.
+                  child: SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       runSpacing: 4,
                       children: [
-                        _FilterChip(
-                          label: 'All',
-                          selected: !_unreadOnly,
-                          onSelected: () => _setFilter(false),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            _FilterChip(
+                              label: 'All',
+                              selected: !_unreadOnly,
+                              onSelected: () => _setFilter(false),
+                            ),
+                            _FilterChip(
+                              label: 'Unread',
+                              selected: _unreadOnly,
+                              onSelected: () => _setFilter(true),
+                            ),
+                          ],
                         ),
-                        _FilterChip(
-                          label: 'Unread',
-                          selected: _unreadOnly,
-                          onSelected: () => _setFilter(true),
+                        TextButton(
+                          onPressed: _markingAll || _loading || !hasUnread
+                              ? null
+                              : _markAll,
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppTheme.brown,
+                            // Text ends in line with the cards below.
+                            padding: const EdgeInsets.only(left: 12),
+                          ),
+                          child: const Text(
+                            'Mark all as read',
+                            style: TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
                         ),
                       ],
                     ),
-                    TextButton(
-                      onPressed: _markingAll || _loading || !hasUnread
-                          ? null
-                          : _markAll,
-                      style: TextButton.styleFrom(
-                        foregroundColor: AppTheme.brown,
-                        // Text ends in line with the cards below.
-                        padding: const EdgeInsets.only(left: 12),
-                      ),
-                      child: const Text(
-                        'Mark all as read',
-                        style: TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-            Expanded(child: _body()),
-          ],
+            sliver: _content(),
+          ),
         ),
       ),
     );
   }
 
-  Widget _body() {
+  Widget _content() {
     if (_loading) {
-      return const Center(
+      return const SliverCentered(
         child: CircularProgressIndicator(color: AppTheme.brown),
       );
     }
     if (_failed) {
-      return _Message(
-        icon: Icons.cloud_off_rounded,
-        title: 'Notifications couldn’t be loaded.',
-        subtitle: 'Check your connection and try again.',
-        action: TextButton(
-          onPressed: _load,
-          style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
-          child: const Text('Try again'),
+      return SliverCentered(
+        child: _Message(
+          icon: Icons.cloud_off_rounded,
+          title: 'Notifications couldn’t be loaded.',
+          subtitle: 'Check your connection and try again.',
+          action: TextButton(
+            onPressed: _load,
+            style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
+            child: const Text('Try again'),
+          ),
         ),
       );
     }
-    return RefreshIndicator(
-      color: AppTheme.brown,
-      onRefresh: _load,
-      child: _items.isEmpty
-          ? ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              children: [
-                const SizedBox(height: 60),
-                NomNomEmptyState(
-                  mascot: const NomNomSleepingMascot(size: 92),
-                  title: _unreadOnly
-                      ? 'You’re all caught up!'
-                      : 'No notifications yet',
-                  message: _unreadOnly
-                      ? 'There are no unread notifications.'
-                      : 'Your group dining updates will appear here.',
-                ),
-              ],
-            )
-          : ListView.separated(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-              itemCount: _items.length + (_cursor == null ? 0 : 1),
-              separatorBuilder: (_, _) => const SizedBox(height: 10),
-              itemBuilder: (context, index) {
-                if (index == _items.length) {
-                  return Center(
-                    child: _loadingMore
-                        ? const Padding(
-                            padding: EdgeInsets.all(8),
-                            child: CircularProgressIndicator(
-                              color: AppTheme.brown,
-                            ),
-                          )
-                        : TextButton(
-                            onPressed: _loadMore,
-                            style: TextButton.styleFrom(
-                              foregroundColor: AppTheme.brown,
-                            ),
-                            child: const Text('Load more'),
-                          ),
-                  );
-                }
-                final item = _items[index];
-                return NotificationTile(
-                  notification: item,
-                  now: (widget.now ?? DateTime.now)(),
-                  onTap: () => _open(item),
-                  onMarkRead: item.read ? null : () => _markRead(item),
-                );
-              },
-            ),
+    if (_items.isEmpty) {
+      return SliverPaddedList(
+        padding: const EdgeInsets.only(top: 60),
+        children: [
+          NomNomEmptyState(
+            mascot: const NomNomSleepingMascot(size: 92),
+            title: _unreadOnly
+                ? 'You’re all caught up!'
+                : 'No notifications yet',
+            message: _unreadOnly
+                ? 'There are no unread notifications.'
+                : 'Your group dining updates will appear here.',
+          ),
+        ],
+      );
+    }
+    return SliverPadding(
+      padding: const EdgeInsets.fromLTRB(24, 4, 24, 24),
+      sliver: SliverList.separated(
+        itemCount: _items.length + (_cursor == null ? 0 : 1),
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (context, index) {
+          if (index == _items.length) {
+            return Center(
+              child: _loadingMore
+                  ? const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: CircularProgressIndicator(color: AppTheme.brown),
+                    )
+                  : TextButton(
+                      onPressed: _loadMore,
+                      style: TextButton.styleFrom(
+                        foregroundColor: AppTheme.brown,
+                      ),
+                      child: const Text('Load more'),
+                    ),
+            );
+          }
+          final item = _items[index];
+          return NotificationTile(
+            notification: item,
+            now: (widget.now ?? DateTime.now)(),
+            onTap: () => _open(item),
+            onMarkRead: item.read ? null : () => _markRead(item),
+          );
+        },
+      ),
     );
   }
 }

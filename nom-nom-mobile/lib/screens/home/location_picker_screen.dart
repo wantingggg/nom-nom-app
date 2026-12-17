@@ -2,6 +2,17 @@ import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
 import '../../theme/app_theme.dart';
 
+const _gold = Color(0xFFF4D998);
+const _selectedBeige = Color(0xFFF7F2EA);
+
+/// Warm-neutral feedback in place of the default grey.
+final _warmOverlay = WidgetStateProperty.resolveWith<Color?>((states) {
+  const warm = Color(0xFF8B6F47);
+  if (states.contains(WidgetState.pressed)) return warm.withValues(alpha: 0.12);
+  if (states.contains(WidgetState.hovered)) return warm.withValues(alpha: 0.06);
+  return Colors.transparent;
+});
+
 class LocationPickerSelection {
   const LocationPickerSelection.current()
     : area = null,
@@ -20,10 +31,14 @@ class LocationPickerScreen extends StatefulWidget {
     super.key,
     required this.selectedArea,
     required this.useCurrentLocation,
+    this.currentSearchArea,
   });
 
   final String selectedArea;
   final bool useCurrentLocation;
+
+  /// Shown below the title; omitted where no area is being searched.
+  final String? currentSearchArea;
 
   @override
   State<LocationPickerScreen> createState() => _LocationPickerScreenState();
@@ -71,26 +86,44 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
             children: [
               Row(
                 children: [
-                  const SizedBox(width: 48),
                   Expanded(
                     child: Text(
-                      widget.useCurrentLocation
-                          ? 'Current Location'
-                          : widget.selectedArea,
-                      textAlign: TextAlign.center,
+                      'Select Location',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: AppTheme.brandName.copyWith(fontSize: 22),
+                      style: AppTheme.brandName.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w400,
+                      ),
                     ),
                   ),
                   IconButton(
                     onPressed: () => Navigator.of(context).pop(),
                     icon: const Icon(Icons.close_rounded),
-                    color: AppTheme.darkText,
+                    color: AppTheme.brown,
                   ),
                 ],
               ),
-              const SizedBox(height: 24),
+              if (widget.currentSearchArea case final area?)
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.location_on_outlined,
+                      size: 16,
+                      color: AppTheme.brown,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Currently exploring $area',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.splashDescription,
+                      ),
+                    ),
+                  ],
+                ),
+              const SizedBox(height: 16),
               SizedBox(
                 height: 44,
                 child: TextField(
@@ -172,33 +205,56 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: ClipRect(
-                  child: visibleAreas.isEmpty
-                      ? const Center(
-                          child: Text(
-                            'No areas found',
-                            style: TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              color: AppTheme.mutedText,
-                            ),
+                child: visibleAreas.isEmpty
+                    ? const Center(
+                        child: Text(
+                          'No areas found',
+                          style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            color: AppTheme.mutedText,
                           ),
-                        )
-                      : ListView.builder(
-                          clipBehavior: Clip.hardEdge,
-                          padding: EdgeInsets.zero,
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          itemCount: visibleAreas.length,
-                          itemBuilder: (context, index) {
-                            final area = visibleAreas[index];
-                            return _AreaTile(
-                              area: area,
-                              selected: widget.selectedArea == area.name,
-                              onTap: _selectArea,
-                            );
-                          },
                         ),
-                ),
+                      )
+                    : Align(
+                        alignment: Alignment.topCenter,
+                        child: Material(
+                          key: const Key('area-group'),
+                          color: Colors.white,
+                          clipBehavior: Clip.antiAlias,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(18),
+                            side: const BorderSide(color: Color(0xFFE8E5E0)),
+                          ),
+                          child: ListView.separated(
+                            // A short list ends with its last row.
+                            shrinkWrap: true,
+                            padding: EdgeInsets.zero,
+                            keyboardDismissBehavior:
+                                ScrollViewKeyboardDismissBehavior.onDrag,
+                            itemCount: visibleAreas.length,
+                            separatorBuilder: (_, _) => const Divider(
+                              height: 1,
+                              color: Color(0xFFE8E5E0),
+                            ),
+                            itemBuilder: (context, index) {
+                              final area = visibleAreas[index];
+                              return _AreaTile(
+                                area: area,
+                                selected:
+                                    !widget.useCurrentLocation &&
+                                    widget.selectedArea == area.name,
+                                outlineRadius: BorderRadius.vertical(
+                                  top: Radius.circular(index == 0 ? 18 : 0),
+                                  bottom: Radius.circular(
+                                    index == visibleAreas.length - 1 ? 18 : 0,
+                                  ),
+                                ),
+                                onTap: _selectArea,
+                              );
+                            },
+                          ),
+                        ),
+                      ),
               ),
             ],
           ),
@@ -211,13 +267,69 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
     Navigator.of(context).pop(LocationPickerSelection.area(area));
   }
 
-  OutlineInputBorder _searchBorder({
-    Color color = const Color(0xFFF4D998),
-    double width = 1,
-  }) {
+  OutlineInputBorder _searchBorder({Color color = _gold, double width = 1}) {
     return OutlineInputBorder(
       borderRadius: BorderRadius.circular(18),
       borderSide: BorderSide(color: color, width: width),
+    );
+  }
+}
+
+/// A tappable row with warm feedback and an outline for keyboard focus.
+class _PickerRow extends StatefulWidget {
+  const _PickerRow({
+    required this.onTap,
+    required this.color,
+    required this.borderRadius,
+    required this.selected,
+    required this.child,
+    this.borderColor,
+  });
+
+  final VoidCallback onTap;
+  final Color color;
+  final BorderRadius borderRadius;
+  final bool selected;
+  final Color? borderColor;
+  final Widget child;
+
+  @override
+  State<_PickerRow> createState() => _PickerRowState();
+}
+
+class _PickerRowState extends State<_PickerRow> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = _focused ? AppTheme.brown : widget.borderColor;
+    return Semantics(
+      selected: widget.selected,
+      button: true,
+      child: Material(
+        color: widget.color,
+        borderRadius: widget.borderRadius,
+        child: InkWell(
+          onTap: widget.onTap,
+          onFocusChange: (focused) => setState(() => _focused = focused),
+          overlayColor: _warmOverlay,
+          borderRadius: widget.borderRadius,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 48),
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            foregroundDecoration: borderColor == null
+                ? null
+                : BoxDecoration(
+                    border: Border.all(
+                      color: borderColor,
+                      width: _focused ? 2 : 1,
+                    ),
+                    borderRadius: widget.borderRadius,
+                  ),
+            child: widget.child,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -230,51 +342,37 @@ class _CurrentLocationTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
+    return _PickerRow(
+      onTap: onTap,
       color: Colors.white,
       borderRadius: BorderRadius.circular(18),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        child: Container(
-          width: double.infinity,
-          height: 58,
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          decoration: BoxDecoration(
-            border: Border.all(
-              color: selected ? AppTheme.brown : const Color(0xFFF4D998),
-              width: selected ? 1.5 : 1,
-            ),
-            borderRadius: BorderRadius.circular(18),
+      borderColor: _gold,
+      selected: selected,
+      child: Row(
+        children: [
+          const Icon(
+            Icons.my_location_rounded,
+            size: 20,
+            color: AppTheme.brown,
           ),
-          child: Row(
-            children: [
-              const Icon(
-                Icons.my_location_rounded,
-                size: 21,
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text(
+              'Use current location',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
                 color: AppTheme.brown,
               ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: Text(
-                  'Current Location',
-                  style: TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.darkText,
-                  ),
-                ),
-              ),
-              if (selected)
-                const Icon(
-                  Icons.check_rounded,
-                  color: AppTheme.brown,
-                  size: 21,
-                ),
-            ],
+            ),
           ),
-        ),
+          Icon(
+            selected ? Icons.check_rounded : Icons.chevron_right_rounded,
+            color: AppTheme.brown,
+            size: 20,
+          ),
+        ],
       ),
     );
   }
@@ -321,30 +419,42 @@ class _AreaTile extends StatelessWidget {
   const _AreaTile({
     required this.area,
     required this.selected,
+    required this.outlineRadius,
     required this.onTap,
   });
 
   final MalaysianArea area;
   final bool selected;
+
+  /// Follows the container's corners on the first and last rows.
+  final BorderRadius outlineRadius;
   final ValueChanged<MalaysianArea> onTap;
 
   @override
   Widget build(BuildContext context) {
-    return ListTile(
-      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-      title: Text(
-        area.name,
-        style: const TextStyle(
-          fontFamily: AppTheme.poppinsFont,
-          fontSize: 16,
-          color: AppTheme.darkText,
-          letterSpacing: 0.3,
-        ),
-      ),
-      trailing: selected
-          ? const Icon(Icons.check_rounded, color: AppTheme.brown, size: 20)
-          : null,
+    return _PickerRow(
       onTap: () => onTap(area),
+      color: selected ? _selectedBeige : Colors.white,
+      borderRadius: outlineRadius,
+      selected: selected,
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              area.name,
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+                fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                color: selected ? AppTheme.brown : AppTheme.darkText,
+                letterSpacing: 0.3,
+              ),
+            ),
+          ),
+          if (selected)
+            const Icon(Icons.check_rounded, size: 20, color: AppTheme.brown),
+        ],
+      ),
     );
   }
 }

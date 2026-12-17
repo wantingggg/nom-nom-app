@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import '../services/location_service.dart';
 import '../services/user_profile_service.dart';
 import '../widgets/nom_nom_mascot.dart';
+import '../widgets/scroll_when_needed.dart';
 import 'budget_screen.dart';
 import 'home/home_screen.dart';
 
@@ -97,7 +98,7 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(
-        child: Padding(
+        child: ScrollWhenNeeded(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,

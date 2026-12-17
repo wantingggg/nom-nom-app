@@ -3,6 +3,7 @@ import '../../models/malaysian_area.dart';
 import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_page_header.dart';
 import '../home/location_picker_screen.dart';
 
 /// Saves the location preference ([UserProfileService.saveLocationPreferences]).
@@ -171,23 +172,9 @@ class _LocationSettingsScreenState extends State<LocationSettingsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: IconButton.styleFrom(foregroundColor: AppTheme.brown),
-                icon: const Icon(Icons.arrow_back_rounded),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                'Location Settings',
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Where should your next food adventure begin?',
-                style: AppTheme.splashDescription,
+              const NomNomPageHeader(
+                title: 'Location Settings',
+                subtitle: 'Where should your next food adventure begin?',
               ),
               const SizedBox(height: 24),
               const Center(child: NomNomLocationMascot(width: 200)),

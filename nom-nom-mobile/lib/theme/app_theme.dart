@@ -4,7 +4,10 @@ class AppTheme {
   static const bodyFont = 'PlusJakartaSans';
   static const displayFont = 'DMSerifDisplay';
   static const condensedFont = 'Roboto_Condensed';
-  static const poppinsFont = 'Poppins';
+
+  /// The app's main sans-serif. It is Roboto, not Poppins, which was named
+  /// here but never bundled; the old name is kept to avoid a wide rename.
+  static const poppinsFont = 'Roboto';
 
   static const background = Color(0xFFFAF8F5);
   static const darkText = Color(0xFF1E293B);

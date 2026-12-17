@@ -22,6 +22,7 @@ import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/services/location_service.dart';
 import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/services/user_profile_service.dart';
+import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/widgets/bottom_navigation_bar.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -912,6 +913,56 @@ void main() {
       _expectSearches([ipoh, ipoh]);
       expect(_map(tester).markers.map((m) => m.position), [ipoh.location]);
     });
+  });
+
+  testWidgets('the map label turns brown on hover without a background', (
+    tester,
+  ) async {
+    _profile.profile = {'baseArea': 'Ipoh'};
+    await _pump(tester);
+    await tester.tap(find.byTooltip('Show map view'));
+    await _settle(tester);
+    final button = find.widgetWithText(TextButton, 'Ipoh');
+    final chevron = find.descendant(
+      of: button,
+      matching: find.byIcon(Icons.keyboard_arrow_down_rounded),
+    );
+    Color? textColor() => tester
+        .widget<RichText>(
+          find.descendant(
+            of: find.text('Ipoh'),
+            matching: find.byType(RichText),
+          ),
+        )
+        .text
+        .style
+        ?.color;
+    Color? chevronColor() => IconTheme.of(tester.element(chevron)).color;
+    expect(textColor(), AppTheme.mutedText);
+    expect(chevronColor(), AppTheme.mutedText);
+
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: Offset.zero);
+    addTearDown(mouse.removePointer);
+    await mouse.moveTo(tester.getCenter(button));
+    await _settle(tester);
+    expect(textColor(), AppTheme.brown);
+    expect(chevronColor(), AppTheme.brown);
+
+    final style = tester.widget<TextButton>(button).style!;
+    const hovered = {WidgetState.hovered};
+    expect(style.overlayColor!.resolve(hovered), Colors.transparent);
+    expect(style.side!.resolve(hovered), BorderSide.none);
+    expect(style.side!.resolve({WidgetState.focused})!.color, AppTheme.brown);
+    expect(
+      style.overlayColor!.resolve({WidgetState.pressed}),
+      isNot(Colors.transparent),
+    );
+
+    await tester.tap(button);
+    await _settle(tester);
+    expect(find.text('Select Location'), findsOneWidget);
+    expect(find.text('Currently exploring Ipoh'), findsOneWidget);
   });
 
   testWidgets('the Profile menu reports location separately, never on Back', (

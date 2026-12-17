@@ -99,6 +99,8 @@ class _BottomNavigationItem extends StatelessWidget {
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 10,
                   fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  // Keeps the selected Group Dining on one line at 360 px.
+                  letterSpacing: 0,
                   color: color,
                 ),
               ),

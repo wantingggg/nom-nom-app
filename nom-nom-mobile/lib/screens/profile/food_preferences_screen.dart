@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
+import '../../widgets/nom_nom_page_header.dart';
 import '../../models/profile_preferences.dart';
 import '../../services/user_profile_service.dart';
 import '../../widgets/preferences_load_error.dart';
@@ -204,28 +205,14 @@ class _FoodPreferencesScreenState extends State<FoodPreferencesScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: IconButton.styleFrom(foregroundColor: AppTheme.brown),
-                icon: const Icon(Icons.arrow_back_rounded),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                'Food Preferences',
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Tell Nom Nom what you love to eat.',
-                style: AppTheme.splashDescription,
+              const NomNomPageHeader(
+                title: 'Food Preferences',
+                subtitle: 'Tell Nom Nom what you love to eat.',
               ),
               const SizedBox(height: 36),
               SizedBox(

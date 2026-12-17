@@ -192,6 +192,7 @@ void main() {
         await tester.tap(find.text(label));
       }
       await tester.pump(const Duration(seconds: 11));
+      expect(find.byType(Dialog), findsNothing);
       expect(tester.takeException(), isNull);
       expect(service.requests, isEmpty);
       expect(service.recommendationRequests, hasLength(polls));

@@ -146,7 +146,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     }
 
-    testWidgets('solid dark-slate, rounded, white Poppins, max 260 wide', (
+    testWidgets('solid dark-slate, rounded, white Roboto, max 260 wide', (
       tester,
     ) async {
       await show(tester, 400);

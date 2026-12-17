@@ -80,92 +80,100 @@ class _RestaurantDetailsScreenState extends State<RestaurantDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final inSheet = ModalRoute.of(context) is ModalBottomSheetRoute;
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: FutureBuilder<RestaurantDetails>(
-        future: _details,
-        builder: (context, snapshot) {
-          final details = snapshot.data;
-          final restaurant = details?.restaurant ?? widget.restaurant;
-          final cuisine = RestaurantCuisineClassifier.classify(restaurant);
-          final isGoogleListedHalal = restaurant.types.contains(
-            'halal_restaurant',
-          );
-          final halalStatus =
-              widget.halalStatus ??
-              (isGoogleListedHalal ? 'google_listed_halal' : null);
+      // A full page must stay clear of the status bar and notch while scrolling.
+      // The sheet is already below them.
+      body: SafeArea(
+        left: !inSheet,
+        right: !inSheet,
+        bottom: false,
+        child: FutureBuilder<RestaurantDetails>(
+          future: _details,
+          builder: (context, snapshot) {
+            final details = snapshot.data;
+            final restaurant = details?.restaurant ?? widget.restaurant;
+            final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+            final isGoogleListedHalal = restaurant.types.contains(
+              'halal_restaurant',
+            );
+            final halalStatus =
+                widget.halalStatus ??
+                (isGoogleListedHalal ? 'google_listed_halal' : null);
 
-          return CustomScrollView(
-            slivers: [
-              SliverToBoxAdapter(
-                child: _RestaurantHero(
-                  restaurant: restaurant,
-                  photos: details?.photos ?? _fallbackPhotos(restaurant),
-                  isFavourite: _isFavourite,
-                  onClose: () => Navigator.of(context).pop(),
-                  onFavourite: () => _toggleFavourite(restaurant),
+            return CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: _RestaurantHero(
+                    restaurant: restaurant,
+                    photos: details?.photos ?? _fallbackPhotos(restaurant),
+                    isFavourite: _isFavourite,
+                    onClose: () => Navigator.of(context).pop(),
+                    onFavourite: () => _toggleFavourite(restaurant),
+                  ),
                 ),
-              ),
-              SliverPadding(
-                padding: EdgeInsets.fromLTRB(
-                  20,
-                  22,
-                  20,
-                  36 + MediaQuery.paddingOf(context).bottom,
-                ),
-                sliver: SliverList.list(
-                  children: [
-                    _RestaurantHeading(
-                      restaurant: restaurant,
-                      cuisineLabel: cuisine.label,
-                      distanceKm: widget.distanceKm,
-                      openNow: details?.openNow,
-                      isGoogleListedHalal: isGoogleListedHalal,
-                    ),
-                    HalalEvidenceLabel(status: halalStatus),
-                    if (widget.recommendationContext case final context?) ...[
-                      if (context.placeId == widget.restaurant.id) ...[
-                        const SizedBox(height: 22),
-                        _RecommendationPanel(context: context),
-                        const SizedBox(height: 18),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    22,
+                    20,
+                    36 + MediaQuery.paddingOf(context).bottom,
+                  ),
+                  sliver: SliverList.list(
+                    children: [
+                      _RestaurantHeading(
+                        restaurant: restaurant,
+                        cuisineLabel: cuisine.label,
+                        distanceKm: widget.distanceKm,
+                        openNow: details?.openNow,
+                        isGoogleListedHalal: isGoogleListedHalal,
+                      ),
+                      HalalEvidenceLabel(status: halalStatus),
+                      if (widget.recommendationContext case final context?) ...[
+                        if (context.placeId == widget.restaurant.id) ...[
+                          const SizedBox(height: 22),
+                          _RecommendationPanel(context: context),
+                          const SizedBox(height: 18),
+                        ],
+                      ],
+                      _SummaryPanel(
+                        restaurant: restaurant,
+                        cuisineLabel: cuisine.label,
+                        openNow: details?.openNow,
+                        isGoogleListedHalal: isGoogleListedHalal,
+                      ),
+                      const SizedBox(height: 18),
+                      _ReviewsPanel(
+                        restaurant: restaurant,
+                        reviews: details?.reviews ?? const [],
+                      ),
+                      const SizedBox(height: 18),
+                      _ContactPanel(
+                        restaurant: restaurant,
+                        details: details,
+                        isLoading:
+                            snapshot.connectionState != ConnectionState.done,
+                      ),
+                      if (snapshot.hasError) ...[
+                        const SizedBox(height: 14),
+                        const Text(
+                          'Some live details could not be loaded. The available nearby information is still shown.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 11,
+                            color: AppTheme.mutedText,
+                          ),
+                        ),
                       ],
                     ],
-                    _SummaryPanel(
-                      restaurant: restaurant,
-                      cuisineLabel: cuisine.label,
-                      openNow: details?.openNow,
-                      isGoogleListedHalal: isGoogleListedHalal,
-                    ),
-                    const SizedBox(height: 18),
-                    _ReviewsPanel(
-                      restaurant: restaurant,
-                      reviews: details?.reviews ?? const [],
-                    ),
-                    const SizedBox(height: 18),
-                    _ContactPanel(
-                      restaurant: restaurant,
-                      details: details,
-                      isLoading:
-                          snapshot.connectionState != ConnectionState.done,
-                    ),
-                    if (snapshot.hasError) ...[
-                      const SizedBox(height: 14),
-                      const Text(
-                        'Some live details could not be loaded. The available nearby information is still shown.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 11,
-                          color: AppTheme.mutedText,
-                        ),
-                      ),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }

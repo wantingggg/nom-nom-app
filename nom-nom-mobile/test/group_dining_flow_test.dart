@@ -1,3 +1,4 @@
+import 'package:nom_nom_mobile/widgets/nom_nom_confirmation_dialog.dart';
 import 'package:nom_nom_mobile/widgets/restaurant_photo_fallback.dart';
 // Synthetic snapshot doubles exercise stream ordering without production data.
 // ignore_for_file: subtype_of_sealed_class
@@ -266,6 +267,36 @@ Widget groupShell(FakeService service, {Key? key}) => MaterialApp(
   ),
 );
 
+/// Opens the leave confirmation and cancels it, which must send nothing, then
+/// opens it again and confirms.
+Future<void> confirmLeave(
+  WidgetTester tester,
+  String button,
+  String confirm,
+  FakeService service,
+) async {
+  Finder inDialog(String text) =>
+      find.descendant(of: find.byType(Dialog), matching: find.text(text));
+  Future<void> settle() async {
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+  }
+
+  for (final label in ['Cancel', confirm]) {
+    await tester.tap(find.text(button));
+    await settle();
+    expect(find.byType(NomNomConfirmationDialog), findsOneWidget);
+    expect(service.requests, isEmpty);
+    expect(find.byType(GroupRoomScreen), findsOneWidget);
+    await tester.tap(inDialog(label));
+    if (label == 'Cancel') {
+      await settle();
+      expect(find.byType(Dialog), findsNothing);
+      expect(service.requests, isEmpty);
+    }
+  }
+}
+
 /// The Group Match icon only; the results page has another info icon.
 final _groupMatchInfoIcon = find.byWidgetPredicate(
   (widget) =>
@@ -303,7 +334,12 @@ void main() {
       expect(find.byType(GroupRoomScreen), findsOneWidget);
       expect(service.activeCalls, 1);
       service.activeId = null;
-      await tester.tap(find.text('Close & Leave Group'));
+      await confirmLeave(
+        tester,
+        'Close & Leave Group',
+        'Close & Leave',
+        service,
+      );
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       expect(service.requests.single, {'action': 'leave', 'groupId': id});
@@ -495,7 +531,7 @@ void main() {
     );
     await tester.pump();
     service.activeId = null;
-    await tester.tap(find.text('Leave Group'));
+    await confirmLeave(tester, 'Leave Group', 'Leave Group', service);
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
     expect(service.requests.single, {'action': 'leave', 'groupId': id});
@@ -662,6 +698,7 @@ void main() {
       );
       await tester.pump();
       await tester.ensureVisible(find.text('View Recommendations'));
+      await tester.pump();
       await tester.tap(find.text('View Recommendations'));
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
@@ -1261,6 +1298,7 @@ void main() {
     );
     await tester.pump();
     await tester.ensureVisible(find.text('Generate Recommendations'));
+    await tester.pump();
     await tester.tap(find.text('Generate Recommendations'));
     await tester.pump();
     expect(
@@ -1871,7 +1909,7 @@ void main() {
     );
     await tester.pump();
     expect(find.text('Close & Leave Group'), findsNothing);
-    await tester.tap(find.text('Leave Group'));
+    await confirmLeave(tester, 'Leave Group', 'Leave Group', service);
     await tester.pumpAndSettle();
     expect(service.requests.single, {'action': 'leave', 'groupId': id});
     expect(service.remembered, isNull);
@@ -1947,7 +1985,7 @@ void main() {
       ]),
     );
     await tester.pump();
-    await tester.tap(find.text('Close & Leave Group'));
+    await confirmLeave(tester, 'Close & Leave Group', 'Close & Leave', service);
     await tester.pumpAndSettle();
     expect(service.requests.single, {'action': 'leave', 'groupId': id});
     expect(service.remembered, isNull);
@@ -2232,7 +2270,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(
         find.descendant(
-          of: find.byType(AlertDialog),
+          of: find.byType(Dialog),
           matching: find.widgetWithText(FilledButton, 'Change'),
         ),
       );
@@ -2304,7 +2342,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(
       find.descendant(
-        of: find.byType(AlertDialog),
+        of: find.byType(Dialog),
         matching: find.widgetWithText(FilledButton, 'Change'),
       ),
     );
@@ -3081,6 +3119,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     await tester.ensureVisible(find.text('View Recommendations'));
+    await tester.pump();
     await tester.tap(find.text('View Recommendations'));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
@@ -3271,6 +3310,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.ensureVisible(find.text('Yes'));
+      await tester.pump();
       await tester.tap(find.text('Yes'));
       await tester.pump();
       expect(old.voteRequests, hasLength(1));

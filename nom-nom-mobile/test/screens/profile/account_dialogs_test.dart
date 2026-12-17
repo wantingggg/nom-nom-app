@@ -1,6 +1,7 @@
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_core_platform_interface/test.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/utils/signed_out_redirect.dart';
@@ -42,7 +43,7 @@ Future<void> _openPasswordDialog(WidgetTester tester) async {
 }
 
 bool _sideBySide(WidgetTester tester, String cancel, String confirm) {
-  final a = tester.getRect(find.widgetWithText(OutlinedButton, cancel));
+  final a = tester.getRect(find.widgetWithText(TextButton, cancel));
   final b = tester.getRect(find.widgetWithText(FilledButton, confirm));
   return (a.center.dy - b.center.dy).abs() < 1;
 }
@@ -101,8 +102,8 @@ void main() {
         (decoration.focusedBorder! as OutlineInputBorder).borderSide.color,
         const Color(0xFF92400E),
       );
-      final cancel = tester.widget<OutlinedButton>(
-        find.widgetWithText(OutlinedButton, 'Cancel'),
+      final cancel = tester.widget<TextButton>(
+        find.widgetWithText(TextButton, 'Cancel'),
       );
       expect(
         cancel.style!.foregroundColor!.resolve({}),
@@ -113,7 +114,7 @@ void main() {
       );
       expect(
         continueButton.style!.backgroundColor!.resolve({}),
-        const Color(0xFFBA4E49),
+        const Color(0xFFA63D32),
       );
       expect(
         tester.getSize(find.widgetWithText(FilledButton, 'Continue')).height,
@@ -166,9 +167,7 @@ void main() {
       expect(_sideBySide(tester, 'Cancel', 'Log Out'), isTrue);
     });
 
-    testWidgets('Delete Account label is one line and never overflows', (
-      tester,
-    ) async {
+    testWidgets('Delete Account label is never cut off', (tester) async {
       for (final (width, scale) in [(390.0, 1.0), (320.0, 1.0), (390.0, 2.0)]) {
         await _pump(tester, width: width, textScale: scale);
         await _openConfirmation(tester, 'Delete Account');
@@ -176,8 +175,10 @@ void main() {
           of: find.byType(Dialog),
           matching: find.text('Delete Account'),
         );
-        final text = tester.widget<Text>(label);
-        expect(text.maxLines, 1);
+        final text = tester.renderObject<RenderParagraph>(
+          find.descendant(of: label, matching: find.byType(RichText)),
+        );
+        expect(text.didExceedMaxLines, isFalse);
         expect(tester.takeException(), isNull, reason: '$width px x$scale');
         // Side by side when it fits, otherwise stacked at full width: the
         // label is never cut off by its button.
@@ -199,9 +200,7 @@ void main() {
       final confirm = tester.getRect(
         find.widgetWithText(FilledButton, 'Delete Account'),
       );
-      final cancel = tester.getRect(
-        find.widgetWithText(OutlinedButton, 'Cancel'),
-      );
+      final cancel = tester.getRect(find.widgetWithText(TextButton, 'Cancel'));
       expect(confirm.width, cancel.width);
       expect(confirm.top < cancel.top, isTrue);
     });

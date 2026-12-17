@@ -17,8 +17,8 @@ class _Client implements AssistantCallableClient {
   Future<Object?> call(String name, Map<String, dynamic> data) async => null;
 }
 
-class _Controller extends AssistantController {
-  _Controller()
+class HistoryController extends AssistantController {
+  HistoryController()
     : super(
         AssistantService(
           authState: _Auth(),
@@ -83,7 +83,7 @@ final _session = AssistantSessionSummary(
 );
 Future<void> _mount(
   WidgetTester tester,
-  _Controller controller,
+  HistoryController controller,
   ValueNotifier<bool> valid,
 ) async {
   await tester.pumpWidget(
@@ -100,7 +100,7 @@ Future<void> _mount(
   await tester.pump();
 }
 
-class _ResumeController extends _Controller {
+class _ResumeController extends HistoryController {
   final resumed = <String>[];
   @override
   Future<void> resume(String sessionId) async => resumed.add(sessionId);
@@ -118,7 +118,7 @@ AssistantSessionSummary _at(String id, DateTime updatedAt, {String? title}) =>
 /// A placeholder AI Guide that opens Chat History as a full page.
 Future<void> _mountAsPage(
   WidgetTester tester,
-  _Controller controller,
+  HistoryController controller,
   ValueNotifier<bool> valid, {
   VoidCallback? onChanged,
 }) async {
@@ -161,7 +161,7 @@ PopupMenuButton<Object?> _menuButton(WidgetTester tester) =>
 
 void main() {
   testWidgets('loading, failure, retry and empty states', (tester) async {
-    final controller = _Controller()..pending = Completer<void>();
+    final controller = HistoryController()..pending = Completer<void>();
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
@@ -180,7 +180,7 @@ void main() {
   testWidgets('rename validates empty title and submits trimmed title', (
     tester,
   ) async {
-    final controller = _Controller()..sessions = [_session];
+    final controller = HistoryController()..sessions = [_session];
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -199,7 +199,7 @@ void main() {
   testWidgets('delete asks for confirmation and cancellation keeps chat', (
     tester,
   ) async {
-    final controller = _Controller()..sessions = [_session];
+    final controller = HistoryController()..sessions = [_session];
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -217,7 +217,7 @@ void main() {
   testWidgets('rename failure is shown without discarding the list', (
     tester,
   ) async {
-    final controller = _Controller()..sessions = [_session];
+    final controller = HistoryController()..sessions = [_session];
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -234,7 +234,7 @@ void main() {
   testWidgets(
     'pending rename is not submitted twice and is hidden after logout',
     (tester) async {
-      final controller = _Controller()
+      final controller = HistoryController()
         ..sessions = [_session]
         ..renamePending = Completer<bool>();
       final valid = ValueNotifier(true);
@@ -258,7 +258,7 @@ void main() {
   );
 
   testWidgets('pending delete cannot be submitted twice', (tester) async {
-    final controller = _Controller()
+    final controller = HistoryController()
       ..sessions = [_session]
       ..deletePending = Completer<void>();
     final valid = ValueNotifier(true);
@@ -279,7 +279,7 @@ void main() {
   testWidgets(
     'load more failure keeps conversations and retries the same page',
     (tester) async {
-      final controller = _Controller()
+      final controller = HistoryController()
         ..sessions = [_session]
         ..nextSessionCursor = 'next'
         ..pageFail = true;
@@ -301,7 +301,7 @@ void main() {
   );
 
   testWidgets('authentication invalidation hides history', (tester) async {
-    final controller = _Controller()..sessions = [_session];
+    final controller = HistoryController()..sessions = [_session];
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -317,7 +317,7 @@ void main() {
     tester,
   ) async {
     final now = DateTime(2026, 12, 15, 18);
-    final controller = _Controller()
+    final controller = HistoryController()
       ..sessions = [
         _at('a', DateTime(2026, 12, 15, 14, 32), title: 'Ramen tonight'),
         _at('b', DateTime(2026, 12, 15, 9, 5), title: 'Breakfast'),
@@ -363,7 +363,7 @@ void main() {
     tester.view.physicalSize = const Size(960, 1800);
     tester.view.devicePixelRatio = 3;
     addTearDown(tester.view.reset);
-    final controller = _Controller()
+    final controller = HistoryController()
       ..sessions = [
         _at(
           'a',
@@ -384,7 +384,7 @@ void main() {
   });
 
   testWidgets('empty history shows the chat-history mascot', (tester) async {
-    final controller = _Controller();
+    final controller = HistoryController();
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -441,7 +441,7 @@ void main() {
   testWidgets('Delete chat confirmation uses the destructive red', (
     tester,
   ) async {
-    final controller = _Controller()..sessions = [_session];
+    final controller = HistoryController()..sessions = [_session];
     final valid = ValueNotifier(true);
     await _mount(tester, controller, valid);
     await tester.pumpAndSettle();
@@ -451,7 +451,7 @@ void main() {
     );
     expect(
       button.style!.backgroundColor!.resolve(<WidgetState>{}),
-      const Color(0xFFBA4E49),
+      const Color(0xFFA63D32),
     );
     expect(find.text('This conversation will be deleted.'), findsOneWidget);
     await tester.tap(find.text('Cancel'));

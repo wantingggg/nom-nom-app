@@ -378,7 +378,11 @@ void main() {
       expect(transport.actions('markAllRead'), hasLength(1));
 
       final before = transport.actions('list').length;
-      await tester.fling(find.byType(ListView), const Offset(0, 400), 1000);
+      await tester.fling(
+        find.byType(CustomScrollView),
+        const Offset(0, 400),
+        1000,
+      );
       await tester.pumpAndSettle();
       expect(transport.actions('list').length, greaterThan(before));
     });

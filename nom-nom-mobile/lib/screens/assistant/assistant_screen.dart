@@ -1,4 +1,5 @@
 import '../../utils/recommendation_explanation.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
@@ -34,6 +35,10 @@ import 'assistant_group_activity.dart';
 import 'assistant_host_eligibility.dart';
 import 'assistant_historical_recommendations.dart';
 import 'assistant_history_sheet.dart';
+
+final _groupWarningStyle = NomNomConfirmationDialog.descriptionStyle.copyWith(
+  color: AppTheme.brown,
+);
 
 typedef AssistantPhotoUrlLoader = Future<String?> Function(String photoName);
 
@@ -450,86 +455,14 @@ class _AssistantScreenState extends State<AssistantScreen> {
 
   Future<void> _confirmNewChat() async {
     if (_controller.entries.isNotEmpty) {
-      final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          backgroundColor: Colors.white,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-          ),
-          title: const Text(
-            'Start a new chat?',
-            style: TextStyle(
-              fontFamily: AppTheme.displayFont,
-              fontSize: 25,
-              color: AppTheme.darkText,
-            ),
-          ),
-          content: const SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: double.infinity,
-                  child: Text(
-                    'Your current chat will remain in History, and a fresh conversation will begin.',
-                    style: TextStyle(
-                      fontFamily: AppTheme.poppinsFont,
-                      fontSize: 12,
-                      color: AppTheme.mutedText,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-          actions: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    style: TextButton.styleFrom(
-                      backgroundColor: const Color(0xFFF3F0EB),
-                      foregroundColor: AppTheme.darkText,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(
-                      'Cancel',
-                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.brown,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(
-                      'New Chat',
-                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
+      final confirmed = await showNomNomConfirmationDialog(
+        context,
+        title: 'Start a new chat?',
+        description:
+            'Your current chat will remain in History, and a fresh conversation will begin.',
+        confirmLabel: 'New Chat',
       );
-      if (confirmed != true) return;
+      if (!confirmed) return;
     }
     final request = _controller.newChat();
     if (mounted) setState(() {});
@@ -2629,149 +2562,75 @@ class _AssistantGroupActionState extends State<AssistantGroupAction>
       if (!stillActive()) return;
       final activeId = await widget.service.activeGroup();
       if (!mounted || !stillActive() || activeId != id) return;
-      final confirmed = await showDialog<bool>(
-        context: this.context,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: Colors.white,
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(24),
-          ),
-          title: const Text(
-            'Select for Group?',
-            style: TextStyle(
-              fontFamily: AppTheme.displayFont,
-              fontSize: 25,
-              color: AppTheme.darkText,
-            ),
-          ),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Share this restaurant with your group for voting.',
-                  style: TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 12,
-                    color: AppTheme.mutedText,
+      final confirmed = await showNomNomConfirmationDialog(
+        this.context,
+        title: 'Select for Group?',
+        description: 'Share this restaurant with your group for voting.',
+        confirmLabel: 'Select',
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF7F5F1),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    widget._name,
+                    style: const TextStyle(
+                      fontFamily: AppTheme.poppinsFont,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.darkText,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF7F5F1),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(height: 6),
+                  Row(
                     children: [
-                      Text(
-                        widget._name,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          color: AppTheme.darkText,
-                        ),
+                      const Icon(
+                        Icons.people_outline,
+                        size: 16,
+                        color: AppTheme.mutedText,
                       ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.people_outline,
-                            size: 16,
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Group: $groupName',
+                          style: const TextStyle(
+                            fontFamily: AppTheme.poppinsFont,
+                            fontSize: 12,
                             color: AppTheme.mutedText,
                           ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              'Group: $groupName',
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 12,
-                                color: AppTheme.mutedText,
-                              ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ],
                   ),
-                ),
-                if (replacing) ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
-                    style: TextStyle(
-                      fontFamily: AppTheme.poppinsFont,
-                      fontSize: 12,
-                      color: AppTheme.brown,
-                    ),
-                  ),
                 ],
-                if (context['hasUnknownDietaryRequirements'] == true) ...[
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Some group dietary requirements are unknown. Please check with your group before dining.',
-                    style: TextStyle(
-                      fontFamily: AppTheme.poppinsFont,
-                      fontSize: 12,
-                      color: AppTheme.brown,
-                    ),
-                  ),
-                ],
-              ],
+              ),
             ),
-          ),
-          actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-          actions: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextButton(
-                    onPressed: () => Navigator.pop(dialogContext, false),
-                    style: TextButton.styleFrom(
-                      backgroundColor: const Color(0xFFF3F0EB),
-                      foregroundColor: AppTheme.darkText,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(
-                      'Cancel',
-                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(dialogContext, true),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.brown,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: Text(
-                      'Select',
-                      style: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            if (replacing) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+                style: _groupWarningStyle,
+              ),
+            ],
+            if (context['hasUnknownDietaryRequirements'] == true) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Some group dietary requirements are unknown. Please check with your group before dining.',
+                style: _groupWarningStyle,
+              ),
+            ],
           ],
         ),
       );
-      if (confirmed != true || !stillActive()) return;
+      if (!confirmed || !stillActive()) return;
       final previous = retryRequest;
       final request =
           previous != null &&

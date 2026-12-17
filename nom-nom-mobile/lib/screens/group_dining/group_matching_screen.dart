@@ -13,6 +13,9 @@ import '../../services/user_profile_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/group_match_explanation.dart';
 import '../../widgets/google_photo_attribution.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
+import '../../widgets/nom_nom_page_header.dart';
+import '../../widgets/scrolling_page.dart';
 import '../home/restaurant_details_screen.dart';
 import '../directory/directory_recommendation_adapter.dart';
 import 'group_session.dart';
@@ -89,6 +92,25 @@ bool isConfirmedSingleGroupRecommendation(
   return restaurant is Map &&
       restaurant['placeId'] == card['placeId'] &&
       item['topsisRank'] == 1;
+}
+
+/// A group page whose header scrolls away with [sliver].
+class _GroupPage extends StatelessWidget {
+  const _GroupPage({required this.title, required this.sliver});
+
+  final String title;
+  final Widget sliver;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: AppTheme.background,
+    body: SafeArea(
+      child: ScrollingPage(
+        header: NomNomPageHeader.list(title: title),
+        sliver: sliver,
+      ),
+    ),
+  );
 }
 
 class GroupMatchingScreen extends StatefulWidget {
@@ -177,41 +199,37 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppTheme.background,
-    appBar: AppBar(
-      title: const Text('Group Matching'),
-      backgroundColor: AppTheme.background,
-    ),
-    body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+  Widget build(BuildContext context) => _GroupPage(
+    title: 'Group Matching',
+    sliver: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: group,
       builder: (context, groupSnap) {
-        if (!_session.isCurrent) return const SizedBox.shrink();
+        if (!_session.isCurrent) return const SliverToBoxAdapter();
         if (groupSnap.hasError) {
-          return const Center(child: Text('Group unavailable.'));
+          return const SliverCentered(child: Text('Group unavailable.'));
         }
         if (!groupSnap.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const SliverCentered(child: CircularProgressIndicator());
         }
         final data = groupSnap.data!.data();
         if (data == null || data['status'] != 'open') {
-          return const Center(
+          return const SliverCentered(
             child: Text('This group is closed or unavailable.'),
           );
         }
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: members,
           builder: (context, memberSnap) {
-            if (!_session.isCurrent) return const SizedBox.shrink();
+            if (!_session.isCurrent) return const SliverToBoxAdapter();
             if (memberSnap.hasError) {
-              return const Center(child: Text('Group unavailable.'));
+              return const SliverCentered(child: Text('Group unavailable.'));
             }
             if (!memberSnap.hasData) {
-              return const Center(child: CircularProgressIndicator());
+              return const SliverCentered(child: CircularProgressIndicator());
             }
             final list = memberSnap.data!.docs;
             if (!list.any((member) => member.id == _session.uid)) {
-              return const Center(
+              return const SliverCentered(
                 child: Text('You are no longer a member of this group.'),
               );
             }
@@ -224,8 +242,8 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                 data['readyCount'] == list.length &&
                 data['allReady'] == true;
             final host = data['hostUid'] == _session.uid;
-            return ListView(
-              padding: const EdgeInsets.all(20),
+            return SliverPaddedList(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 20),
               children: [
                 Text(
                   data['name'] as String? ?? 'Group',
@@ -372,90 +390,14 @@ class _GroupRecommendationsScreenState
         );
       }
       if (selected != null) {
-        final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            backgroundColor: Colors.white,
-            surfaceTintColor: Colors.transparent,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(24),
-            ),
-            title: const Text(
-              'Change Restaurant?',
-              style: TextStyle(
-                fontFamily: AppTheme.displayFont,
-                fontSize: 25,
-                color: AppTheme.darkText,
-              ),
-            ),
-            content: const SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    width: double.infinity,
-                    child: Text(
-                      'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
-                      style: TextStyle(
-                        fontFamily: AppTheme.poppinsFont,
-                        fontSize: 12,
-                        color: AppTheme.brown,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            actionsPadding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-            actions: [
-              Row(
-                children: [
-                  Expanded(
-                    child: TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      style: TextButton.styleFrom(
-                        backgroundColor: const Color(0xFFF3F0EB),
-                        foregroundColor: AppTheme.darkText,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: Text(
-                        'Cancel',
-                        style: AppTheme.primaryButtonLabel.copyWith(
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppTheme.brown,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                      ),
-                      child: Text(
-                        'Change',
-                        style: AppTheme.primaryButtonLabel.copyWith(
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
+        final confirmed = await showNomNomConfirmationDialog(
+          context,
+          title: 'Change Restaurant?',
+          description:
+              'Selecting another restaurant will reset the current votes. All group members will need to vote again.',
+          confirmLabel: 'Change',
         );
-        if (!mounted || !currentSession || confirmed != true) return;
+        if (!mounted || !currentSession || !confirmed) return;
       }
       final expected = selected?['selectionId'] as String?;
       final old = retryRequest;
@@ -565,43 +507,33 @@ class _GroupRecommendationsScreenState
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: AppTheme.background,
-    appBar: AppBar(
-      title: Text(
-        'Group Recommendations',
-        style: AppTheme.brandName.copyWith(
-          fontSize: 20,
-          fontWeight: FontWeight.w400,
-        ),
-      ),
-      backgroundColor: AppTheme.background,
-    ),
-    body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+  Widget build(BuildContext context) => _GroupPage(
+    title: 'Group Recommendations',
+    sliver: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
       stream: group,
       builder: (context, snapshot) {
-        if (!currentSession) return const SizedBox.shrink();
+        if (!currentSession) return const SliverToBoxAdapter();
         if (snapshot.hasError ||
             (snapshot.hasData && snapshot.data!.data()?['status'] != 'open')) {
-          return const Center(
+          return const SliverCentered(
             child: Text('This group is closed or unavailable.'),
           );
         }
         if (!snapshot.hasData) {
-          return const Center(child: CircularProgressIndicator());
+          return const SliverCentered(child: CircularProgressIndicator());
         }
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
           stream: members,
           builder: (context, memberSnap) {
-            if (!currentSession) return const SizedBox.shrink();
+            if (!currentSession) return const SliverToBoxAdapter();
             if (memberSnap.hasError) {
-              return const Center(child: Text('Group unavailable.'));
+              return const SliverCentered(child: Text('Group unavailable.'));
             }
             if (!memberSnap.hasData) {
-              return const Center(child: CircularProgressIndicator());
+              return const SliverCentered(child: CircularProgressIndicator());
             }
             if (!memberSnap.data!.docs.any((item) => item.id == _session.uid)) {
-              return const Center(
+              return const SliverCentered(
                 child: Text('You are no longer a member of this group.'),
               );
             }
@@ -609,7 +541,7 @@ class _GroupRecommendationsScreenState
               future: result,
               builder: (context, response) {
                 if (response.hasError) {
-                  return Center(
+                  return SliverCentered(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -633,12 +565,14 @@ class _GroupRecommendationsScreenState
                   );
                 }
                 if (!response.hasData) {
-                  return const Center(child: CircularProgressIndicator());
+                  return const SliverCentered(
+                    child: CircularProgressIndicator(),
+                  );
                 }
                 final data = response.data!;
                 if (data['groupVersion'] != snapshot.data!.data()?['version'] ||
                     snapshot.data!.data()?['allReady'] != true) {
-                  return const Center(
+                  return const SliverCentered(
                     child: Text(
                       'Group preferences changed. New recommendations are needed.',
                     ),
@@ -651,11 +585,11 @@ class _GroupRecommendationsScreenState
                 final scores = matchingGenerationScores(widget.generated, data);
                 if (cards.isEmpty) {
                   if (data['status'] != 'no_eligible_candidates') {
-                    return const Center(
+                    return const SliverCentered(
                       child: Text('Recommendations could not be prepared.'),
                     );
                   }
-                  return const Center(
+                  return const SliverCentered(
                     child: Text('No eligible restaurants found.'),
                   );
                 }
@@ -665,8 +599,8 @@ class _GroupRecommendationsScreenState
                       )?.toLocal()
                     : null;
                 final localizations = MaterialLocalizations.of(context);
-                return ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                return SliverPaddedList(
+                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 20),
                   children: [
                     if (generatedAt != null)
                       Padding(

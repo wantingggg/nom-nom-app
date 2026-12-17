@@ -373,7 +373,7 @@ Future<void> _selectFor(WidgetTester tester, String placeId) async {
   await _settle(tester);
   await tester.tap(
     find.descendant(
-      of: find.byType(AlertDialog),
+      of: find.byType(Dialog),
       matching: find.widgetWithText(FilledButton, 'Select'),
     ),
   );
@@ -862,7 +862,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(Dialog), findsNothing);
       expect(group.requests, isEmpty);
       await tester.pumpWidget(const SizedBox());
       await group.close();
@@ -1624,7 +1624,7 @@ void _hostEligibilityTests() {
         });
         await _settle(tester);
         expect(find.text('Select for Group'), findsNothing);
-        expect(find.byType(AlertDialog), findsNothing);
+        expect(find.byType(Dialog), findsNothing);
 
         group.respond = null;
         group.setGroup(_groupA, _hostGroup);

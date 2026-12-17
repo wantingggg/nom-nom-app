@@ -6,6 +6,7 @@ import 'package:nom_nom_mobile/screens/profile/personal_information_screen.dart'
 import '../../services/auth_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/bottom_navigation_bar.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../utils/signed_out_redirect.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
@@ -121,69 +122,21 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
     );
   }
 
-  Future<bool> _showAccountConfirmation({
-    required String title,
-    required String message,
-    required String confirmLabel,
-    bool destructive = false,
-  }) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.38),
-      builder: (dialogContext) => Dialog(
-        backgroundColor: Colors.white,
-        insetPadding: const EdgeInsets.symmetric(horizontal: 28),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-        // Scrolls only when large accessibility text makes it too tall.
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 30,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                message,
-                style: AppTheme.splashDescription.copyWith(
-                  fontSize: 14,
-                  height: 1.55,
-                ),
-              ),
-              const SizedBox(height: 28),
-              _AccountDialogButtons(
-                confirmLabel: confirmLabel,
-                destructive: destructive,
-                onCancel: () => Navigator.of(dialogContext).pop(false),
-                onConfirm: () => Navigator.of(dialogContext).pop(true),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-    return confirmed ?? false;
-  }
-
   Future<void> _confirmSignOut() async {
-    final confirmed = await _showAccountConfirmation(
+    final confirmed = await showNomNomConfirmationDialog(
+      context,
       title: 'Log out?',
-      message: 'Are you sure you want to log out of your account?',
+      description: 'Are you sure you want to log out of your account?',
       confirmLabel: 'Log Out',
     );
     if (confirmed && mounted) await _signOut();
   }
 
   Future<void> _confirmDeleteAccount() async {
-    final confirmed = await _showAccountConfirmation(
+    final confirmed = await showNomNomConfirmationDialog(
+      context,
       title: 'Delete account?',
-      message:
+      description:
           'Your account and saved data will be permanently deleted. '
           'This cannot be undone.',
       confirmLabel: 'Delete Account',
@@ -214,9 +167,8 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
   Future<String?> _requestPasswordForDeletion() {
     // The dialog owns its text controller, so it is disposed only after the
     // dialog's closing animation has finished.
-    return showDialog<String>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.38),
+    return showNomNomDialog<String>(
+      context,
       builder: (_) => const _DeletePasswordDialog(),
     );
   }
@@ -604,241 +556,83 @@ class _DeletePasswordDialogState extends State<_DeletePasswordDialog> {
       borderRadius: BorderRadius.circular(20),
       borderSide: const BorderSide(color: Color(0xFFF4D998)),
     );
-    final buttonLabel = AppTheme.primaryButtonLabel.copyWith(
-      fontWeight: FontWeight.w600,
-    );
-    return Dialog(
-      backgroundColor: Colors.white,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 28, 24, 24),
-        child: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Confirm password',
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 30,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'Enter your password to permanently delete your account.',
-                style: AppTheme.splashDescription.copyWith(
-                  fontSize: 14,
-                  height: 1.55,
-                ),
-              ),
-              const SizedBox(height: 18),
-              TextFormField(
-                controller: controller,
-                autofocus: true,
-                obscureText: obscured,
-                textInputAction: TextInputAction.done,
-                style: const TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 14,
-                ),
-                decoration: InputDecoration(
-                  hintText: 'Password',
-                  hintStyle: const TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 14,
-                    color: AppTheme.mutedText,
-                  ),
-                  prefixIcon: const Icon(
-                    Icons.lock_outline,
-                    color: AppTheme.brown,
-                    size: 20,
-                  ),
-                  suffixIcon: IconButton(
-                    tooltip: obscured ? 'Show password' : 'Hide password',
-                    onPressed: () => setState(() => obscured = !obscured),
-                    style: ButtonStyle(
-                      foregroundColor: WidgetStateColor.resolveWith((states) {
-                        if (states.contains(WidgetState.hovered)) {
-                          return const Color(0xFF616161);
-                        }
-                        return const Color(0xFF9E9E9E);
-                      }),
-                      overlayColor: const WidgetStatePropertyAll(
-                        Colors.transparent,
-                      ),
-                    ),
-                    icon: Icon(
-                      obscured
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                      size: 18,
-                    ),
-                  ),
-                  filled: true,
-                  fillColor: AppTheme.background,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  border: border,
-                  enabledBorder: border,
-                  focusedBorder: border.copyWith(
-                    borderSide: const BorderSide(
-                      color: AppTheme.brown,
-                      width: 1.5,
-                    ),
-                  ),
-                  errorBorder: border.copyWith(
-                    borderSide: const BorderSide(color: Color(0xFFB91C1C)),
-                  ),
-                  focusedErrorBorder: border.copyWith(
-                    borderSide: const BorderSide(
-                      color: Color(0xFFB91C1C),
-                      width: 1.5,
-                    ),
-                  ),
-                  errorStyle: const TextStyle(fontSize: 12),
-                ),
-                validator: (value) => value == null || value.isEmpty
-                    ? 'Please enter your password.'
-                    : null,
-                onFieldSubmitted: (_) => _submit(),
-              ),
-              const SizedBox(height: 28),
-              Row(
-                children: [
-                  Expanded(
-                    child: SizedBox(
-                      height: 48,
-                      child: OutlinedButton(
-                        onPressed: () => Navigator.of(context).pop(),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppTheme.darkText,
-                          side: const BorderSide(color: Color(0xFFE5E0DA)),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          textStyle: buttonLabel,
-                        ),
-                        child: const Text('Cancel'),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: SizedBox(
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: _submit,
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFFBA4E49),
-                          foregroundColor: Colors.white,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          textStyle: buttonLabel,
-                        ),
-                        child: const Text('Continue'),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
+    return Form(
+      key: formKey,
+      child: NomNomConfirmationDialog(
+        title: 'Confirm password',
+        description: 'Enter your password to permanently delete your account.',
+        confirmLabel: 'Continue',
+        destructive: true,
+        onConfirm: _submit,
+        content: TextFormField(
+          controller: controller,
+          autofocus: true,
+          cursorColor: AppTheme.brown,
+          obscureText: obscured,
+          textInputAction: TextInputAction.done,
+          style: const TextStyle(
+            fontFamily: AppTheme.poppinsFont,
+            fontSize: 14,
           ),
+          decoration: InputDecoration(
+            hintText: 'Password',
+            hintStyle: const TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 14,
+              color: AppTheme.mutedText,
+            ),
+            prefixIcon: const Icon(
+              Icons.lock_outline,
+              color: AppTheme.brown,
+              size: 20,
+            ),
+            suffixIcon: IconButton(
+              tooltip: obscured ? 'Show password' : 'Hide password',
+              onPressed: () => setState(() => obscured = !obscured),
+              style: ButtonStyle(
+                foregroundColor: WidgetStateColor.resolveWith((states) {
+                  if (states.contains(WidgetState.hovered)) {
+                    return const Color(0xFF616161);
+                  }
+                  return const Color(0xFF9E9E9E);
+                }),
+                overlayColor: const WidgetStatePropertyAll(Colors.transparent),
+              ),
+              icon: Icon(
+                obscured
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 18,
+              ),
+            ),
+            filled: true,
+            fillColor: AppTheme.background,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 12,
+            ),
+            border: border,
+            enabledBorder: border,
+            focusedBorder: border.copyWith(
+              borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+            ),
+            errorBorder: border.copyWith(
+              borderSide: const BorderSide(color: Color(0xFFB91C1C)),
+            ),
+            focusedErrorBorder: border.copyWith(
+              borderSide: const BorderSide(
+                color: Color(0xFFB91C1C),
+                width: 1.5,
+              ),
+            ),
+            errorStyle: const TextStyle(fontSize: 12),
+          ),
+          validator: (value) => value == null || value.isEmpty
+              ? 'Please enter your password.'
+              : null,
+          onFieldSubmitted: (_) => _submit(),
         ),
       ),
-    );
-  }
-}
-
-/// Cancel and confirm buttons of the Log out and Delete Account dialogs.
-/// Side by side, as in the Log out dialog. When the confirm label would not
-/// fit on one line (a long label such as Delete Account on a narrow phone,
-/// or large accessibility text), the buttons stack at full width instead of
-/// shrinking or wrapping the text.
-class _AccountDialogButtons extends StatelessWidget {
-  const _AccountDialogButtons({
-    required this.confirmLabel,
-    required this.destructive,
-    required this.onCancel,
-    required this.onConfirm,
-  });
-
-  final String confirmLabel;
-  final bool destructive;
-  final VoidCallback onCancel;
-  final VoidCallback onConfirm;
-
-  static const _gap = 12.0;
-  static const _confirmPadding = 8.0;
-
-  @override
-  Widget build(BuildContext context) {
-    final label = AppTheme.primaryButtonLabel.copyWith(
-      fontWeight: FontWeight.w600,
-    );
-    final cancel = SizedBox(
-      height: 48,
-      child: OutlinedButton(
-        onPressed: onCancel,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: AppTheme.darkText,
-          side: const BorderSide(color: Color(0xFFE5E0DA)),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          textStyle: label,
-        ),
-        child: const Text('Cancel'),
-      ),
-    );
-    final confirm = SizedBox(
-      height: 48,
-      child: FilledButton(
-        onPressed: onConfirm,
-        style: FilledButton.styleFrom(
-          backgroundColor: destructive
-              ? const Color(0xFFBA4E49)
-              : AppTheme.brown,
-          foregroundColor: Colors.white,
-          padding: const EdgeInsets.symmetric(horizontal: _confirmPadding),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-          textStyle: label,
-        ),
-        child: Text(confirmLabel, maxLines: 1, softWrap: false),
-      ),
-    );
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final painter = TextPainter(
-          text: TextSpan(text: confirmLabel, style: label),
-          textDirection: TextDirection.ltr,
-          textScaler: MediaQuery.textScalerOf(context),
-          maxLines: 1,
-        )..layout();
-        final room = (constraints.maxWidth - _gap) / 2 - _confirmPadding * 2;
-        final fits = painter.width <= room;
-        painter.dispose();
-        if (fits) {
-          return Row(
-            children: [
-              Expanded(child: cancel),
-              const SizedBox(width: _gap),
-              Expanded(child: confirm),
-            ],
-          );
-        }
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [confirm, const SizedBox(height: 10), cancel],
-        );
-      },
     );
   }
 }

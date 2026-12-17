@@ -38,6 +38,13 @@ class LocationFallbackLabel extends StatelessWidget {
       child: InkWell(
         key: const Key('location-fallback'),
         onTap: onChooseArea,
+        overlayColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.pressed) ||
+                  states.contains(WidgetState.focused)
+              ? AppTheme.brown.withValues(alpha: 0.12)
+              : Colors.transparent,
+        ),
         borderRadius: BorderRadius.circular(8),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_page_header.dart';
 
 class PersonalInformationScreen extends StatefulWidget {
   const PersonalInformationScreen({super.key});
@@ -88,28 +89,14 @@ class _PersonalInformationScreenState extends State<PersonalInformationScreen> {
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                onPressed: () => Navigator.of(context).pop(),
-                style: IconButton.styleFrom(foregroundColor: AppTheme.brown),
-                icon: const Icon(Icons.arrow_back_rounded),
-              ),
-              const SizedBox(height: 32),
-              Text(
-                'Personal Information',
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'The basics that make this account yours.',
-                style: AppTheme.splashDescription,
+              const NomNomPageHeader(
+                title: 'Personal Information',
+                subtitle: 'The basics that make this account yours.',
               ),
               const SizedBox(height: 24),
               Center(

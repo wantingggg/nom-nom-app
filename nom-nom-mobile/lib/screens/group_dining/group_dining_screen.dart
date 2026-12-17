@@ -8,6 +8,9 @@ import '../../models/restaurant_cuisine.dart';
 import '../../services/group_dining_service.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_mascot.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
+import '../../widgets/nom_nom_page_header.dart';
+import '../../widgets/scrolling_page.dart';
 import '../home/location_picker_screen.dart';
 import 'group_matching_screen.dart';
 import 'group_session.dart';
@@ -145,174 +148,197 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
-    appBar: AppBar(
+    body: SafeArea(
+      child: ScrollingPage(
+        header: _GroupDiningHeader(
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      'Cozy Group Dining Room',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.brandName.copyWith(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  const NomNomGroupDiningMascot(size: 28),
+                ],
+              ),
+              const SizedBox(height: 10),
+              const Text(
+                'Create a dining room or join friends.',
+                style: TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w400,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ],
+          ),
+        ),
+        sliver: restoring
+            ? const SliverCentered(child: CircularProgressIndicator())
+            : restoreFailed
+            ? SliverCentered(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(error ?? 'Could not restore your group.'),
+                    TextButton(onPressed: _restore, child: const Text('Try again')),
+                  ],
+                ),
+              )
+            : SliverPaddedList(
+                padding: const EdgeInsets.all(20),
+                children: [
+                  if (error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 12),
+                      child: Text(
+                        error!,
+                        style: const TextStyle(color: Colors.red),
+                      ),
+                    ),
+                  _card(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _heading(
+                          'Host a Group',
+                          'Create a dining room and share the code with friends.',
+                          Icons.add,
+                          const Color(0xFFFFF1BD),
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          height: 48,
+                          child: TextField(
+                            key: const Key('group-name-field'),
+                            controller: name,
+                            maxLength: 60,
+                            textAlignVertical: TextAlignVertical.center,
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 14,
+                              color: AppTheme.darkText,
+                            ),
+                            decoration: _entryInputDecoration('Enter group name'),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        _LocationField(
+                          label: area?.name,
+                          onTap: busy
+                              ? null
+                              : () async {
+                                  final selected = await Navigator.of(context)
+                                      .push<LocationPickerSelection>(
+                                        MaterialPageRoute(
+                                          builder: (_) => LocationPickerScreen(
+                                            selectedArea: area?.name ?? '',
+                                            useCurrentLocation: false,
+                                          ),
+                                        ),
+                                      );
+
+                                  if (selected?.area != null && mounted) {
+                                    setState(() => area = selected!.area);
+                                  }
+
+                                  if (selected?.useCurrentLocation == true &&
+                                      mounted) {
+                                    setState(
+                                      () => error =
+                                          'Please choose an area for the shared location.',
+                                    );
+                                  }
+                                },
+                        ),
+                        const SizedBox(height: 14),
+                        _entryButton(
+                          busy ? 'Please wait...' : 'Create Group',
+                          busy ? null : () => _submit(true),
+                        ),
+                      ],
+                    ),
+                    _entryCardBorder,
+                  ),
+                  const SizedBox(height: 14),
+                  _card(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _heading(
+                          'Join a Table',
+                          'Enter a room code to join an existing group.',
+                          Icons.confirmation_number_outlined,
+                          const Color(0xFFFFF3D6),
+                        ),
+                        const SizedBox(height: 16),
+                        SizedBox(
+                          height: 48,
+                          child: TextField(
+                            key: const Key('group-code-field'),
+                            controller: code,
+                            keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                            ],
+                            maxLength: 6,
+                            textAlignVertical: TextAlignVertical.center,
+                            style: const TextStyle(
+                              fontFamily: AppTheme.poppinsFont,
+                              fontSize: 14,
+                              color: AppTheme.darkText,
+                            ),
+                            decoration: _entryInputDecoration('Enter 6-digit code'),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        _entryButton(
+                          busy ? 'Please wait...' : 'Join Group',
+                          busy ? null : () => _submit(false),
+                          outlined: true,
+                        ),
+                      ],
+                    ),
+                    _entryCardBorder,
+                  ),
+                ],
+              ),
+      ),
+    ),
+  );
+}
+
+/// The top of the Group Dining entry and room. It scrolls with the page, and
+/// shows a back button when the page was opened from another one.
+class _GroupDiningHeader extends StatelessWidget {
+  const _GroupDiningHeader({required this.title});
+
+  final Widget title;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 76,
+    child: AppBar(
+      primary: false,
       toolbarHeight: 76,
       centerTitle: false,
-      title: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            children: [
-              Flexible(
-                child: Text(
-                  'Cozy Group Dining Room',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTheme.brandName.copyWith(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 7),
-              const NomNomGroupDiningMascot(size: 28),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Create a dining room or join friends.',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 12,
-              fontWeight: FontWeight.w400,
-              color: AppTheme.mutedText,
-            ),
-          ),
-        ],
-      ),
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
       backgroundColor: AppTheme.background,
+      title: title,
     ),
-    body: restoring
-        ? const Center(child: CircularProgressIndicator())
-        : restoreFailed
-        ? Center(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(error ?? 'Could not restore your group.'),
-                TextButton(onPressed: _restore, child: const Text('Try again')),
-              ],
-            ),
-          )
-        : ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Text(
-                    error!,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              _card(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _heading(
-                      'Host a Group',
-                      'Create a dining room and share the code with friends.',
-                      Icons.add,
-                      const Color(0xFFFFF1BD),
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      height: 48,
-                      child: TextField(
-                        key: const Key('group-name-field'),
-                        controller: name,
-                        maxLength: 60,
-                        textAlignVertical: TextAlignVertical.center,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 14,
-                          color: AppTheme.darkText,
-                        ),
-                        decoration: _entryInputDecoration('Enter group name'),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _LocationField(
-                      label: area?.name,
-                      onTap: busy
-                          ? null
-                          : () async {
-                              final selected = await Navigator.of(context)
-                                  .push<LocationPickerSelection>(
-                                    MaterialPageRoute(
-                                      builder: (_) => LocationPickerScreen(
-                                        selectedArea: area?.name ?? '',
-                                        useCurrentLocation: false,
-                                      ),
-                                    ),
-                                  );
-
-                              if (selected?.area != null && mounted) {
-                                setState(() => area = selected!.area);
-                              }
-
-                              if (selected?.useCurrentLocation == true &&
-                                  mounted) {
-                                setState(
-                                  () => error =
-                                      'Please choose an area for the shared location.',
-                                );
-                              }
-                            },
-                    ),
-                    const SizedBox(height: 14),
-                    _entryButton(
-                      busy ? 'Please wait...' : 'Create Group',
-                      busy ? null : () => _submit(true),
-                    ),
-                  ],
-                ),
-                _entryCardBorder,
-              ),
-              const SizedBox(height: 14),
-              _card(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _heading(
-                      'Join a Table',
-                      'Enter a room code to join an existing group.',
-                      Icons.confirmation_number_outlined,
-                      const Color(0xFFFFF3D6),
-                    ),
-                    const SizedBox(height: 16),
-                    SizedBox(
-                      height: 48,
-                      child: TextField(
-                        key: const Key('group-code-field'),
-                        controller: code,
-                        keyboardType: TextInputType.number,
-                        inputFormatters: [
-                          FilteringTextInputFormatter.digitsOnly,
-                        ],
-                        maxLength: 6,
-                        textAlignVertical: TextAlignVertical.center,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 14,
-                          color: AppTheme.darkText,
-                        ),
-                        decoration: _entryInputDecoration('Enter 6-digit code'),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _entryButton(
-                      busy ? 'Please wait...' : 'Join Group',
-                      busy ? null : () => _submit(false),
-                      outlined: true,
-                    ),
-                  ],
-                ),
-                _entryCardBorder,
-              ),
-            ],
-          ),
   );
 }
 
@@ -701,7 +727,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
         }
       });
     }
-    return Center(
+    return SliverCentered(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -746,6 +772,22 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
     );
   }
 
+  /// Nothing is sent unless the user confirms.
+  Future<void> confirmLeave(bool isHost) async {
+    if (busy || !_session.isCurrent) return;
+    final confirmed = await showNomNomConfirmationDialog(
+      context,
+      title: isHost ? 'Close group?' : 'Leave group?',
+      description: isHost
+          ? 'This closes the group for every member and clears its recommendations and votes. This can’t be undone.'
+          : 'You’ll be removed from this group and will need to join again to take part.',
+      confirmLabel: isHost ? 'Close & Leave' : 'Leave Group',
+      destructive: true,
+    );
+    if (!confirmed || !mounted || busy) return;
+    await action('leave');
+  }
+
   Future<void> action(String action) async {
     if (!_session.isCurrent) return;
     setState(() => busy = true);
@@ -775,15 +817,10 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
-    body: NestedScrollView(
-      headerSliverBuilder: (context, innerBoxIsScrolled) => [
-        SliverAppBar(
-          pinned: false,
-          floating: false,
-          toolbarHeight: 76,
-          centerTitle: false,
-          scrolledUnderElevation: 0,
-          surfaceTintColor: Colors.transparent,
+    // Keeps the room below the status bar once the header has scrolled away.
+    body: SafeArea(
+      child: ScrollingPage(
+        header: _GroupDiningHeader(
           title: Transform.translate(
             offset: const Offset(0, 4),
             child: Column(
@@ -818,157 +855,538 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
               ],
             ),
           ),
-          backgroundColor: AppTheme.background,
         ),
-      ],
-      body: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-        stream: groupStream,
-        builder: (context, groupSnap) {
-          if (!_session.isCurrent) return const SizedBox.shrink();
-          if (groupSnap.hasError) {
-            final error = groupSnap.error;
-            if (widget.embedded &&
-                error is FirebaseException &&
-                error.code == 'permission-denied') {
-              return _unavailableRoom(
-                'Group unavailable. Check your connection or membership.',
-                automatic: false,
+        sliver: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: groupStream,
+          builder: (context, groupSnap) {
+            if (!_session.isCurrent) return const SliverToBoxAdapter();
+            if (groupSnap.hasError) {
+              final error = groupSnap.error;
+              if (widget.embedded &&
+                  error is FirebaseException &&
+                  error.code == 'permission-denied') {
+                return _unavailableRoom(
+                  'Group unavailable. Check your connection or membership.',
+                  automatic: false,
+                );
+              }
+              return const SliverCentered(
+                child: Text(
+                  'Group unavailable. Check your connection or membership.',
+                ),
               );
             }
-            return const Center(
-              child: Text(
-                'Group unavailable. Check your connection or membership.',
-              ),
-            );
-          }
-          if (!groupSnap.hasData) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final group = groupSnap.data!.data();
-          if (group == null) {
-            if (widget.embedded && groupSnap.data!.metadata.isFromCache) {
-              return const Center(child: Text('Checking group status...'));
+            if (!groupSnap.hasData) {
+              return const SliverCentered(child: CircularProgressIndicator());
             }
-            if (widget.embedded) return _unavailableRoom('Group unavailable.');
-            return const Center(child: Text('Group unavailable.'));
-          }
-          final active = group['status'] == 'open';
-          if (!active && widget.embedded) {
-            if (groupSnap.data!.metadata.isFromCache) {
-              return const Center(child: Text('Checking group status...'));
+            final group = groupSnap.data!.data();
+            if (group == null) {
+              if (widget.embedded && groupSnap.data!.metadata.isFromCache) {
+                return const SliverCentered(
+                  child: Text('Checking group status...'),
+                );
+              }
+              if (widget.embedded) return _unavailableRoom('Group unavailable.');
+              return const SliverCentered(child: Text('Group unavailable.'));
             }
-            return _unavailableRoom('This group is closed.');
-          }
-          return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-            stream: memberStream,
-            builder: (context, memberSnap) {
-              if (!_session.isCurrent) return const SizedBox.shrink();
-              if (memberSnap.hasError) {
-                return const Center(child: Text('Unable to load members.'));
+            final active = group['status'] == 'open';
+            if (!active && widget.embedded) {
+              if (groupSnap.data!.metadata.isFromCache) {
+                return const SliverCentered(
+                  child: Text('Checking group status...'),
+                );
               }
-              if (!memberSnap.hasData) {
-                return const Center(child: CircularProgressIndicator());
-              }
-              final members = memberSnap.data!.docs;
-              final own = members.where((m) => m.id == _session.uid).toList();
-              final consistent =
-                  !groupSnap.data!.metadata.isFromCache &&
-                  !memberSnap.data!.metadata.isFromCache &&
-                  members.length == group['memberCount'] &&
-                  members.where((m) => m.data()['ready'] == true).length ==
-                      group['readyCount'];
-              final ready =
-                  active &&
-                  consistent &&
-                  members.length >= 2 &&
-                  members.every((m) => m.data()['ready'] == true) &&
-                  group['allReady'] == true;
-              final isHost = group['hostUid'] == _session.uid;
-              final ownReady =
-                  own.isNotEmpty && own.first.data()['ready'] == true;
-              return SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _card(
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  group['name'] as String? ?? 'Group',
-                                  style: AppTheme.brandName.copyWith(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w400,
+              return _unavailableRoom('This group is closed.');
+            }
+            return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: memberStream,
+              builder: (context, memberSnap) {
+                if (!_session.isCurrent) return const SliverToBoxAdapter();
+                if (memberSnap.hasError) {
+                  return const SliverCentered(
+                    child: Text('Unable to load members.'),
+                  );
+                }
+                if (!memberSnap.hasData) {
+                  return const SliverCentered(
+                    child: CircularProgressIndicator(),
+                  );
+                }
+                final members = memberSnap.data!.docs;
+                final own = members.where((m) => m.id == _session.uid).toList();
+                final consistent =
+                    !groupSnap.data!.metadata.isFromCache &&
+                    !memberSnap.data!.metadata.isFromCache &&
+                    members.length == group['memberCount'] &&
+                    members.where((m) => m.data()['ready'] == true).length ==
+                        group['readyCount'];
+                final ready =
+                    active &&
+                    consistent &&
+                    members.length >= 2 &&
+                    members.every((m) => m.data()['ready'] == true) &&
+                    group['allReady'] == true;
+                final isHost = group['hostUid'] == _session.uid;
+                final ownReady =
+                    own.isNotEmpty && own.first.data()['ready'] == true;
+                return _RoomContent(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _card(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    group['name'] as String? ?? 'Group',
+                                    style: AppTheme.brandName.copyWith(
+                                      fontSize: 20,
+                                      fontWeight: FontWeight.w400,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              const NomNomGroupDiningMascot(size: 40),
-                            ],
-                          ),
-                          Text(
-                            'Hosted by ${group['hostName'] ?? 'Member'} · ${members.length} ${members.length == 1 ? 'member' : 'members'}',
-                            style: const TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 12,
-                              color: AppTheme.mutedText,
+                                const NomNomGroupDiningMascot(size: 40),
+                              ],
                             ),
-                          ),
-                          SizedBox(height: 4),
-                          if (group['location'] is Map &&
-                              (group['location'] as Map)['label'] is String)
                             Text(
-                              '📍 ${(group['location'] as Map)['label']}',
+                              'Hosted by ${group['hostName'] ?? 'Member'} · ${members.length} ${members.length == 1 ? 'member' : 'members'}',
                               style: const TextStyle(
                                 fontFamily: AppTheme.poppinsFont,
                                 fontSize: 12,
                                 color: AppTheme.mutedText,
                               ),
                             ),
-                          const SizedBox(height: 16),
-                          Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFFFFAE8),
-                              border: Border.all(
-                                color: const Color(0xFFFFD66B),
+                            SizedBox(height: 4),
+                            if (group['location'] is Map &&
+                                (group['location'] as Map)['label'] is String)
+                              Text(
+                                '📍 ${(group['location'] as Map)['label']}',
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.poppinsFont,
+                                  fontSize: 12,
+                                  color: AppTheme.mutedText,
+                                ),
                               ),
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      const Text(
-                                        'DINING GROUP CODE',
-                                        style: TextStyle(
+                            const SizedBox(height: 16),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFFFFAE8),
+                                border: Border.all(
+                                  color: const Color(0xFFFFD66B),
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'DINING GROUP CODE',
+                                          style: TextStyle(
+                                            fontFamily: AppTheme.poppinsFont,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.brown,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        SelectableText(
+                                          '${group['code'] ?? ''}',
+                                          style: const TextStyle(
+                                            fontFamily: AppTheme.poppinsFont,
+                                            fontSize: 20,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.darkText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 130,
+                                    height: 40,
+                                    child: FilledButton(
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: AppTheme.brown,
+                                        foregroundColor: Colors.white,
+                                        shape: RoundedRectangleBorder(
+                                          borderRadius: BorderRadius.circular(18),
+                                        ),
+                                        textStyle: const TextStyle(
                                           fontFamily: AppTheme.poppinsFont,
-                                          fontSize: 11,
+                                          fontSize: 13,
                                           fontWeight: FontWeight.w700,
-                                          color: AppTheme.brown,
+                                        ),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
                                         ),
                                       ),
-                                      const SizedBox(height: 3),
-                                      SelectableText(
-                                        '${group['code'] ?? ''}',
+                                      onPressed: () {
+                                        Clipboard.setData(
+                                          ClipboardData(
+                                            text: group['code'] as String? ?? '',
+                                          ),
+                                        );
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          const SnackBar(
+                                            content: Text('Code copied'),
+                                          ),
+                                        );
+                                      },
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.copy, size: 17),
+                                          const SizedBox(width: 6),
+                                          Flexible(
+                                            child: Text(
+                                              'Copy Code',
+                                              overflow: TextOverflow.ellipsis,
+                                              style: AppTheme.primaryButtonLabel
+                                                  .copyWith(fontSize: 13),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFB42345),
+                                backgroundColor: const Color(0xFFFFF1F3),
+                                side: const BorderSide(color: Color(0xFFFFC7D0)),
+                                textStyle: const TextStyle(
+                                  fontFamily: AppTheme.poppinsFont,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              onPressed: busy || !active
+                                  ? null
+                                  : () => confirmLeave(isHost),
+                              child: Text(
+                                isHost ? 'Close & Leave Group' : 'Leave Group',
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      if (!active)
+                        const Text('This group is closed.')
+                      else ...[
+                        _card(
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    width: 48,
+                                    height: 48,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: const Color(0xFFFACC15),
+                                        width: 1,
+                                      ),
+                                      color: const Color(0xFFFEF3C7),
+                                    ),
+                                    child: NomNomProfileMascot(size: 44),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Your Preference Status',
+                                          style: AppTheme.brandName.copyWith(
+                                            fontSize: 16,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          ownReady
+                                              ? 'Your dining preferences are ready for group matching.'
+                                              : 'Set your dining preferences to get ready.',
+                                          style: const TextStyle(
+                                            fontFamily: AppTheme.poppinsFont,
+                                            fontSize: 12,
+                                            color: AppTheme.mutedText,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  _roomStatus(ownReady),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                width: double.infinity,
+                                height: 40,
+                                child: FilledButton(
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppTheme.brown,
+                                    foregroundColor: Colors.white,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(18),
+                                    ),
+                                    textStyle: const TextStyle(
+                                      fontFamily: AppTheme.poppinsFont,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  onPressed: busy || own.isEmpty
+                                      ? null
+                                      : _openPreferences,
+                                  child: Text(
+                                    ownReady
+                                        ? 'Edit Preferences'
+                                        : 'Set Preferences',
+                                    style: AppTheme.primaryButtonLabel.copyWith(
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (ownReady)
+                                Align(
+                                  alignment: Alignment.center,
+                                  child: TextButton(
+                                    onPressed: busy
+                                        ? null
+                                        : () => action('unready'),
+                                    style: TextButton.styleFrom(
+                                      padding: EdgeInsets.zero,
+                                      foregroundColor: AppTheme.brown,
+                                      overlayColor: Colors.transparent,
+                                      textStyle: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    child: const Text('Change to Not Ready'),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Group Members',
+                                style: AppTheme.brandName.copyWith(fontSize: 18),
+                              ),
+                            ),
+                            Text(
+                              consistent
+                                  ? '${members.where((m) => m.data()['ready'] == true).length}/${members.length} Ready'
+                                  : 'Syncing',
+                              style: const TextStyle(
+                                fontFamily: AppTheme.poppinsFont,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.brown,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                        LayoutBuilder(
+                          builder: (context, constraints) {
+                            final columns = constraints.maxWidth >= 320 ? 2 : 1;
+                            final width =
+                                (constraints.maxWidth - (columns - 1) * 8) /
+                                columns;
+                            return Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [
+                                for (final member in members)
+                                  SizedBox(
+                                    width: width,
+                                    child: _roomMember(
+                                      member.data()['name'] as String? ??
+                                          'Member',
+                                      member.id == _session.uid,
+                                      member.data()['ready'] == true,
+                                    ),
+                                  ),
+                              ],
+                            );
+                          },
+                        ),
+                        if (group['version'] is int) ...[
+                          const SizedBox(height: 18),
+                          GroupSelectedRestaurant(
+                            key: ValueKey(
+                              'selected-${group['version']}-${widget.groupId}',
+                            ),
+                            service: widget.service,
+                            groupId: widget.groupId,
+                            groupVersion: group['version'] as int,
+                            location: group['location'] as Map?,
+                            members: [
+                              for (final member in members)
+                                {
+                                  'id': member.id,
+                                  'name':
+                                      member.data()['name'] as String? ??
+                                      'Member',
+                                },
+                            ],
+                            isHost: isHost,
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        _card(
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Center(child: NomNomThinkingMascot(size: 50)),
+                              const SizedBox(height: 10),
+                              if (matchState == 'stale' &&
+                                  consistent &&
+                                  members.length >= 2) ...[
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFFFAE8),
+                                    border: Border.all(
+                                      color: const Color(0xFFFFD66B),
+                                    ),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Row(
+                                        children: [
+                                          Icon(
+                                            Icons.info_outline,
+                                            size: 16,
+                                            color: AppTheme.brown,
+                                          ),
+                                          SizedBox(width: 6),
+                                          Expanded(
+                                            child: Text(
+                                              'Recommendations Outdated',
+                                              style: TextStyle(
+                                                fontFamily: AppTheme.poppinsFont,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 12,
+                                                color: AppTheme.brown,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 5),
+                                      Text(
+                                        isHost
+                                            ? 'Group preferences or membership have changed. Generate new recommendations for your group.'
+                                            : 'Group preferences or membership have changed. The host will need to generate new recommendations.',
                                         style: const TextStyle(
                                           fontFamily: AppTheme.poppinsFont,
-                                          fontSize: 20,
-                                          fontWeight: FontWeight.w700,
-                                          color: AppTheme.darkText,
+                                          fontSize: 12,
+                                          color: AppTheme.brown,
                                         ),
                                       ),
                                     ],
                                   ),
                                 ),
+                                const SizedBox(height: 12),
+                              ],
+                              Text(
+                                !consistent
+                                    ? 'Syncing group status...'
+                                    : members.length < 2
+                                    ? 'At least 2 members are required to generate group recommendations.'
+                                    : !ready
+                                    ? 'Waiting for all members to be ready'
+                                    : !isHost && matchState == 'stale'
+                                    ? 'Waiting for the host to regenerate recommendations'
+                                    : !isHost && matchState == 'idle'
+                                    ? 'Waiting for the host to generate recommendations'
+                                    : 'All members are ready for matching',
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontFamily: AppTheme.poppinsFont,
+                                  fontSize: 12,
+                                  color: AppTheme.mutedText,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              if (matchError != null)
+                                Text(
+                                  matchError!,
+                                  style: const TextStyle(color: Colors.red),
+                                ),
+                              if (matching ||
+                                  matchState == 'generating' ||
+                                  matchState == 'loading')
+                                const Center(child: CircularProgressIndicator())
+                              else if (matchState == 'error')
+                                TextButton(
+                                  onPressed: refreshMatch,
+                                  child: const Text('Try again'),
+                                )
+                              else if (matchState == 'ready' &&
+                                  ready &&
+                                  own.isNotEmpty)
                                 SizedBox(
-                                  width: 130,
+                                  width: double.infinity,
+                                  height: 40,
+                                  child: FilledButton(
+                                    onPressed: () => openRecommendations(group),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: AppTheme.brown,
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(18),
+                                      ),
+                                      textStyle: const TextStyle(
+                                        fontFamily: AppTheme.poppinsFont,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      'View Recommendations',
+                                      style: AppTheme.primaryButtonLabel.copyWith(
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else if (group['hostUid'] == _session.uid)
+                                SizedBox(
+                                  width: double.infinity,
                                   height: 40,
                                   child: FilledButton(
                                     style: FilledButton.styleFrom(
@@ -982,407 +1400,46 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
                                       ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
+                                    ),
+                                    onPressed: ready && own.isNotEmpty
+                                        ? () => generateRecommendations(group)
+                                        : null,
+                                    child: Text(
+                                      matchState == 'stale'
+                                          ? 'Regenerate Recommendations'
+                                          : 'Generate Recommendations',
+                                      style: AppTheme.primaryButtonLabel.copyWith(
+                                        fontSize: 13,
                                       ),
                                     ),
-                                    onPressed: () {
-                                      Clipboard.setData(
-                                        ClipboardData(
-                                          text: group['code'] as String? ?? '',
-                                        ),
-                                      );
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        const SnackBar(
-                                          content: Text('Code copied'),
-                                        ),
-                                      );
-                                    },
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        const Icon(Icons.copy, size: 17),
-                                        const SizedBox(width: 6),
-                                        Flexible(
-                                          child: Text(
-                                            'Copy Code',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppTheme.primaryButtonLabel
-                                                .copyWith(fontSize: 13),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: const Color(0xFFB42345),
-                              backgroundColor: const Color(0xFFFFF1F3),
-                              side: const BorderSide(color: Color(0xFFFFC7D0)),
-                              textStyle: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            onPressed: busy || !active
-                                ? null
-                                : () => action('leave'),
-                            child: Text(
-                              isHost ? 'Close & Leave Group' : 'Leave Group',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    if (!active)
-                      const Text('This group is closed.')
-                    else ...[
-                      _card(
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Container(
-                                  width: 48,
-                                  height: 48,
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: const Color(0xFFFACC15),
-                                      width: 1,
-                                    ),
-                                    color: const Color(0xFFFEF3C7),
-                                  ),
-                                  child: NomNomProfileMascot(size: 44),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Your Preference Status',
-                                        style: AppTheme.brandName.copyWith(
-                                          fontSize: 16,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        ownReady
-                                            ? 'Your dining preferences are ready for group matching.'
-                                            : 'Set your dining preferences to get ready.',
-                                        style: const TextStyle(
-                                          fontFamily: AppTheme.poppinsFont,
-                                          fontSize: 12,
-                                          color: AppTheme.mutedText,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _roomStatus(ownReady),
-                              ],
-                            ),
-                            const SizedBox(height: 12),
-                            SizedBox(
-                              width: double.infinity,
-                              height: 40,
-                              child: FilledButton(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.brown,
-                                  foregroundColor: Colors.white,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(18),
-                                  ),
-                                  textStyle: const TextStyle(
-                                    fontFamily: AppTheme.poppinsFont,
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w700,
-                                  ),
-                                ),
-                                onPressed: busy || own.isEmpty
-                                    ? null
-                                    : _openPreferences,
-                                child: Text(
-                                  ownReady
-                                      ? 'Edit Preferences'
-                                      : 'Set Preferences',
-                                  style: AppTheme.primaryButtonLabel.copyWith(
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ),
-                            ),
-                            if (ownReady)
-                              Align(
-                                alignment: Alignment.center,
-                                child: TextButton(
-                                  onPressed: busy
-                                      ? null
-                                      : () => action('unready'),
-                                  style: TextButton.styleFrom(
-                                    padding: EdgeInsets.zero,
-                                    foregroundColor: AppTheme.brown,
-                                    overlayColor: Colors.transparent,
-                                    textStyle: const TextStyle(
-                                      fontFamily: AppTheme.poppinsFont,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                  child: const Text('Change to Not Ready'),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              'Group Members',
-                              style: AppTheme.brandName.copyWith(fontSize: 18),
-                            ),
-                          ),
-                          Text(
-                            consistent
-                                ? '${members.where((m) => m.data()['ready'] == true).length}/${members.length} Ready'
-                                : 'Syncing',
-                            style: const TextStyle(
-                              fontFamily: AppTheme.poppinsFont,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.brown,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      LayoutBuilder(
-                        builder: (context, constraints) {
-                          final columns = constraints.maxWidth >= 320 ? 2 : 1;
-                          final width =
-                              (constraints.maxWidth - (columns - 1) * 8) /
-                              columns;
-                          return Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final member in members)
-                                SizedBox(
-                                  width: width,
-                                  child: _roomMember(
-                                    member.data()['name'] as String? ??
-                                        'Member',
-                                    member.id == _session.uid,
-                                    member.data()['ready'] == true,
                                   ),
                                 ),
                             ],
-                          );
-                        },
-                      ),
-                      if (group['version'] is int) ...[
-                        const SizedBox(height: 18),
-                        GroupSelectedRestaurant(
-                          key: ValueKey(
-                            'selected-${group['version']}-${widget.groupId}',
                           ),
-                          service: widget.service,
-                          groupId: widget.groupId,
-                          groupVersion: group['version'] as int,
-                          location: group['location'] as Map?,
-                          members: [
-                            for (final member in members)
-                              {
-                                'id': member.id,
-                                'name':
-                                    member.data()['name'] as String? ??
-                                    'Member',
-                              },
-                          ],
-                          isHost: isHost,
                         ),
                       ],
-                      const SizedBox(height: 12),
-                      _card(
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            const Center(child: NomNomThinkingMascot(size: 50)),
-                            const SizedBox(height: 10),
-                            if (matchState == 'stale' &&
-                                consistent &&
-                                members.length >= 2) ...[
-                              Container(
-                                padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFFFFAE8),
-                                  border: Border.all(
-                                    color: const Color(0xFFFFD66B),
-                                  ),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    const Row(
-                                      children: [
-                                        Icon(
-                                          Icons.info_outline,
-                                          size: 16,
-                                          color: AppTheme.brown,
-                                        ),
-                                        SizedBox(width: 6),
-                                        Expanded(
-                                          child: Text(
-                                            'Recommendations Outdated',
-                                            style: TextStyle(
-                                              fontFamily: AppTheme.poppinsFont,
-                                              fontWeight: FontWeight.w700,
-                                              fontSize: 12,
-                                              color: AppTheme.brown,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                    const SizedBox(height: 5),
-                                    Text(
-                                      isHost
-                                          ? 'Group preferences or membership have changed. Generate new recommendations for your group.'
-                                          : 'Group preferences or membership have changed. The host will need to generate new recommendations.',
-                                      style: const TextStyle(
-                                        fontFamily: AppTheme.poppinsFont,
-                                        fontSize: 12,
-                                        color: AppTheme.brown,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                            ],
-                            Text(
-                              !consistent
-                                  ? 'Syncing group status...'
-                                  : members.length < 2
-                                  ? 'At least 2 members are required to generate group recommendations.'
-                                  : !ready
-                                  ? 'Waiting for all members to be ready'
-                                  : !isHost && matchState == 'stale'
-                                  ? 'Waiting for the host to regenerate recommendations'
-                                  : !isHost && matchState == 'idle'
-                                  ? 'Waiting for the host to generate recommendations'
-                                  : 'All members are ready for matching',
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                fontFamily: AppTheme.poppinsFont,
-                                fontSize: 12,
-                                color: AppTheme.mutedText,
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            if (matchError != null)
-                              Text(
-                                matchError!,
-                                style: const TextStyle(color: Colors.red),
-                              ),
-                            if (matching ||
-                                matchState == 'generating' ||
-                                matchState == 'loading')
-                              const Center(child: CircularProgressIndicator())
-                            else if (matchState == 'error')
-                              TextButton(
-                                onPressed: refreshMatch,
-                                child: const Text('Try again'),
-                              )
-                            else if (matchState == 'ready' &&
-                                ready &&
-                                own.isNotEmpty)
-                              SizedBox(
-                                width: double.infinity,
-                                height: 40,
-                                child: FilledButton(
-                                  onPressed: () => openRecommendations(group),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: AppTheme.brown,
-                                    foregroundColor: Colors.white,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                    textStyle: const TextStyle(
-                                      fontFamily: AppTheme.poppinsFont,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  child: Text(
-                                    'View Recommendations',
-                                    style: AppTheme.primaryButtonLabel.copyWith(
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                              )
-                            else if (group['hostUid'] == _session.uid)
-                              SizedBox(
-                                width: double.infinity,
-                                height: 40,
-                                child: FilledButton(
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: AppTheme.brown,
-                                    foregroundColor: Colors.white,
-                                    shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(18),
-                                    ),
-                                    textStyle: const TextStyle(
-                                      fontFamily: AppTheme.poppinsFont,
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                  onPressed: ready && own.isNotEmpty
-                                      ? () => generateRecommendations(group)
-                                      : null,
-                                  child: Text(
-                                    matchState == 'stale'
-                                        ? 'Regenerate Recommendations'
-                                        : 'Generate Recommendations',
-                                    style: AppTheme.primaryButtonLabel.copyWith(
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
                     ],
-                  ],
-                ),
-              );
-            },
-          );
-        },
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     ),
+  );
+}
+
+/// Built all at once, so the cards keep their state while scrolled away.
+class _RoomContent extends StatelessWidget {
+  const _RoomContent({required this.padding, required this.child});
+
+  final EdgeInsets padding;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => SliverToBoxAdapter(
+    child: Padding(padding: padding, child: child),
   );
 }
 
@@ -1539,152 +1596,154 @@ class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
-    appBar: AppBar(
-      title: Text(
-        'My Dining Preferences',
-        style: AppTheme.brandName.copyWith(
-          fontSize: 20,
-          fontWeight: FontWeight.w400,
-        ),
-      ),
-      backgroundColor: AppTheme.background,
-    ),
-    body: SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Tell Nom Nom what you love to eat.',
-            style: AppTheme.splashDescription,
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Halal Required 🛡️',
-                      style: AppTheme.splashDescription.copyWith(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF475569),
+    body: SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const NomNomPageHeader(
+              title: 'My Dining Preferences',
+              subtitle: 'Tell Nom Nom what you love to eat.',
+            ),
+            const SizedBox(height: 36),
+            Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Halal Required 🛡️',
+                        style: AppTheme.splashDescription.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF475569),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      'Only show places listed as Halal.',
-                      style: AppTheme.splashDescription,
-                    ),
-                  ],
+                      const SizedBox(height: 6),
+                      Text(
+                        'Only show places listed as Halal.',
+                        style: AppTheme.splashDescription,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              Switch(
-                value: halal,
-                onChanged: busy ? null : (v) => setState(() => halal = v),
-                activeThumbColor: Colors.white,
-                activeTrackColor: AppTheme.brown,
-              ),
-            ],
-          ),
-          const SizedBox(height: 28),
-          const Text(
-            'Favourite Cuisine',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: Color(0xFF475569),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text('Pick as many as you like', style: AppTheme.splashDescription),
-          const SizedBox(height: 12),
-          Wrap(
-            spacing: 6,
-            runSpacing: 7,
-            children: [
-              for (final c in RestaurantCuisineClassifier.preferenceCuisines)
-                _groupCuisineChip(
-                  c.label,
-                  _groupCuisineEmoji[c.id] ?? '',
-                  cuisines.contains(c.id),
-                  busy
-                      ? null
-                      : () => setState(() {
-                          if (cuisines.contains(c.id)) {
-                            cuisines.remove(c.id);
-                          } else {
-                            cuisines.add(c.id);
-                          }
-                        }),
+                Switch(
+                  value: halal,
+                  onChanged: busy ? null : (v) => setState(() => halal = v),
+                  activeThumbColor: Colors.white,
+                  activeTrackColor: AppTheme.brown,
                 ),
-            ],
-          ),
-          const SizedBox(height: 28),
-          const Text(
-            'Budget per person (RM)',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.darkText,
+              ],
             ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: budget,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            style: const TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 14,
+            const SizedBox(height: 28),
+            const Text(
+              'Favourite Cuisine',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF475569),
+              ),
             ),
-            decoration: _groupPreferenceInput('Enter budget per person', '💰'),
-          ),
-          const SizedBox(height: 28),
-          const Text(
-            'Preferred distance (km)',
-            style: TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.darkText,
-            ),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: distance,
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            style: const TextStyle(
-              fontFamily: AppTheme.poppinsFont,
-              fontSize: 14,
-            ),
-            decoration: _groupPreferenceInput('Enter preferred distance', '📍'),
-          ),
-          if (error != null) ...[
+            const SizedBox(height: 8),
+            Text('Pick as many as you like', style: AppTheme.splashDescription),
             const SizedBox(height: 12),
-            Text(error!, style: const TextStyle(color: Colors.red)),
-          ],
-          const SizedBox(height: 30),
-          SizedBox(
-            width: double.infinity,
-            height: 48,
-            child: FilledButton(
-              onPressed: busy ? null : save,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.brown,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(22),
-                ),
-                textStyle: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
-              ),
-              child: Text(busy ? 'Saving...' : 'Save & Mark Ready'),
+            Wrap(
+              spacing: 6,
+              runSpacing: 7,
+              children: [
+                for (final c in RestaurantCuisineClassifier.preferenceCuisines)
+                  _groupCuisineChip(
+                    c.label,
+                    _groupCuisineEmoji[c.id] ?? '',
+                    cuisines.contains(c.id),
+                    busy
+                        ? null
+                        : () => setState(() {
+                            if (cuisines.contains(c.id)) {
+                              cuisines.remove(c.id);
+                            } else {
+                              cuisines.add(c.id);
+                            }
+                          }),
+                  ),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 28),
+            const Text(
+              'Budget per person (RM)',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.darkText,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: budget,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+              ),
+              decoration: _groupPreferenceInput(
+                'Enter budget per person',
+                '💰',
+              ),
+            ),
+            const SizedBox(height: 28),
+            const Text(
+              'Preferred distance (km)',
+              style: TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: AppTheme.darkText,
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: distance,
+              keyboardType: const TextInputType.numberWithOptions(
+                decimal: true,
+              ),
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+              ),
+              decoration: _groupPreferenceInput(
+                'Enter preferred distance',
+                '📍',
+              ),
+            ),
+            if (error != null) ...[
+              const SizedBox(height: 12),
+              Text(error!, style: const TextStyle(color: Colors.red)),
+            ],
+            const SizedBox(height: 30),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton(
+                onPressed: busy ? null : save,
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.brown,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(22),
+                  ),
+                  textStyle: AppTheme.primaryButtonLabel.copyWith(fontSize: 13),
+                ),
+                child: Text(busy ? 'Saving...' : 'Save & Mark Ready'),
+              ),
+            ),
+          ],
+        ),
       ),
     ),
   );
