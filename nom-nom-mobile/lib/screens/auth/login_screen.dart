@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/nom_nom_message_dialog.dart';
 import '../../services/auth_service.dart';
@@ -136,7 +137,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: SafeArea(
+      body: KeyboardDismissSafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Column(
@@ -144,6 +145,8 @@ class _LoginScreenState extends State<LoginScreen> {
               // const _WelcomeHeader(),
               Expanded(
                 child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Column(
                     children: [

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import 'login_screen.dart';
 import '../../services/auth_service.dart';
@@ -136,7 +137,7 @@ class _SignupScreenState extends State<SignupScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: SafeArea(
+      body: KeyboardDismissSafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Column(
@@ -144,6 +145,8 @@ class _SignupScreenState extends State<SignupScreen> {
               // const _WelcomeHeader(),
               Expanded(
                 child: SingleChildScrollView(
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.onDrag,
                   padding: const EdgeInsets.symmetric(vertical: 20),
                   child: Column(
                     children: [

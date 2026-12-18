@@ -1,3 +1,4 @@
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../../widgets/restaurant_photo_fallback.dart';
 import '../../utils/recommendation_explanation.dart';
 import '../../widgets/recommendation_tip.dart';
@@ -805,7 +806,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
 
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: SafeArea(
+      body: KeyboardDismissSafeArea(
         bottom: false,
         child: CustomScrollView(
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,

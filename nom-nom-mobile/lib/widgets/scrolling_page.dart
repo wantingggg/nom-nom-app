@@ -5,7 +5,12 @@ import 'package:flutter/material.dart';
 ///
 /// Place it inside a SafeArea so that nothing scrolls under the status bar.
 class ScrollingPage extends StatelessWidget {
-  const ScrollingPage({super.key, required this.header, required this.sliver});
+  const ScrollingPage({
+    super.key,
+    required this.header,
+    required this.sliver,
+    this.keyboardDismissBehavior = ScrollViewKeyboardDismissBehavior.manual,
+  });
 
   final Widget header;
 
@@ -13,8 +18,12 @@ class ScrollingPage extends StatelessWidget {
   /// between the page and these must return slivers too.
   final Widget sliver;
 
+  /// Pages with text fields close the keyboard when dragged.
+  final ScrollViewKeyboardDismissBehavior keyboardDismissBehavior;
+
   @override
   Widget build(BuildContext context) => CustomScrollView(
+    keyboardDismissBehavior: keyboardDismissBehavior,
     slivers: [
       SliverToBoxAdapter(child: header),
       sliver,

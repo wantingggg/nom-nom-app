@@ -15,9 +15,11 @@ import 'package:google_maps_flutter/google_maps_flutter.dart' show GoogleMap;
 import 'package:google_maps_flutter_platform_interface/google_maps_flutter_platform_interface.dart';
 import 'package:nom_nom_mobile/models/malaysian_area.dart';
 import 'package:nom_nom_mobile/models/restaurant.dart';
+import 'package:nom_nom_mobile/models/restaurant_place_suggestion.dart';
 import 'package:nom_nom_mobile/screens/directory/directory_screen.dart';
 import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/home/location_picker_screen.dart';
+import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/services/location_service.dart';
 import 'package:nom_nom_mobile/services/notification_banner_controller.dart';
@@ -26,6 +28,7 @@ import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/services/user_profile_service.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/widgets/bottom_navigation_bar.dart';
+import 'package:nom_nom_mobile/widgets/keyboard_dismiss_area.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
@@ -177,6 +180,20 @@ class _FakeRestaurants extends Fake implements RestaurantService {
   /// Answers a search by its latitude; no restaurants when unset.
   Future<List<Restaurant>> Function(double latitude)? results;
 
+  List<RestaurantPlaceSuggestion> suggestions = const [];
+  final opened = <String>[];
+
+  @override
+  Future<List<RestaurantPlaceSuggestion>> autocompleteRestaurants(
+    String query,
+  ) async => suggestions;
+
+  @override
+  Future<RestaurantDetails> getDetails(String placeId) async {
+    opened.add(placeId);
+    throw const RestaurantServiceException('Not needed here.');
+  }
+
   @override
   Future<List<Restaurant>> findNearby({
     required double latitude,
@@ -325,6 +342,98 @@ void main() {
     _profile = _FakeProfile();
     _restaurants = _FakeRestaurants();
   });
+
+  testWidgets('Bite Directory list: a tap closes the keyboard, and '
+      'controls respond at once', (tester) async {
+    _restaurants.results = (_) async => [_restaurantIn(sunway)];
+    await _pump(tester, size: const Size(800, 700));
+    await _settleImages(tester);
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'Sushi');
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(find.text('1 restaurant found'));
+    await _settle(tester);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(tester.widget<TextField>(field).controller!.text, 'Sushi');
+    _expectSearches([sunway]);
+
+    await tester.tap(field);
+    await _settle(tester);
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.tap(
+      find.byKey(const ValueKey('directory-details-place-Bandar Sunway')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(RestaurantDetailsScreen), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+    'map: a tap closes the keyboard and the map is not wrapped',
+    (tester) async {
+      await _pump(tester);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      final field = find.byType(TextField).hitTestable();
+      for (final close in <Future<void> Function()>[
+        () async => _map(tester).onTap!(const LatLng(3, 101)),
+        () => tester.tap(find.text('Bite Directory').hitTestable()),
+      ]) {
+        await tester.enterText(field, 'S');
+        await tester.pump();
+        expect(tester.testTextInput.isVisible, isTrue);
+        await close();
+        await _settle(tester);
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(tester.widget<TextField>(field).controller!.text, 'S');
+      }
+      // A wrapped map would wait for the tap before panning.
+      expect(
+        find.ancestor(
+          of: find.byType(GoogleMap),
+          matching: find.byType(KeyboardDismissArea),
+        ),
+        findsNothing,
+      );
+      _expectSearches([sunway]);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
+
+  testWidgets(
+    'map suggestions stay after closing and open in one tap',
+    (tester) async {
+      _restaurants.suggestions = [
+        for (var i = 0; i < 12; i++)
+          RestaurantPlaceSuggestion(
+            placeId: 'p$i',
+            displayText: 'Sushi $i, Road',
+            mainText: 'Sushi $i',
+            secondaryText: 'Road',
+          ),
+      ];
+      await _pump(tester);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      final field = find.byType(TextField).hitTestable();
+      await tester.enterText(field, 'Sushi');
+      await _settle(tester);
+      expect(find.text('Sushi 1'), findsOneWidget);
+      await tester.drag(find.text('Sushi 2'), const Offset(0, -50));
+      await _settle(tester);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(find.text('Sushi 2'), findsOneWidget);
+
+      await tester.tap(field);
+      await _settle(tester);
+      expect(tester.testTextInput.isVisible, isTrue);
+      await tester.tap(find.text('Sushi 2'));
+      await _settle(tester);
+      expect(_restaurants.opened, ['p2']);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+  );
 
   testWidgets('a saved area makes one search and shows no fallback', (
     tester,

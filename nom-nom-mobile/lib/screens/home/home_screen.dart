@@ -12,6 +12,7 @@ import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_place_suggestion.dart';
 import '../../models/restaurant_cuisine.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 import '../group_dining/group_dining_screen.dart';
@@ -794,6 +795,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _handleMapTap() {
+    dismissKeyboard();
     final preserveUntil = _preservePreviewUntil;
     if (preserveUntil != null && DateTime.now().isBefore(preserveUntil)) {
       return;
@@ -1573,68 +1575,70 @@ class _HomeScreenState extends State<HomeScreen> {
               top: 0,
               left: 0,
               right: 0,
-              child: Container(
-                height: topInset + 90,
-                padding: EdgeInsets.fromLTRB(16, topInset, 76, 0),
-                color: AppTheme.background,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Row(
-                      children: [
-                        const NomNomProfileMascot(size: 40),
-                        Flexible(
-                          child: Text(
-                            'Bite Directory',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTheme.brandName.copyWith(fontSize: 20),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Padding(
-                      padding: const EdgeInsets.only(left: 12),
-                      child: _origin.isFallback
-                          ? LocationFallbackLabel(
-                              singleLine: true,
-                              pin: const Icon(
-                                Icons.location_on_rounded,
-                                color: Color(0xFFE53935),
-                                size: 18,
-                              ),
-                              onChooseArea: _openLocationPicker,
-                            )
-                          : TextButton.icon(
-                              style: _locationLabelStyle,
-                              onPressed: _openLocationPicker,
-                              icon: const Icon(
-                                Icons.location_on_rounded,
-                                color: Color(0xFFE53935),
-                                size: 18,
-                              ),
-                              label: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Flexible(
-                                    child: Text(
-                                      _locationLabel,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 2),
-                                  const Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    size: 16,
-                                  ),
-                                ],
-                              ),
+              child: KeyboardDismissArea(
+                child: Container(
+                  height: topInset + 90,
+                  padding: EdgeInsets.fromLTRB(16, topInset, 76, 0),
+                  color: AppTheme.background,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        children: [
+                          const NomNomProfileMascot(size: 40),
+                          Flexible(
+                            child: Text(
+                              'Bite Directory',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.brandName.copyWith(fontSize: 20),
                             ),
-                    ),
-                  ],
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 12),
+                        child: _origin.isFallback
+                            ? LocationFallbackLabel(
+                                singleLine: true,
+                                pin: const Icon(
+                                  Icons.location_on_rounded,
+                                  color: Color(0xFFE53935),
+                                  size: 18,
+                                ),
+                                onChooseArea: _openLocationPicker,
+                              )
+                            : TextButton.icon(
+                                style: _locationLabelStyle,
+                                onPressed: _openLocationPicker,
+                                icon: const Icon(
+                                  Icons.location_on_rounded,
+                                  color: Color(0xFFE53935),
+                                  size: 18,
+                                ),
+                                label: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        _locationLabel,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 2),
+                                    const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      size: 16,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -2092,6 +2096,8 @@ class _RestaurantSearchSuggestions extends StatelessWidget {
           : ConstrainedBox(
               constraints: const BoxConstraints(maxHeight: 260),
               child: ListView.separated(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 padding: const EdgeInsets.symmetric(vertical: 5),
                 shrinkWrap: true,
                 itemCount: suggestions.length,

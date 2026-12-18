@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 
 const _gold = Color(0xFFF4D998);
 const _selectedBeige = Color(0xFFF7F2EA);
@@ -79,7 +80,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
 
     return Scaffold(
       backgroundColor: AppTheme.background,
-      body: SafeArea(
+      body: KeyboardDismissSafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
           child: Column(

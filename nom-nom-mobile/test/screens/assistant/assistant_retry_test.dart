@@ -429,6 +429,65 @@ void main() {
     });
   }
 
+  for (final platform in [TargetPlatform.iOS, TargetPlatform.android]) {
+    _test('${platform.name}: closing the keyboard keeps the draft', platform, (
+      tester,
+      client,
+    ) async {
+      for (final close in <Future<void> Function()>[
+        () => tester.tap(find.text('AI Guide')),
+        () => tester.tapAt(const Offset(500, 900)),
+      ]) {
+        await tester.enterText(_field, 'Sushi\nnear me');
+        expect(tester.testTextInput.isVisible, isTrue);
+        await close();
+        await tester.pump();
+        expect(_focused(tester), isFalse);
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(_text(tester), 'Sushi\nnear me');
+      }
+      expect(client.turns, isEmpty);
+    });
+
+    _test(
+      '${platform.name}: scrolling the chat closes the keyboard',
+      platform,
+      (tester, client) async {
+        await tester.binding.setSurfaceSize(const Size(400, 400));
+        await tester.pumpAndSettle();
+        await tester.enterText(_field, 'My draft');
+        expect(tester.testTextInput.isVisible, isTrue);
+        await tester.drag(
+          find.byType(SingleChildScrollView).first,
+          const Offset(0, -60),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(_text(tester), 'My draft');
+      },
+    );
+
+    _test(
+      '${platform.name}: only a valid message closes the keyboard',
+      platform,
+      (tester, client) async {
+        await tester.enterText(_field, '  ');
+        await tester.tap(find.byTooltip('Send message'));
+        await tester.pump();
+        expect(client.turns, isEmpty);
+        expect(tester.testTextInput.isVisible, isTrue);
+
+        await tester.enterText(_field, 'Sushi');
+        await tester.tap(find.byTooltip('Send message'));
+        await tester.pump();
+        expect(client.turns, hasLength(1));
+        expect(tester.testTextInput.isVisible, isFalse);
+        client.reply('Where?', 1);
+        await tester.pumpAndSettle();
+      },
+    );
+  }
+
   for (final fails in [false, true]) {
     final outcome = fails ? 'failure' : 'reply';
     void answer(_Client client) =>

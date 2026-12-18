@@ -1,4 +1,5 @@
 import '../../utils/recommendation_explanation.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
@@ -296,6 +297,8 @@ class _AssistantScreenState extends State<AssistantScreen> {
   Future<void> _send([String? suggested, bool keepDraft = false]) async {
     final message = (suggested ?? _textController.text).trim();
     if (message.isEmpty || _controller.isBusy) return;
+    // Desktop keeps its place in the input; see _restoreComposerFocus.
+    if (!_isDesktopPlatform) _focusNode.unfocus();
     _anchor = null;
     if (!keepDraft || _textController.text.trim() == message) {
       _textController.clear();
@@ -523,11 +526,13 @@ class _AssistantScreenState extends State<AssistantScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            _AssistantHeader(
-              onNewChat: _controller.isBusy ? null : _confirmNewChat,
-              onHistory: _showHistory,
+            KeyboardDismissArea(
+              child: _AssistantHeader(
+                onNewChat: _controller.isBusy ? null : _confirmNewChat,
+                onHistory: _showHistory,
+              ),
             ),
-            Expanded(child: _buildConversation()),
+            Expanded(child: KeyboardDismissArea(child: _buildConversation())),
             if (!_controller.isBusy && _controller.entries.isEmpty)
               _PromptStrip(prompts: _prompts, onSelected: _send),
             AssistantComposer(
@@ -595,6 +600,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
       child: SingleChildScrollView(
         key: _viewportKey,
         controller: _scrollController,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(24, 26, 24, 18),
         // Every message is laid out so its position can be measured when
         // older messages are inserted above it.

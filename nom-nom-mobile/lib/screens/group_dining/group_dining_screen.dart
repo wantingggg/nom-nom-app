@@ -10,6 +10,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/main_header_spacing.dart';
 import '../../services/invite_sharing.dart';
 import 'group_code_card.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/nom_nom_page_header.dart';
@@ -151,8 +152,9 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
-    body: SafeArea(
+    body: KeyboardDismissSafeArea(
       child: ScrollingPage(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         header: const _GroupDiningHeader(),
         sliver: restoring
             ? const SliverCentered(child: CircularProgressIndicator())
@@ -1508,8 +1510,9 @@ class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     backgroundColor: AppTheme.background,
-    body: SafeArea(
+    body: KeyboardDismissSafeArea(
       child: SingleChildScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
