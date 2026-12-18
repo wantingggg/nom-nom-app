@@ -96,7 +96,24 @@ class RestaurantCuisineClassifier {
     cafeDessert,
   ];
 
+  /// The label for a restaurant, led by Google's main type.
+  ///
+  /// A place tagged both Japanese and Malaysian is labelled by whichever Google
+  /// calls its main type. Display only: match scores, cuisine filters and
+  /// eligibility are decided by the backend.
   static RestaurantCuisine classify(Restaurant restaurant) {
+    final mainType = restaurant.primaryType;
+    if (mainType != null) {
+      for (final rule in _typeRules) {
+        if (rule.matches(mainType)) return rule.cuisine;
+      }
+    }
+    return classifyByAnyType(restaurant);
+  }
+
+  /// Gives every listed type equal weight, in the order of the rules below.
+  /// Favourites groups saved places this way.
+  static RestaurantCuisine classifyByAnyType(Restaurant restaurant) {
     final types = <String>{
       if (restaurant.primaryType != null) restaurant.primaryType!,
       ...restaurant.types,

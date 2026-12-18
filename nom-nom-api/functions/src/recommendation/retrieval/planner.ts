@@ -52,7 +52,7 @@ function softCuisineTypes(preferences: InterpretedPreferences): string[] {
 }
 
 /** Returns explicit conversational cuisines without Profile fallbacks. */
-function conversationalCuisineIds(
+export function conversationalCuisineIds(
   preferences: InterpretedPreferences,
 ): CuisineId[] {
   const soft = preferences.soft.cuisineIds;
@@ -61,6 +61,39 @@ function conversationalCuisineIds(
     .filter((requirement) => requirement.source === "chatbot")
     .flatMap((requirement) => requirement.cuisineIds);
   return unique<CuisineId>([...softIds, ...hardIds]);
+}
+
+const genericFoodWords = new Set([
+  "a", "an", "and", "any", "cuisine", "cuisines", "food", "foods", "halal",
+  "or", "place", "places", "restaurant", "restaurants", "some", "the",
+]);
+
+/** Splits text into lower-case words. */
+function words(value: string): string[] {
+  return value.toLocaleLowerCase("en").split(/[^\p{L}\p{N}]+/u)
+    .filter((word) => word.length > 0);
+}
+
+/**
+ * Returns the chat's search phrase when it asks for something narrower than
+ * its cuisines. "Japanese food" adds nothing to Japanese, but "dessert" is
+ * narrower than "cafe or dessert", and "bingsu" is narrower still.
+ */
+export function specificFoodQuery(
+  request: Pick<RecommendationRetrievalRequest, "preferences" | "searchQuery">,
+): string | null {
+  const query = request.searchQuery?.trim();
+  if (!query) return null;
+  const specific = words(query).filter((word) => !genericFoodWords.has(word));
+  const concepts = conversationalCuisineIds(request.preferences).flatMap(
+    (id) => cuisineDisplayNames[id].split(" or ").map(words),
+  );
+  if (concepts.length === 0) return query;
+  const repeatsCuisines = specific.length === 0 || (
+    specific.every((word) => concepts.some((name) => name.includes(word))) &&
+    concepts.every((name) => name.some((word) => specific.includes(word)))
+  );
+  return repeatsCuisines ? null : query;
 }
 
 /** Builds a bounded discovery query; matching still uses Google evidence. */
@@ -153,7 +186,8 @@ export function planRetrieval(
   const types = includedTypes(request.preferences);
   const maximumCalls = request.mode === "directory" ?
     config.directoryMaximumCalls : config.aiMaximumCalls;
-  const query = request.searchQuery?.trim();
+  const query = request.mode === "directory" ?
+    request.searchQuery?.trim() : specificFoodQuery(request) ?? undefined;
   const conversationalCuisines = conversationalCuisineIds(
     request.preferences,
   );
@@ -242,14 +276,69 @@ export function planRetrieval(
     },
   });
 
+  if (request.mode === "ai" && textStrategy?.textBody !== undefined) {
+    // The named food comes first, inside the chosen area. Wider searches run
+    // only while too few eligible places were found, so they cannot dilute it.
+    const hardTypes = hardCuisineTypes(request.preferences);
+    const foodType = request.preferences.hard.halalRequired ?
+      "halal_restaurant" : hardTypes.length === 1 ? hardTypes[0] : undefined;
+    const foodBody = {
+      textQuery: query as string,
+      pageSize: Math.min(20, config.resultsPerCall),
+      ...(foodType === undefined ? {} : {
+        includedType: foodType,
+        strictTypeFiltering: true,
+      }),
+      ...common,
+    };
+    const food: RetrievalStrategy = {
+      id: "text-food",
+      kind: "text",
+      textBody: {
+        ...foodBody,
+        locationRestriction: {
+          rectangle: localSearchRectangle(
+            origin.latitude,
+            origin.longitude,
+            radius,
+          ),
+        },
+      },
+      localRadiusMeters: radius,
+    };
+    const foodNearby: RetrievalStrategy | null = textRadius > radius ? {
+      id: "text-food-wider",
+      kind: "text",
+      textBody: {
+        ...foodBody,
+        locationBias: textStrategy.textBody.locationBias,
+      },
+      onlyIfTooFew: true,
+    } : null;
+    const broaderText = cuisineTextStrategy === null ? null :
+      {...cuisineTextStrategy, onlyIfTooFew: true, broader: true};
+    // Nearby Search has no further pages, so it cannot add more options.
+    const broaderNearby = request.additional === true ? null : {
+      ...nearby(
+        "DISTANCE",
+        mandatoryHalalWithCuisine ? cuisineTypes : undefined,
+      ),
+      onlyIfTooFew: true,
+      broader: true,
+    };
+    // Typed Nearby Search can also find officially verified Halal places that
+    // Google does not list as Halal, so it goes first when Halal is required.
+    const broader = request.preferences.hard.halalRequired ?
+      [broaderNearby, broaderText] : [broaderText, broaderNearby];
+    return [food, foodNearby, ...broader].filter(
+      (value): value is RetrievalStrategy => value !== null,
+    );
+  }
+
   if (request.additional === true) {
     // Nearby Search has no further pages and would repeat the first results,
     // so continue with Text Search pages under the same area and filters.
-    if (cuisineTextStrategy !== null || textStrategy !== null) {
-      return [cuisineTextStrategy, textStrategy].filter(
-        (value): value is RetrievalStrategy => value !== null,
-      ).slice(0, maximumCalls);
-    }
+    if (cuisineTextStrategy !== null) return [cuisineTextStrategy];
     const halal = request.preferences.hard.halalRequired;
     const savedCuisines = request.preferences.soft.cuisineIds?.value ?? [];
     return [{
@@ -282,7 +371,6 @@ export function planRetrieval(
 
   return [
     ...(cuisineTextStrategy === null ? [] : [cuisineTextStrategy]),
-    ...(textStrategy === null ? [] : [textStrategy]),
     nearby("DISTANCE", mandatoryHalalWithCuisine ? cuisineTypes : undefined),
     nearby("POPULARITY", mandatoryHalalWithCuisine ?
       ["halal_restaurant"] : undefined),

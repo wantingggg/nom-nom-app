@@ -1557,6 +1557,7 @@ class _RecommendationCard extends StatelessWidget {
           '${km.toStringAsFixed(1)} km from you'
         else if (item.distanceKm != null)
           '${item.distanceKm!.toStringAsFixed(1)} km',
+        if (item.broaderSuggestion) 'Broader suggestion',
         if (item.budgetGroup == 'alternative') 'Alternative',
       ],
       badge: assistantRecommendationMatchLabel(

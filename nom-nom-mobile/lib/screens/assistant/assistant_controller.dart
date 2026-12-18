@@ -919,6 +919,26 @@ class AssistantController {
               'your preferences.';
   }
 
+  /// Says when the cards include places that don't clearly match the request.
+  String _withBroaderNotice(AssistantResponse response, String text) {
+    final recommendation = response.recommendation!;
+    final results = [
+      ...recommendation.mainResults,
+      ...recommendation.alternatives,
+    ];
+    final shown = switch (response.display?.list) {
+      final positions? => [for (final position in positions) results[position]],
+      null => results.take(assistantRecommendationDisplayLimit).toList(),
+    };
+    final broader = shown.where((item) => item.broaderSuggestion).length;
+    if (broader == 0) return text;
+    return broader == shown.length
+        ? '$text I couldn\'t find a clear match for what you asked, so these '
+              'are broader suggestions.'
+        : '$text The ones marked "Broader suggestion" aren\'t clear matches '
+              'for what you asked.';
+  }
+
   AssistantChatEntry _liveEntryFor(AssistantResponse response) {
     return switch (response.status) {
       AssistantResponseStatus.clarification => AssistantChatEntry(
@@ -927,7 +947,7 @@ class AssistantController {
       ),
       AssistantResponseStatus.recommendation => AssistantChatEntry(
         role: 'assistant',
-        text: switch (response.additionalSearch) {
+        text: _withBroaderNotice(response, switch (response.additionalSearch) {
           null => _recommendationText(response),
           'wider_area' =>
             'I looked a little further away and found these for you. They were '
@@ -937,7 +957,7 @@ class AssistantController {
             'I had another look with the same preferences and found these. '
                 'They were ranked separately, so their Match scores can\'t be '
                 'compared with the earlier ones.',
-        },
+        }),
         recommendation: response.recommendation,
         recommendationSessionId: response.session?.sessionId,
         recommendationSessionRevision: response.session?.revision,

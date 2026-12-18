@@ -9,6 +9,7 @@ import {CurrentGroupPlace} from "./current-places.js";
 import {aggregateGroupPreferences} from "./aggregation.js";
 import {GroupAggregationContract} from "./contract.js";
 import {commitGroupNotifications, prepareGroupNotifications} from "../notifications/events.js";
+import {balancedGroupTransport} from "./balanced-retrieval.js";
 import {assessCurrentGroupFit, GroupMatchCurrentFit} from "./current-fit.js";
 
 export async function generateGroupRecommendations(
@@ -41,7 +42,8 @@ export async function generateGroupRecommendations(
       mode: "ai", origin: {source: "selected_area", ...prefs.sharedLocation},
       chatbot: {soft: {cuisineIds: prefs.cuisineIds, budgetMyr: prefs.budgetMedianMyr,
         preferredDistanceKm: prefs.preferredDistanceMedianKm}, hard: {halalRequired: prefs.halalRequired}},
-    }, {...dependencies, groupCuisineDiscovery: true, loadProfile: async () => ({exists: false, data: null})});
+    }, {...dependencies, placesTransport: balancedGroupTransport(dependencies.placesTransport, prefs.cuisineIds, prefs.halalRequired),
+      groupCuisineDiscovery: true, loadProfile: async () => ({exists: false, data: null})});
     const response = toPublicRecommendationResponse(internal);
     await db.runTransaction(async (tx) => {
       const votingRef = ref.collection("voting").doc("current");

@@ -72,7 +72,7 @@ test("Directory uses one request and explicit request origin", () => {
   );
 });
 
-test("AI query uses bounded complementary text and nearby pools", () => {
+test("AI query searches the named food before any broader pool", () => {
   const strategies = planRetrieval({
     mode: "ai",
     preferences: preferences(),
@@ -80,7 +80,11 @@ test("AI query uses bounded complementary text and nearby pools", () => {
   });
   assert.deepEqual(
     strategies.map((strategy) => strategy.id),
-    ["text-query", "nearby-distance", "nearby-popularity"],
+    ["text-food", "text-food-wider", "nearby-distance"],
+  );
+  assert.deepEqual(
+    strategies.map((strategy) => strategy.onlyIfTooFew === true),
+    [false, true, true],
   );
   assert.ok(strategies.length <= defaultRetrievalConfig.aiMaximumCalls);
 });
@@ -267,7 +271,7 @@ test("mandatory Halal preserves one cuisine-focused Nearby strategy", () => {
   });
   assert.deepEqual(
     strategies[1].nearbyBody?.includedTypes,
-    ["korean_restaurant"],
+    ["korean_restaurant", "korean_barbecue_restaurant"],
   );
   assert.deepEqual(
     strategies[2].nearbyBody?.includedTypes,

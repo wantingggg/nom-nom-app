@@ -72,6 +72,10 @@ export interface RetrievalStrategy {
   textBody?: TextSearchBody;
   /** Optional local circle applied after a rectangular Text Search response. */
   localRadiusMeters?: number;
+  /** Runs only while too few eligible places have been found. */
+  onlyIfTooFew?: boolean;
+  /** Looks beyond the requested food, so its places are labelled as broader. */
+  broader?: boolean;
 }
 
 export interface GooglePlacesPage {

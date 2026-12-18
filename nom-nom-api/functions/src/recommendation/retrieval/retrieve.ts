@@ -1,5 +1,7 @@
 /* eslint-disable valid-jsdoc */
 import {RestaurantCandidate} from "../contracts.js";
+import {matchCuisineEvidence} from "../cuisine.js";
+import {evaluateCandidate} from "../eligibility.js";
 import {
   GooglePlacesPage,
   PlacesTransport,
@@ -14,11 +16,16 @@ import {
 } from "./field-mask.js";
 import {normalizeGooglePlace} from "./normalize.js";
 import {
+  conversationalCuisineIds,
   defaultRetrievalConfig,
   discoveryRadiusDecision,
   googleNearbyRadiusCapMeters,
   planRetrieval,
+  specificFoodQuery,
 } from "./planner.js";
+
+/** One full set of Assistant cards; fewer triggers the wider searches. */
+export const enoughFoodMatches = 5;
 
 interface PendingTextPage {
   strategy: RetrievalStrategy;
@@ -44,7 +51,8 @@ function addUnique(
     const placeId = candidate.placeId;
     if (placeId != null && !excluded.has(placeId) &&
       !candidates.has(placeId)) {
-      candidates.set(placeId, candidate);
+      candidates.set(placeId, strategy.broader === true ?
+        {...candidate, broaderSuggestion: true} : candidate);
     }
   }
   return candidates.size - before;
@@ -125,6 +133,24 @@ function recordPage(
   } : null;
 }
 
+/**
+ * Labels places that do not clearly match a cuisine named in chat. A specific
+ * food request was already labelled by the search that found each place.
+ */
+function labelBroaderCuisines(
+  candidates: RestaurantCandidate[],
+  request: RecommendationRetrievalRequest,
+): RestaurantCandidate[] {
+  const cuisines = conversationalCuisineIds(request.preferences);
+  if (
+    request.mode !== "ai" || cuisines.length === 0 ||
+    specificFoodQuery(request) !== null
+  ) return candidates;
+  return candidates.map((candidate) => cuisines.some(
+    (id) => matchCuisineEvidence(candidate, id).score > 0,
+  ) ? candidate : {...candidate, broaderSuggestion: true});
+}
+
 /** Retrieves and deduplicates candidates without applying CBF or ranking. */
 export async function retrieveRecommendationCandidates(
   request: RecommendationRetrievalRequest,
@@ -142,32 +168,16 @@ export async function retrieveRecommendationCandidates(
   let callsUsed = 0;
   const radius = discoveryRadiusDecision(request.preferences, config);
 
-  // Give each strategy one request before spending calls on pagination.
-  for (const strategy of strategies) {
-    signal?.throwIfAborted();
-    if (callsUsed >= maximumCalls) break;
-    const response = await executeCall(strategy, transport, undefined, signal);
-    callsUsed += 1;
-    const nextPage = recordPage(
-      strategy,
-      1,
-      response,
-      candidates,
-      calls,
-      request.preferences.origin,
-      excluded,
-    );
-    if (nextPage !== null) pendingPages.push(nextPage);
-  }
+  const specificFood = request.mode === "ai" &&
+    specificFoodQuery(request) !== null;
+  const enoughFound = () => [...candidates.values()].filter((candidate) =>
+    evaluateCandidate(candidate, request.preferences).eligible,
+  ).length >= enoughFoodMatches;
 
-  while (
-    pendingPages.length > 0 &&
-    callsUsed < maximumCalls &&
-    candidates.size < config.targetUniqueCandidates
-  ) {
-    signal?.throwIfAborted();
+  /** Reads one further page of an earlier Text Search. */
+  const readNextPage = async (): Promise<void> => {
     const pending = pendingPages.shift();
-    if (pending === undefined) break;
+    if (pending === undefined) return;
     const response = await executeCall(
       pending.strategy,
       transport,
@@ -185,12 +195,48 @@ export async function retrieveRecommendationCandidates(
       excluded,
     );
     if (nextPage !== null) pendingPages.push(nextPage);
+  };
+
+  // Give each strategy one request before spending calls on pagination.
+  for (const strategy of strategies) {
+    signal?.throwIfAborted();
+    if (callsUsed >= maximumCalls) break;
+    if (strategy.onlyIfTooFew === true && enoughFound()) continue;
+    const response = await executeCall(strategy, transport, undefined, signal);
+    callsUsed += 1;
+    const nextPage = recordPage(
+      strategy,
+      1,
+      response,
+      candidates,
+      calls,
+      request.preferences.origin,
+      excluded,
+    );
+    if (nextPage !== null && strategy.broader !== true) {
+      pendingPages.push(nextPage);
+    }
+    // More of the requested food is better than a wider search, but the last
+    // request is kept in case the next page is still not enough.
+    while (
+      specificFood && pendingPages.length > 0 && !enoughFound() &&
+      callsUsed < maximumCalls - 1
+    ) await readNextPage();
+  }
+
+  while (
+    pendingPages.length > 0 &&
+    callsUsed < maximumCalls &&
+    candidates.size < config.targetUniqueCandidates
+  ) {
+    signal?.throwIfAborted();
+    await readNextPage();
   }
 
   return {
     origin: {...request.preferences.origin},
     radiusMeters: radius.appliedRadiusMeters,
-    candidates: [...candidates.values()],
+    candidates: labelBroaderCuisines([...candidates.values()], request),
     callsUsed,
     maximumCalls,
     targetReached: candidates.size >= config.targetUniqueCandidates,

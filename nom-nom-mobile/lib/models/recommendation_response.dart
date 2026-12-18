@@ -282,6 +282,7 @@ class RecommendationResultItem {
     this.topsisRank,
     required this.displayPosition,
     this.relativeCloseness,
+    this.broaderSuggestion = false,
   });
 
   final RecommendationRestaurantDisplay restaurant;
@@ -295,6 +296,10 @@ class RecommendationResultItem {
   final double? relativeCloseness;
   final List<RecommendationExplanation> explanations;
   final List<String> caveats;
+
+  /// Not a clear match for the food or cuisine asked for in chat. Separate from
+  /// [budgetGroup], and never part of the ranking.
+  final bool broaderSuggestion;
 
   factory RecommendationResultItem.fromJson(Object? value) {
     final map = _map(value, 'recommendation');
@@ -323,6 +328,7 @@ class RecommendationResultItem {
             growable: false,
           ) ??
           const [],
+      broaderSuggestion: map['broaderSuggestion'] == true,
     );
   }
 }

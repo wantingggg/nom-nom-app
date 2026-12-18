@@ -143,6 +143,11 @@ test("soft cuisines provide bounded retrieval hints only", async () => {
     "japanese_restaurant",
     "ramen_restaurant",
     "sushi_restaurant",
+    "japanese_curry_restaurant",
+    "japanese_izakaya_restaurant",
+    "tonkatsu_restaurant",
+    "yakiniku_restaurant",
+    "yakitori_restaurant",
   ]);
   assert.equal(soft.hard.cuisineRequirements.length, 0);
 });
@@ -213,7 +218,7 @@ test("hard cuisine remains the authoritative retrieval hint", async () => {
   }, transport);
 
   assert.deepEqual(transport.nearbyBodies[0].includedTypes, [
-    "korean_restaurant",
+    "korean_restaurant", "korean_barbecue_restaurant",
   ]);
 });
 

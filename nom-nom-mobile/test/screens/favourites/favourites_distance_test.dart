@@ -91,6 +91,31 @@ void main() {
     expect(find.text('111.3 km'), findsOneWidget);
   });
 
+  testWidgets('cuisine filter still groups by any listed type', (tester) async {
+    await _pump(
+      tester,
+      {'baseArea': 'Ipoh'},
+      saved: [
+        Restaurant(
+          id: 'both',
+          name: 'Both Tags',
+          address: '',
+          latitude: _ipoh.latitude,
+          longitude: _ipoh.longitude,
+          userRatingCount: 1,
+          primaryType: 'japanese_restaurant',
+          types: const ['japanese_restaurant', 'malaysian_restaurant'],
+        ),
+        _north,
+      ],
+    );
+    expect(find.textContaining('Japanese'), findsNothing);
+    await tester.tap(find.textContaining('Local Food').first);
+    await tester.pump();
+    expect(find.text('Both Tags'), findsOneWidget);
+    expect(find.text('Apple Cafe'), findsNothing);
+  });
+
   testWidgets('legacy Sunway is named Bandar Sunway', (tester) async {
     await _pump(tester, {'baseArea': 'Sunway'});
     expect(find.text('Distances from Bandar Sunway'), findsOneWidget);

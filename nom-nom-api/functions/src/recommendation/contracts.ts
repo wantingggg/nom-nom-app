@@ -217,6 +217,11 @@ export interface RestaurantCandidate {
   openingHours?: GoogleOpeningHoursEvidence | null;
   /** Server-validated evidence; never populated directly from Google Places. */
   officialHalalVerification?: ActiveOfficialHalalVerification | null;
+  /**
+   * Server-set label only: not a clear match for the food or cuisine asked for
+   * in chat. Never read by eligibility, CBF, AHP or TOPSIS.
+   */
+  broaderSuggestion?: boolean;
 }
 
 export interface GoogleOpeningHoursEvidence {

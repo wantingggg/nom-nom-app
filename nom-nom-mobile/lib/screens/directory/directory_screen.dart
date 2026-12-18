@@ -646,7 +646,7 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
   }
 
   int _matchScore(Restaurant restaurant) {
-    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    final cuisine = RestaurantCuisineClassifier.classifyByAnyType(restaurant);
     final ratingScore = ((restaurant.rating ?? 3) / 5 * 45).clamp(0, 45);
     final distanceScore =
         (1 - (_distanceKm(restaurant) / _radiusKm).clamp(0, 1)) * 25;

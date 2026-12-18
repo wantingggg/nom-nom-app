@@ -158,6 +158,28 @@ function applyOperation(
   setField(state, operation);
 }
 
+/** Every cuisine the conversation currently names. */
+function statedCuisines(state: AssistantConversationState): CuisineId[] {
+  return [...(state.soft.cuisineIds ?? []), ...(state.hard.cuisine?.cuisineIds ?? [])];
+}
+
+/**
+ * The named food leads the search, so one left over from a different cuisine
+ * would override the new request. It is dropped only when this turn changed to
+ * entirely different cuisines and did not mention the food itself.
+ */
+function dropOutdatedFood(
+  current: AssistantConversationState,
+  next: AssistantConversationState,
+  operations: readonly AssistantPreferenceOperation[],
+): void {
+  if (operations.some((operation) => operation.field === "search_query")) return;
+  const before = statedCuisines(current);
+  const after = statedCuisines(next);
+  if (before.length > 0 && after.length > 0 &&
+      !after.some((id) => before.includes(id))) delete next.searchQuery;
+}
+
 /** Converts canonical conversation state into the existing engine contract. */
 export function conversationChatbotPreferences(
   state: AssistantConversationState,
@@ -246,6 +268,7 @@ export function reduceAssistantConversation(
   const next = interpretation.intent === "reset" ?
     createAssistantConversationState() : cloneState(current);
   for (const operation of interpretation.operations) applyOperation(next, operation);
+  dropOutdatedFood(current, next, interpretation.operations);
 
   const ahp = calculateAhp(next.ahpPriorities);
   if (ahp.status === "priority_conflict") {

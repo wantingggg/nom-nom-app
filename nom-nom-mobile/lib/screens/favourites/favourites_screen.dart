@@ -164,7 +164,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
     return _favourites
         .where(
           (restaurant) =>
-              RestaurantCuisineClassifier.classify(restaurant).id ==
+              RestaurantCuisineClassifier.classifyByAnyType(restaurant).id ==
               _selectedCuisineId,
         )
         .toList(growable: false);
@@ -172,7 +172,7 @@ class _FavouritesScreenState extends State<FavouritesScreen> {
 
   List<RestaurantCuisine> get _availableCuisines {
     final ids = _favourites
-        .map(RestaurantCuisineClassifier.classify)
+        .map(RestaurantCuisineClassifier.classifyByAnyType)
         .where((cuisine) => cuisine.id != 'restaurant')
         .map((cuisine) => cuisine.id)
         .toSet();
@@ -623,7 +623,7 @@ class _FavouriteRestaurantCardState extends State<_FavouriteRestaurantCard> {
 
   @override
   Widget build(BuildContext context) {
-    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    final cuisine = RestaurantCuisineClassifier.classifyByAnyType(restaurant);
     final isHalal = restaurant.types.contains('halal_restaurant');
 
     return FutureBuilder<ResolvedRestaurantPhoto?>(
@@ -842,7 +842,7 @@ class _FavouritePhoto extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final cuisine = RestaurantCuisineClassifier.classify(restaurant);
+    final cuisine = RestaurantCuisineClassifier.classifyByAnyType(restaurant);
     return ClipRRect(
       borderRadius: BorderRadius.circular(15),
       child: SizedBox(

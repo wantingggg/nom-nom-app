@@ -83,6 +83,8 @@ export interface PublicRecommendationItem {
     evidenceSource: string;
   }>;
   caveats: MissingDataCaveat[];
+  /** Present only for places that do not clearly match the chat request. */
+  broaderSuggestion?: true;
 }
 
 export interface PublicResultCounts {
@@ -184,6 +186,8 @@ function publicResult(
     relativeCloseness: item.topsisCloseness,
     explanations: item.explanations.map(publicExplanation),
     caveats: caveats(item),
+    ...(candidate.broaderSuggestion === true ?
+      {broaderSuggestion: true as const} : {}),
   };
 }
 
