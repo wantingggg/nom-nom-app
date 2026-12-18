@@ -27,6 +27,7 @@ class HomeOrigin {
     required this.areaName,
     required this.source,
     this.manualArea = false,
+    this.isSearchResult = false,
     this.isFallback = false,
     this.isResolving = false,
   });
@@ -56,6 +57,15 @@ class HomeOrigin {
     manualArea: true,
   );
 
+  /// A place found by searching Malaysia. In memory only, never saved.
+  factory HomeOrigin.searchResult(MalaysianArea area) => HomeOrigin._(
+    target: area.location,
+    areaName: area.name,
+    source: RecommendationOriginSource.selectedArea,
+    manualArea: true,
+    isSearchResult: true,
+  );
+
   factory HomeOrigin.gps(LatLng position, String? locality) => HomeOrigin._(
     target: position,
     areaName: locality ?? 'Current location',
@@ -66,6 +76,9 @@ class HomeOrigin {
   final String areaName;
   final RecommendationOriginSource source;
   final bool manualArea;
+
+  /// Not one of the listed areas, even when it shares a name with one.
+  final bool isSearchResult;
   final bool isFallback;
   final bool isResolving;
 
@@ -74,6 +87,7 @@ class HomeOrigin {
     areaName: areaName,
     source: RecommendationOriginSource.mapPosition,
     manualArea: manualArea,
+    isSearchResult: isSearchResult,
   );
 
   RecommendationOrigin toRequestOrigin() => RecommendationOrigin(
@@ -127,6 +141,9 @@ class HomeOriginResolver {
   }
 
   void selectArea(MalaysianArea area) => _replace(HomeOrigin.area(area));
+
+  void selectSearchResult(MalaysianArea area) =>
+      _replace(HomeOrigin.searchResult(area));
 
   void selectMapPosition(LatLng position) =>
       _replace(_origin.movedTo(position));

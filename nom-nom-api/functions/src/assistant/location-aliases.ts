@@ -81,7 +81,8 @@ export function canonicalLocation(query: string): CanonicalLocation {
   if (alias !== undefined) return {name: alias, isArea: true};
   const exact = areaNames.find((name) => normalizedLocation(name) === text);
   if (exact !== undefined) return {name: exact, isArea: true};
-  const close = areaNames.filter((name) => {
+  // No listed name has a number, so a numbered name is never a misspelling.
+  const close = /\d/.test(text) ? [] : areaNames.filter((name) => {
     const limit = allowedTypos(Math.min(text.length, name.length));
     return limit > 0 && editDistance(text, normalizedLocation(name)) <= limit;
   });

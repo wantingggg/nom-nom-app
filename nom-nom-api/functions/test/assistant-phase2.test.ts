@@ -787,6 +787,44 @@ test("ambiguous or unresolved named locations clarify without discovery", async 
   }
 });
 
+test("an unclear location keeps every other dining preference", async () => {
+  for (const status of ["ambiguous", "not_found"] as const) {
+    const queries: string[] = [];
+    const found = resolvedLocation("SS15", 3.07, 101.58);
+    const setup = dependencies([
+      interpretation({operations: [
+        {kind: "set", field: "soft_cuisines", value: ["japanese"]},
+        {kind: "set", field: "hard_budget", value: {amountMyr: 30, mode: "flexible"}},
+        {kind: "set", field: "hard_halal_required", value: true},
+        {kind: "set", field: "location_query", value: "Central"},
+      ]}),
+      interpretation({intent: "refine", operations: [
+        {kind: "replace", field: "location_query", value: "SS15"},
+      ]}),
+    ], new MockPlaces([place("candidate")]), undefined, {},
+    async (query, signal) => {
+      queries.push(query);
+      return query === "Central" ? {status} : found(query, signal);
+    });
+    await setup.sessions.create("user-1", now);
+    const ask = (message: string, expectedRevision: number) =>
+      orchestrateAssistantTurn("user-1", {
+        action: "turn", sessionId, expectedRevision, message, origin,
+      }, setup.dependencies);
+    assert.equal((await ask("Halal Japanese under RM30 near Central", 0)).status, "clarification");
+    const before = setup.sessions.value?.state;
+    await ask("SS15", 1);
+    const after = setup.sessions.value?.state;
+    assert.deepEqual(queries, ["Central", "SS15"]);
+    assert.deepEqual(before?.soft.cuisineIds, ["japanese"]);
+    assert.equal(before?.hard.halalRequired, true);
+    assert.equal(before?.hard.budget?.amountMyr, 30);
+    assert.deepEqual(after?.soft, before?.soft);
+    assert.deepEqual(after?.hard, before?.hard);
+    assert.equal(after?.locationQuery, "SS15");
+  }
+});
+
 test("location follow-ups retain and replace the named search area", async () => {
   const queries: string[] = [];
   const resolver: NamedLocationResolver = async (query) => {

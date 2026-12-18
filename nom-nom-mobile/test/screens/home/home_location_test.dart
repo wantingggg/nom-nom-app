@@ -21,6 +21,7 @@ import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/home/location_picker_screen.dart';
 import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
+import 'package:nom_nom_mobile/services/location_search_service.dart';
 import 'package:nom_nom_mobile/services/location_service.dart';
 import 'package:nom_nom_mobile/services/notification_banner_controller.dart';
 import 'package:nom_nom_mobile/services/notification_service.dart';
@@ -175,6 +176,7 @@ class _FakeProfile extends Fake implements UserProfileService {
 class _FakeRestaurants extends Fake implements RestaurantService {
   final searches = <({double lat, double lng, String query})>[];
   final strictHalal = <bool>[];
+  final filters = <({List<String> cuisines, double? rating, double? budget})>[];
   Object? error;
 
   /// Answers a search by its latitude; no restaurants when unset.
@@ -208,6 +210,11 @@ class _FakeRestaurants extends Fake implements RestaurantService {
   }) async {
     searches.add((lat: latitude, lng: longitude, query: query));
     this.strictHalal.add(strictHalal);
+    filters.add((
+      cuisines: cuisineIds,
+      rating: minimumRating,
+      budget: maxBudget,
+    ));
     if (error != null) throw error!;
     return results == null ? const [] : await results!(latitude);
   }
@@ -230,6 +237,36 @@ final _auth = _FakeAuth();
 late _FakeLocation _location;
 late _FakeProfile _profile;
 late _FakeRestaurants _restaurants;
+
+/// A searched place, which is not in the app's area list.
+const _ss15 = MalaysianArea(
+  name: 'Ss 15',
+  latitude: 3.0736,
+  longitude: 101.5874,
+);
+
+/// Opens the picker, searches Malaysia and takes the result.
+Future<void> _chooseSearchedPlace(
+  WidgetTester tester,
+  String current, {
+  bool fromList = false,
+}) async {
+  if (fromList) {
+    await tester.tap(find.byKey(const Key('directory-location')));
+  } else {
+    await tester.tap(find.byTooltip('Show map view'));
+    await _settle(tester);
+    await tester.tap(find.text(current).last);
+  }
+  await _settle(tester);
+  expect(find.byType(LocationPickerScreen), findsOneWidget);
+  await tester.enterText(find.byType(TextField).last, 'SS15');
+  await _settle(tester);
+  await tester.tap(find.byKey(const Key('search-malaysia')));
+  await _settle(tester);
+  await tester.tap(find.text('Subang Jaya, Selangor'));
+  await _settle(tester);
+}
 
 const _fallbackText = 'Bandar Sunway (default search area)';
 
@@ -258,6 +295,9 @@ Future<void> _pump(
         locationService: _location,
         profileService: _profile,
         restaurantService: _restaurants,
+        searchLocations: (query) async => [
+          LocationSearchResult(area: _ss15, town: 'Subang Jaya, Selangor'),
+        ],
         // The real one listens to Firestore.
         banners: NotificationBannerController(
           service: NotificationService(
@@ -497,6 +537,197 @@ void main() {
     expect(_profile.saved, ['Ipoh']);
     expect(find.text('Ipoh'), findsOneWidget);
     expect(find.text(_fallbackText), findsNothing);
+  });
+
+  testWidgets('a searched place drives List and Map View, and is never saved', (
+    tester,
+  ) async {
+    _profile.profile = {'baseArea': 'Ipoh'};
+    _restaurants.results = (latitude) async =>
+        latitude == _ss15.latitude ? [_restaurantIn(_ss15)] : const [];
+    await _pump(tester);
+    await _chooseSearchedPlace(tester, 'Ipoh');
+    await _settleImages(tester);
+    _expectSearches([ipoh, _ss15]);
+    expect(find.text('Ss 15'), findsWidgets);
+    expect(
+      _map(tester).markers.map((marker) => marker.position.latitude),
+      contains(_ss15.latitude),
+    );
+
+    // List View shows the same place and its restaurants, without a search.
+    await tester.tap(find.byTooltip('Show list view'));
+    await _settleImages(tester);
+    expect(find.text('Ss 15'), findsWidgets);
+    expect(find.text('Ss 15 Cafe'), findsWidgets);
+    _expectSearches([ipoh, _ss15]);
+
+    // Other tabs, and Profile without a change, keep the place.
+    await _tapTab(tester, 1);
+    await _tapTab(tester, 0);
+    await _leaveProfile(tester);
+    await _leaveProfile(tester, preferences: true);
+    _expectSearches([ipoh, _ss15, _ss15]);
+    expect(find.text('Ss 15'), findsWidgets);
+    expect(_profile.saved, isEmpty);
+
+    // A restart starts again from the saved location.
+    await tester.pumpWidget(const SizedBox());
+    _restaurants.searches.clear();
+    await _pump(tester);
+    _expectSearches([ipoh]);
+    expect(find.text('Ss 15'), findsNothing);
+  });
+
+  testWidgets('List View opens the same picker and stays in List View', (
+    tester,
+  ) async {
+    _profile.profile = {'baseArea': 'Ipoh'};
+    _restaurants.results = (latitude) async =>
+        latitude == _ss15.latitude ? [_restaurantIn(_ss15)] : const [];
+    await _pump(tester);
+    await _chooseSearchedPlace(tester, 'Ipoh', fromList: true);
+    await _settleImages(tester);
+    _expectSearches([ipoh, _ss15]);
+    expect(find.byTooltip('Show map view'), findsOneWidget);
+    expect(find.text('1 restaurant found'), findsOneWidget);
+
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settleImages(tester);
+      expect(find.text('Ss 15'), findsWidgets);
+      expect(_map(tester).markers.map((m) => m.position), [_ss15.location]);
+      await tester.tap(find.byTooltip('Show list view'));
+      await _settleImages(tester);
+      expect(find.text('Ss 15'), findsWidgets);
+    }
+    _expectSearches([ipoh, _ss15]);
+    expect(_profile.saved, isEmpty);
+
+    // A listed area still works from List View, and is saved as before.
+    await tester.tap(find.byKey(const Key('directory-location')));
+    await _settle(tester);
+    expect(find.text('Currently exploring Ss 15'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, 'Ipoh');
+    await _settle(tester);
+    await tester.tap(find.text('Ipoh').last);
+    await _settle(tester);
+    _expectSearches([ipoh, _ss15, ipoh]);
+    expect(_profile.saved, ['Ipoh']);
+  });
+
+  testWidgets('filters and dining preferences apply to a searched place', (
+    tester,
+  ) async {
+    _profile.profile = {
+      'baseArea': 'Ipoh',
+      'cuisinePreferences': ['japanese', 'korean'],
+      'budgetPerPerson': 25,
+      'preferredDistanceKm': 6,
+      'halalRequired': true,
+    };
+    await _pump(tester);
+    await _chooseSearchedPlace(tester, 'Ipoh', fromList: true);
+    _expectSearches([ipoh, _ss15]);
+    expect(_restaurants.strictHalal, [true, true]);
+    expect(
+      _restaurants.filters.last.toString(),
+      _restaurants.filters.first.toString(),
+    );
+
+    // A cuisine chosen afterwards searches the same place, and is kept when
+    // the location changes again.
+    final chip = find.ancestor(
+      of: find.textContaining('Japanese'),
+      matching: find.byType(ChoiceChip),
+    );
+    await tester.dragUntilVisible(
+      chip,
+      find
+          .ancestor(
+            of: find.byType(ChoiceChip).first,
+            matching: find.byType(Scrollable),
+          )
+          .first,
+      const Offset(-80, 0),
+    );
+    await _settle(tester);
+    await tester.tap(chip.first);
+    await _settle(tester);
+    _expectSearches([ipoh, _ss15, _ss15]);
+    expect(_restaurants.filters.last.cuisines, ['japanese']);
+    await _chooseSearchedPlace(tester, 'Ss 15', fromList: true);
+    _expectSearches([ipoh, _ss15, _ss15, _ss15]);
+    expect(_restaurants.filters.last.cuisines, ['japanese']);
+    expect(_restaurants.strictHalal.last, isTrue);
+    expect(_profile.saved, isEmpty);
+  });
+
+  for (final scale in [1.0, 1.6]) {
+    testWidgets('the List View location keeps its layout, $scale text', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 700));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      Future<(Size, Offset, TextStyle?)> layout(
+        String label,
+        VoidCallback? onTap,
+      ) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(320, 700),
+                textScaler: TextScaler.linear(scale),
+              ),
+              child: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: DirectoryHeader(
+                    locationLabel: label,
+                    onChooseLocation: onTap,
+                    onShowMap: () {},
+                    notificationBell: const SizedBox(width: 44, height: 44),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        return (
+          tester.getSize(find.byType(DirectoryHeader)),
+          tester.getTopLeft(find.text(label)),
+          tester.widget<Text>(find.text(label)).style,
+        );
+      }
+
+      expect(await layout('Ipoh', () {}), await layout('Ipoh', null));
+      await layout('Taman Contoh Yang Sangat Panjang Namanya', () {});
+    });
+  }
+
+  testWidgets('saving a location in Profile replaces a searched place', (
+    tester,
+  ) async {
+    _profile.profile = {'baseArea': 'Ipoh'};
+    await _pump(tester);
+    await _chooseSearchedPlace(tester, 'Ipoh');
+    await _leaveProfile(tester, location: true);
+    _expectSearches([ipoh, _ss15, ipoh]);
+    expect(_profile.saved, isEmpty);
+  });
+
+  testWidgets('a searched place never reaches the next account', (
+    tester,
+  ) async {
+    _profile.profile = {'baseArea': 'Ipoh'};
+    await _pump(tester);
+    await _chooseSearchedPlace(tester, 'Ipoh');
+    _auth.signIn('second');
+    await _settle(tester);
+    _expectSearches([ipoh, _ss15, ipoh]);
+    expect(find.text('Ss 15'), findsNothing);
   });
 
   testWidgets('a failed search after the fallback shows an error, not a '

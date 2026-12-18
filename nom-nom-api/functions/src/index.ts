@@ -21,6 +21,7 @@ import {toPublicRecommendationResponse}
   from "./standard-recommendation/public-response.js";
 import {photoMetadata} from "./standard-recommendation/photo-metadata.js";
 import {handleRestaurantAutocomplete} from "./place-autocomplete.js";
+import {handleLocationSearch} from "./location-search.js";
 import {googleHistoryDetails} from "./assistant/history-followup.js";
 import {
   groupOperation,
@@ -276,6 +277,25 @@ export const restaurantAutocomplete = onCall(
   },
 );
 
+export const locationSearchV1 = onCall(
+  {
+    region: "asia-southeast1",
+    secrets: [placesApiKey],
+    maxInstances: 3,
+    timeoutSeconds: 15,
+  },
+  (request) => handleLocationSearch({
+    authenticated: request.auth != null,
+    data: request.data,
+  }, {
+    transport: () => new GooglePlacesClient(placesApiKey.value()),
+    onOutcome: (outcome) => {
+      // Counts and rule names only, never the location text.
+      logger.info("Directory location search", {...outcome});
+    },
+  }),
+);
+
 interface GooglePlace {
   id?: string;
   displayName?: {text?: string};
@@ -491,7 +511,10 @@ export const assistantTurnV1 = onCall(
           registry: halalVerifications,
         },
         locationResolver: (query, signal) =>
-          resolveNamedLocation(query, placesClient, signal),
+          resolveNamedLocation(query, placesClient, signal, (outcome) => {
+            // Counts and rule names only, never the location text.
+            logger.info("Assistant location lookup", {...outcome});
+          }),
         recommendation: {
           loadProfile: async (userId) => {
             const snapshot = await firestore.collection("users")

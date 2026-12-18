@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
+import '../../services/location_search_service.dart';
 import '../../theme/app_theme.dart';
+import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/keyboard_dismiss_area.dart';
 
 const _gold = Color(0xFFF4D998);
@@ -17,14 +19,24 @@ final _warmOverlay = WidgetStateProperty.resolveWith<Color?>((states) {
 class LocationPickerSelection {
   const LocationPickerSelection.current()
     : area = null,
-      useCurrentLocation = true;
+      useCurrentLocation = true,
+      isSearchResult = false;
 
   const LocationPickerSelection.area(MalaysianArea selectedArea)
     : area = selectedArea,
-      useCurrentLocation = false;
+      useCurrentLocation = false,
+      isSearchResult = false;
+
+  const LocationPickerSelection.searchResult(MalaysianArea selectedArea)
+    : area = selectedArea,
+      useCurrentLocation = false,
+      isSearchResult = true;
 
   final MalaysianArea? area;
   final bool useCurrentLocation;
+
+  /// Found by searching Malaysia, so it must never be saved.
+  final bool isSearchResult;
 }
 
 class LocationPickerScreen extends StatefulWidget {
@@ -33,6 +45,7 @@ class LocationPickerScreen extends StatefulWidget {
     required this.selectedArea,
     required this.useCurrentLocation,
     this.currentSearchArea,
+    this.searchLocations,
   });
 
   final String selectedArea;
@@ -40,6 +53,11 @@ class LocationPickerScreen extends StatefulWidget {
 
   /// Shown below the title; omitted where no area is being searched.
   final String? currentSearchArea;
+
+  /// Searches Malaysia for places outside the area list. Null hides the
+  /// option, for screens that save the chosen area.
+  final Future<List<LocationSearchResult>> Function(String query)?
+  searchLocations;
 
   @override
   State<LocationPickerScreen> createState() => _LocationPickerScreenState();
@@ -49,6 +67,13 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
   final _searchController = TextEditingController();
   String _query = '';
   bool _showPopular = true;
+
+  /// Changes whenever the text does, so a late reply to an earlier search is
+  /// ignored.
+  int _searchId = 0;
+  bool _isSearching = false;
+  String? _searchError;
+  List<LocationSearchResult>? _searchResults;
 
   static const _popularAreaNames = [
     'Bandar Sunway',
@@ -63,8 +88,47 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
     super.dispose();
   }
 
+  void _changeQuery(String value) {
+    final query = value.trim();
+    if (query == _query) return;
+    setState(() {
+      _query = query;
+      _searchId++;
+      _isSearching = false;
+      _searchError = null;
+      _searchResults = null;
+    });
+  }
+
+  Future<void> _searchMalaysia() async {
+    final search = widget.searchLocations;
+    if (search == null || _isSearching) return;
+    dismissKeyboard();
+    final id = ++_searchId;
+    setState(() {
+      _isSearching = true;
+      _searchError = null;
+    });
+    List<LocationSearchResult>? results;
+    String? error;
+    try {
+      results = await search(_query);
+    } on LocationSearchException catch (failure) {
+      error = failure.message;
+    } catch (_) {
+      error = LocationSearchService.messageFor('unavailable');
+    }
+    if (!mounted || id != _searchId) return;
+    setState(() {
+      _isSearching = false;
+      _searchResults = results;
+      _searchError = error;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final canSearch = widget.searchLocations != null && _query.length >= 2;
     final matchingAreas = malaysianAreas.where((area) {
       return area.name.toLowerCase().contains(_query.toLowerCase());
     }).toList();
@@ -131,7 +195,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                   controller: _searchController,
                   autofocus: true,
                   textAlignVertical: TextAlignVertical.center,
-                  onChanged: (value) => setState(() => _query = value.trim()),
+                  onChanged: _changeQuery,
                   style: const TextStyle(
                     fontFamily: AppTheme.poppinsFont,
                     fontSize: 12,
@@ -165,7 +229,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                         : IconButton(
                             onPressed: () {
                               _searchController.clear();
-                              setState(() => _query = '');
+                              _changeQuery('');
                             },
                             icon: const Icon(Icons.close_rounded, size: 18),
                           ),
@@ -206,7 +270,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: visibleAreas.isEmpty
+                child: canSearch
+                    ? _searchableAreas(visibleAreas)
+                    : visibleAreas.isEmpty
                     ? const Center(
                         child: Text(
                           'No areas found',
@@ -218,49 +284,92 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
                       )
                     : Align(
                         alignment: Alignment.topCenter,
-                        child: Material(
-                          key: const Key('area-group'),
-                          color: Colors.white,
-                          clipBehavior: Clip.antiAlias,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(18),
-                            side: const BorderSide(color: Color(0xFFE8E5E0)),
-                          ),
-                          child: ListView.separated(
-                            // A short list ends with its last row.
-                            shrinkWrap: true,
-                            padding: EdgeInsets.zero,
-                            keyboardDismissBehavior:
-                                ScrollViewKeyboardDismissBehavior.onDrag,
-                            itemCount: visibleAreas.length,
-                            separatorBuilder: (_, _) => const Divider(
-                              height: 1,
-                              color: Color(0xFFE8E5E0),
-                            ),
-                            itemBuilder: (context, index) {
-                              final area = visibleAreas[index];
-                              return _AreaTile(
-                                area: area,
-                                selected:
-                                    !widget.useCurrentLocation &&
-                                    widget.selectedArea == area.name,
-                                outlineRadius: BorderRadius.vertical(
-                                  top: Radius.circular(index == 0 ? 18 : 0),
-                                  bottom: Radius.circular(
-                                    index == visibleAreas.length - 1 ? 18 : 0,
-                                  ),
-                                ),
-                                onTap: _selectArea,
-                              );
-                            },
-                          ),
-                        ),
+                        child: _areaGroup(visibleAreas),
                       ),
               ),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  Widget _areaGroup(List<MalaysianArea> areas, {bool scrollable = true}) {
+    return _RowGroup(
+      key: const Key('area-group'),
+      itemCount: areas.length,
+      scrollable: scrollable,
+      itemBuilder: (index, outlineRadius) {
+        final area = areas[index];
+        return _AreaTile(
+          area: area,
+          selected:
+              !widget.useCurrentLocation && widget.selectedArea == area.name,
+          outlineRadius: outlineRadius,
+          onTap: _selectArea,
+        );
+      },
+    );
+  }
+
+  /// The matching listed areas, then the search of the rest of Malaysia.
+  Widget _searchableAreas(List<MalaysianArea> areas) {
+    final results = _searchResults;
+    return ListView(
+      padding: EdgeInsets.zero,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      children: [
+        if (areas.isNotEmpty) ...[
+          _areaGroup(areas, scrollable: false),
+          const SizedBox(height: 12),
+        ],
+        if (results == null)
+          _SearchMalaysiaTile(
+            query: _query,
+            isSearching: _isSearching,
+            onTap: _searchMalaysia,
+          )
+        else if (results.isNotEmpty) ...[
+          _RowGroup(
+            key: const Key('location-search-results'),
+            itemCount: results.length,
+            scrollable: false,
+            itemBuilder: (index, outlineRadius) => _SearchResultTile(
+              result: results[index],
+              outlineRadius: outlineRadius,
+              onTap: () => Navigator.of(
+                context,
+              ).pop(LocationPickerSelection.searchResult(results[index].area)),
+            ),
+          ),
+          const Align(
+            alignment: Alignment.centerLeft,
+            child: GoogleMapsAttribution(),
+          ),
+        ],
+        if (_searchError ??
+                (results != null && results.isEmpty
+                    ? 'We couldn’t find “$_query” in Malaysia. Check the '
+                          'spelling, or try adding the town.'
+                    : null)
+            case final message?)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                key: const Key('location-search-message'),
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  height: 1.45,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+            ),
+          ),
+      ],
     );
   }
 
@@ -276,9 +385,57 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
   }
 }
 
+/// Rows in one rounded white card.
+class _RowGroup extends StatelessWidget {
+  const _RowGroup({
+    super.key,
+    required this.itemCount,
+    required this.itemBuilder,
+    required this.scrollable,
+  });
+
+  final int itemCount;
+
+  /// Receives the row's corners, which follow the card on its ends.
+  final Widget Function(int index, BorderRadius outlineRadius) itemBuilder;
+
+  /// False inside another scrolling list.
+  final bool scrollable;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0xFFE8E5E0)),
+      ),
+      child: ListView.separated(
+        // A short list ends with its last row.
+        shrinkWrap: true,
+        padding: EdgeInsets.zero,
+        physics: scrollable ? null : const NeverScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        itemCount: itemCount,
+        separatorBuilder: (_, _) =>
+            const Divider(height: 1, color: Color(0xFFE8E5E0)),
+        itemBuilder: (context, index) => itemBuilder(
+          index,
+          BorderRadius.vertical(
+            top: Radius.circular(index == 0 ? 18 : 0),
+            bottom: Radius.circular(index == itemCount - 1 ? 18 : 0),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A tappable row with warm feedback and an outline for keyboard focus.
 class _PickerRow extends StatefulWidget {
   const _PickerRow({
+    super.key,
     required this.onTap,
     required this.color,
     required this.borderRadius,
@@ -374,6 +531,127 @@ class _CurrentLocationTile extends StatelessWidget {
             size: 20,
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Searches only when tapped, never while typing.
+class _SearchMalaysiaTile extends StatelessWidget {
+  const _SearchMalaysiaTile({
+    required this.query,
+    required this.isSearching,
+    required this.onTap,
+  });
+
+  final String query;
+  final bool isSearching;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _PickerRow(
+      key: const Key('search-malaysia'),
+      onTap: onTap,
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      borderColor: _gold,
+      selected: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: [
+            const Icon(
+              Icons.travel_explore_rounded,
+              size: 20,
+              color: AppTheme.brown,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                isSearching
+                    ? 'Searching Malaysia…'
+                    : 'Search Malaysia for “$query”',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                  color: AppTheme.brown,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (isSearching)
+              const SizedBox.square(
+                dimension: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppTheme.brown,
+                ),
+              )
+            else
+              const Icon(
+                Icons.chevron_right_rounded,
+                size: 20,
+                color: AppTheme.brown,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchResultTile extends StatelessWidget {
+  const _SearchResultTile({
+    required this.result,
+    required this.outlineRadius,
+    required this.onTap,
+  });
+
+  final LocationSearchResult result;
+  final BorderRadius outlineRadius;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return _PickerRow(
+      onTap: onTap,
+      color: Colors.white,
+      borderRadius: outlineRadius,
+      selected: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              result.area.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 14,
+                letterSpacing: 0.3,
+                color: AppTheme.darkText,
+              ),
+            ),
+            if (result.town case final town?)
+              Text(
+                town,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontFamily: AppTheme.poppinsFont,
+                  fontSize: 12,
+                  color: AppTheme.mutedText,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

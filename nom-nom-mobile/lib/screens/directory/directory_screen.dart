@@ -1096,25 +1096,11 @@ class DirectoryHeader extends StatelessWidget {
                   pin: const Text('📍', style: TextStyle(fontSize: 15)),
                   onChooseArea: onChooseLocation,
                 ),
-              ] else if (locationLabel != null) ...[
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Text('📍', style: TextStyle(fontSize: 15)),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: Text(
-                        locationLabel!,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.poppinsFont,
-                          fontSize: 12,
-                          color: AppTheme.mutedText,
-                        ),
-                      ),
-                    ),
-                  ],
+              ] else if (locationLabel != null)
+                _DirectoryLocationLabel(
+                  label: locationLabel!,
+                  onTap: onChooseLocation,
                 ),
-              ],
             ],
           ),
         ),
@@ -1126,6 +1112,63 @@ class DirectoryHeader extends StatelessWidget {
         if (onShowMap != null)
           DirectoryViewSwitch(showingMap: false, onPressed: onShowMap!),
       ],
+    );
+  }
+}
+
+/// The search location. Opens Select Location, like the label in Map View.
+class _DirectoryLocationLabel extends StatelessWidget {
+  const _DirectoryLocationLabel({required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final row = Padding(
+      // Inside the tap area, so the small label is easier to press.
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(
+        children: [
+          const Text('📍', style: TextStyle(fontSize: 15)),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ),
+          if (onTap != null) ...[
+            const SizedBox(width: 2),
+            const Icon(
+              Icons.keyboard_arrow_down_rounded,
+              size: 16,
+              color: AppTheme.mutedText,
+            ),
+          ],
+        ],
+      ),
+    );
+    if (onTap == null) return row;
+    return Semantics(
+      button: true,
+      child: InkWell(
+        key: const Key('directory-location'),
+        onTap: onTap,
+        overlayColor: WidgetStateProperty.resolveWith(
+          (states) =>
+              states.contains(WidgetState.pressed) ||
+                  states.contains(WidgetState.focused)
+              ? AppTheme.brown.withValues(alpha: 0.12)
+              : Colors.transparent,
+        ),
+        borderRadius: BorderRadius.circular(8),
+        child: row,
+      ),
     );
   }
 }

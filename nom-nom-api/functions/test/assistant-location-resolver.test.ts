@@ -154,3 +154,159 @@ test("places outside the app's list work and real ambiguity still asks", async (
       area("jb-one", "Taman Melati", 1.5, 103.7),
     ])), {status: "ambiguous"});
 });
+
+interface FoundPlace {
+  name: string;
+  types: string[];
+  address?: string;
+  inArea?: string;
+  town?: string;
+  at?: [number, number];
+}
+const neighbourhood = ["sublocality_level_1", "sublocality", "political"];
+const shop = ["establishment", "point_of_interest"];
+const mall = ["shopping_mall", ...shop];
+const railStop = ["tram_stop", "transit_stop", "transit_station"];
+
+// A result shaped like Google's, whose address may omit the country.
+function found(item: FoundPlace, index: number): Record<string, unknown> {
+  const town = item.town ?? "Contoh Jaya";
+  return {
+    id: `place-${index}`,
+    displayName: {text: item.name},
+    formattedAddress: item.address ?? `${item.name}, ${town}, Selangor`,
+    location: {latitude: item.at?.[0] ?? 3.07, longitude: item.at?.[1] ?? 101.59},
+    types: item.types,
+    addressComponents: [
+      {longText: "Jalan Contoh"},
+      ...(item.inArea === undefined ? [] :
+        [{longText: item.inArea, types: neighbourhood}]),
+      {longText: town, types: ["locality", "political"]},
+      {longText: "Malaysia", shortText: "MY", types: ["country", "political"]},
+    ],
+  };
+}
+
+// The result as "label @place-index", or the reason for asking.
+async function lookup(typed: string, items: FoundPlace[]) {
+  const transport = new LocationTransport(items.map(found));
+  let calls = 0;
+  const outcomes: unknown[] = [];
+  const result = await resolveNamedLocation(typed, {
+    searchNearby: (body) => transport.searchNearby(body),
+    searchText: (body, mask) => {
+      calls += 1;
+      return transport.searchText(body, mask);
+    },
+  }, undefined, (outcome) => outcomes.push(outcome));
+  assert.equal(calls, 1, `${typed} uses exactly one search`);
+  return {
+    answer: result.status === "resolved" ?
+      `${result.origin.label} @${result.placeId}` : result.status,
+    sent: transport.textBody?.textQuery,
+    outcomes,
+  };
+}
+
+test("every way of typing a neighbourhood code gives the same answer", async () => {
+  // SS 15 and USJ 10 are real; ZQ 47 does not exist, so no list can know it.
+  for (const [code, google] of [["SS 15", "Ss 15"], ["USJ 10", "Usj 10"], ["ZQ 47", "ZQ47"]]) {
+    for (const typed of [code, code.replace(" ", ""), code.replace(" ", "-"),
+      code.toLowerCase(), ` ${code.replace(" ", "  ")} `]) {
+      const result = await lookup(typed, [{name: google, types: neighbourhood}]);
+      assert.equal(result.answer, `${google} @place-0`, typed);
+      assert.equal(result.sent, `${code.replace(" ", "")}, Malaysia`);
+    }
+  }
+  assert.equal((await lookup("Contoh-Indah", [{name: "Contoh Indah", types: neighbourhood}])).answer,
+    "Contoh Indah @place-0");
+  assert.equal((await lookup("SS15 Contoh Jaya", [{name: "Ss 15", types: neighbourhood}])).answer,
+    "Ss 15 @place-0");
+});
+
+test("a number never matches part of another number", async () => {
+  for (const [typed, other] of [["SS 2", "SS 20"], ["SS2", "SS 25"], ["SS 20", "SS 2"],
+    ["SS 2", "SS 2A"], ["SS 15", "SS 1/5"], ["USJ 1", "USJ 10"],
+    ["Section 14", "Section 15"], ["Section 1", "Section 14"],
+    ["Taman Contoh 2", "Taman Contoh 3"]]) {
+    assert.equal((await lookup(typed, [{name: other, types: neighbourhood}])).answer,
+      "not_found", `${typed} is not ${other}`);
+  }
+  assert.equal((await lookup("SS2", [
+    {name: "SS 20", types: neighbourhood}, {name: "SS 2", types: neighbourhood},
+  ])).answer, "SS 2 @place-1");
+  // A numbered name is not a misspelling of a listed town.
+  assert.equal((await lookup("Petaling Jaya 2", [{name: "Petaling Jaya", types: neighbourhood}])).answer,
+    "not_found");
+});
+
+test("a code without its own entry uses the area in Google's address", async () => {
+  const bank = {name: "Bank - Taipan USJ 10", types: shop, inArea: "UEP"};
+  const clinic = {name: "Klinik (USJ10)", types: shop, inArea: "Usj 10"};
+  assert.equal((await lookup("USJ 10", [bank, clinic])).answer, "Usj 10 @place-1");
+  // A business is not the neighbourhood, even when only one is found.
+  assert.equal((await lookup("USJ 10", [bank])).answer, "not_found");
+  assert.equal((await lookup("USJ 10", [clinic, {...clinic, town: "Bandar Lain"}])).answer,
+    "ambiguous");
+});
+
+test("short forms need matching initials on Google's first result", async () => {
+  for (const [typed, name, types] of [
+    ["KLCC", "Kuala Lumpur City Centre", neighbourhood],
+    ["K.L.C.C.", "Kuala Lumpur City Centre", neighbourhood],
+    ["1U", "1 Utama Shopping Centre", mall],
+    ["ZQW", "Zamrud Qasih Wangsa", neighbourhood],
+  ] as [string, string, string[]][]) {
+    assert.equal((await lookup(typed, [{name, types}])).answer, `${name} @place-0`, typed);
+  }
+  const area = {name: "Zamrud Qasih Wangsa", types: neighbourhood};
+  // Not the first result, a different reading, or too short to be sure.
+  assert.equal((await lookup("ZQW", [{name: "Kedai Lain", types: shop}, area])).answer, "not_found");
+  assert.equal((await lookup("ZQW", [area, {name: "Zaba Qaseh Warisan", types: neighbourhood}])).answer,
+    "ambiguous");
+  assert.equal((await lookup("ZQ", [{name: "Zamrud Qasih", types: shop}])).answer, "not_found");
+  assert.equal((await lookup("ZQ", [{name: "Zamrud Qasih", types: neighbourhood}])).answer,
+    "Zamrud Qasih @place-0");
+  assert.equal((await lookup("ZQW", [{...area, name: "Zamrud Qasih Mall", types: mall}])).answer,
+    "not_found");
+});
+
+test("a station, mall or campus stays separate from its neighbourhood", async () => {
+  const area = {name: "SS 15", types: neighbourhood};
+  const station = {name: "SS 15", types: railStop, at: [3.076, 101.586] as [number, number]};
+  const bus = {name: "SS 15", types: ["bus_stop", "transit_station"]};
+  const courtyard = {name: "SS15 Courtyard", types: mall};
+  const all = [area, station, courtyard];
+  assert.equal((await lookup("SS15", all)).answer, "SS 15 @place-0");
+  assert.equal((await lookup("SS15 LRT station", all)).answer, "SS 15 @place-1");
+  assert.equal((await lookup("SS15 Courtyard", all)).answer, "SS15 Courtyard @place-2");
+  assert.equal((await lookup("SS15 LRT", [area, bus])).answer, "not_found");
+  assert.equal((await lookup("SS15", [station])).answer, "not_found");
+  assert.equal((await lookup("Contoh Mall", [
+    {name: "Contoh", types: neighbourhood}, {name: "Contoh", types: mall},
+  ])).answer, "Contoh @place-1");
+  assert.equal((await lookup("Contoh University", [
+    {name: "Contoh University", types: ["university"]}, {name: "Contoh", types: neighbourhood},
+  ])).answer, "Contoh University @place-0");
+});
+
+test("nearby but separate places are never merged", async () => {
+  // Metres apart and equally good matches, so the user still decides.
+  assert.equal((await lookup("Contoh Valley", [
+    {name: "Contoh Valley Megamall", types: mall, at: [3.1176, 101.6774]},
+    {name: "Contoh Valley Hotel", types: shop, at: [3.1177, 101.6775]},
+  ])).answer, "ambiguous");
+  assert.equal((await lookup("Contoh Valley", [
+    {name: "Contoh Valley Megamall", types: mall},
+  ])).answer, "Contoh Valley Megamall @place-0");
+  assert.equal((await lookup("Contoh Uni", [
+    {name: "Contoh University", types: ["university"]},
+  ])).answer, "Contoh University @place-0");
+});
+
+test("the lookup outcome never contains location text", async () => {
+  assert.deepEqual((await lookup("SS15", [{name: "Ss 15", types: neighbourhood}])).outcomes,
+    [{status: "resolved", basis: "exact_name", resultCount: 1}]);
+  assert.deepEqual((await lookup("Nowhere Contoh", [])).outcomes,
+    [{status: "not_found", basis: "none", resultCount: 0}]);
+});

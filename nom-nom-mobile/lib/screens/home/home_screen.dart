@@ -17,6 +17,7 @@ import '../profile/profile_preferences_screen.dart';
 import '../assistant/assistant_screen.dart';
 import '../group_dining/group_dining_screen.dart';
 import 'location_picker_screen.dart';
+import '../../services/location_search_service.dart';
 import '../../services/location_service.dart';
 import '../../services/notification_banner_controller.dart';
 import '../../services/recommendation_service.dart';
@@ -48,6 +49,7 @@ class HomeScreen extends StatefulWidget {
     this.locationService,
     this.profileService,
     this.restaurantService,
+    this.searchLocations,
     this.banners,
   });
 
@@ -55,6 +57,8 @@ class HomeScreen extends StatefulWidget {
   final LocationService? locationService;
   final UserProfileService? profileService;
   final RestaurantService? restaurantService;
+  final Future<List<LocationSearchResult>> Function(String query)?
+  searchLocations;
   final NotificationBannerController? banners;
 
   @override
@@ -531,7 +535,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final area = saved.area;
     if (area != null) {
-      final sameArea = origin.manualArea && origin.areaName == area.name;
+      final sameArea =
+          origin.manualArea &&
+          !origin.isSearchResult &&
+          origin.areaName == area.name;
       if (inArea && sameArea) return false;
       // A position picked on the map is kept unless the saved area changed.
       if (!changed && !origin.isFallback && !(locationSaved && inArea)) {
@@ -827,7 +834,10 @@ class _HomeScreenState extends State<HomeScreen> {
     final selection = await Navigator.of(context).push<LocationPickerSelection>(
       MaterialPageRoute(
         builder: (_) => LocationPickerScreen(
-          selectedArea: _origin.areaName,
+          selectedArea: _origin.isSearchResult ? '' : _origin.areaName,
+          searchLocations:
+              widget.searchLocations ??
+              (query) => LocationSearchService().search(query),
           useCurrentLocation: !_origin.manualArea && !_origin.isFallback,
           currentSearchArea: switch (_origin) {
             HomeOrigin(isResolving: true) => null,
@@ -853,16 +863,23 @@ class _HomeScreenState extends State<HomeScreen> {
     if (area == null) return;
 
     final newArea = _cameraTarget != area.location;
-    setState(() => _originResolver.selectArea(area));
-    if (newArea) _clearPreviousAreaResults();
-    unawaited(
-      _saveLocationChoice(
-        session,
-        () => _profileService.saveSelectedArea(area.name),
-        (current: false, area: area),
-        'Unable to save the selected area.',
-      ),
+    setState(
+      () => selection.isSearchResult
+          ? _originResolver.selectSearchResult(area)
+          : _originResolver.selectArea(area),
     );
+    if (newArea) _clearPreviousAreaResults();
+    // A searched place lasts for this session; the saved location stays.
+    if (!selection.isSearchResult) {
+      unawaited(
+        _saveLocationChoice(
+          session,
+          () => _profileService.saveSelectedArea(area.name),
+          (current: false, area: area),
+          'Unable to save the selected area.',
+        ),
+      );
+    }
     _animateTo(area.location);
     await _loadNearbyRestaurants(center: area.location);
   }
