@@ -1,18 +1,9 @@
 # Nom Nom password reset page (Firebase Hosting)
 
-> **Current status (2026-12-15): temporary fallback to Firebase's default page.**
-> - **Page deployed, not linked yet.** The branded page is live at `https://nom-nom-cp2.web.app/auth/action` (release `1797264577631000`) and fully tested. Reset emails still link to Firebase's default page, `https://nom-nom-cp2.firebaseapp.com/__/auth/action`. The page is harmless meanwhile, because nothing points to it.
-> - **Why.** The action URL couldn't be changed. The Auth admin API returned 400 `EMAIL_TEMPLATE_UPDATE_NOT_ALLOWED`, and the console showed "An error occurred when updating action URL."
->   - A read-only investigation ruled out IAM (owner, `firebaseauth.configs.update` granted), authorised domains and the URL itself.
->   - It is a server-side Firebase restriction on email-template changes for this project. Other developers report the same thing, and it isn't documented.
->   - Identity Platform, custom SMTP and a custom sender domain were deliberately not used.
-> - **Pending.** The owner has filed a Firebase Support ticket asking for a custom action URL on the project's own Hosting domain.
-> - **App.** The app needs no rebuild to switch. It calls `sendPasswordResetEmail` without `ActionCodeSettings`, so links always follow the project's action URL. The Check your email screen uses neutral wording ("on the password reset page in your browser"), which is correct for both pages.
-> - **Once Support lifts the restriction:**
->   1. Save `https://nom-nom-cp2.web.app/auth/action` in the console (step 3 below).
->   2. Verify `callbackUri` read-only.
->   3. Run the compatibility tests, with test accounts and approval for each email.
-> - **Preview cleanup.** `reset-preview` was deleted on 2026-12-15. The CLI removed its domain from authorised domains automatically, leaving exactly `localhost`, `nom-nom-cp2.firebaseapp.com` and `nom-nom-cp2.web.app`. That line was the only Auth config difference.
+> **Status (read-only check, 2026-12-18): live and linked.**
+> - **Action URL.** `notification.sendEmail.callbackUri` is now `https://nom-nom-cp2.web.app/auth/action`, after Firebase Support lifted the earlier `EMAIL_TEMPLATE_UPDATE_NOT_ALLOWED` restriction. Reset emails open this page.
+> - **Verification links.** The same Action URL serves every template, so email verification links arrive here too. They are now handled on this page with a Verify Email button; see `EMAIL_VERIFICATION_PAGE.md`. Live since 2026-12-18.
+> - **Still to do.** The production compatibility tests below have not been recorded yet.
 
 Nom Nom handles password reset emails on its own branded page instead of Firebase's default page. There are no Cloud Functions, no Firestore storage, no custom URL schemes and no Universal Links.
 
@@ -34,7 +25,8 @@ The page cannot open the app itself, because the app has no URL scheme and the P
 | `public/auth/action.html` | Markup for every page state: loading, form, success, expired, invalid, rate-limited, network error, unexpected error |
 | `public/assets/reset/action-core.js` | Pure logic: link parsing, forwarding, error mapping, validation, the reset state machine |
 | `public/assets/reset/action.js` | DOM wiring only |
-| `public/assets/reset/reset.css`, `nom_nom_mascot_reset.svg`, `assets/fonts/RobotoCondensed-ExtraBold.ttf` | App colours, mascot and title font |
+| `public/assets/reset/reset.css`, `assets/fonts/RobotoCondensed-ExtraBold.ttf` | App colours and title font |
+| `public/assets/reset/nom_nom_mascot_forgot_password.svg`, `nom_nom_mascot_verify_email.svg` | Mascots for password reset and email verification; byte-identical to the app's files. `nom_nom_mascot_email_verified.png` (green tick) is for the **Email verified** state only. `nom_nom_mascot_reset.svg` is used only by `404.html` |
 | `public/vendor/firebase/13.5.0/` | Self-hosted Firebase JS SDK 13.5.0 (`@firebase/app` 0.16.8, `@firebase/auth` 1.13.12). `firebase-app.js` is byte-identical to `https://www.gstatic.com/firebasejs/13.5.0/`. `firebase-auth.js` differs only in its import of `firebase-app.js`, rewritten to `./firebase-app.js`. The hashes are pinned in `test/unit/static.test.mjs` |
 | `public/404.html` | Branded not-found page; `/` also returns it |
 | `test/` | Unit tests, Auth and Hosting emulator tests, and a headless Chrome smoke test |
@@ -57,12 +49,13 @@ App side, in `nom-nom-mobile`:
    - It starts Auth with the project's trusted web config and `inMemoryPersistence`, so nothing is written to IndexedDB, localStorage or cookies.
    - It calls `verifyPasswordResetCode` and shows the form with the account email masked (`p•••@example.com`).
    - On submit it calls `confirmPasswordReset`. The page never signs the user in.
-3. **`verifyEmail`, `verifyAndChangeEmail`, `recoverEmail`, `revertSecondFactorAddition`:**
+3. **`verifyEmail`:** handled on this page, but only after the user presses **Verify Email**. See `EMAIL_VERIFICATION_PAGE.md`.
+4. **`verifyAndChangeEmail`, `recoverEmail`, `revertSecondFactorAddition`:**
    - The page forwards with `location.replace` to the fixed handler `https://nom-nom-cp2.firebaseapp.com/__/auth/action`.
    - The query is rebuilt from an allowlist: `mode`, `oobCode`, `apiKey`, a validated `lang`, and `nnForwarded=1`.
    - `continueUrl`, `tenantId` and every other parameter are dropped, so the page can't be used as an open redirect.
    - A link that arrives with `nnForwarded` is refused, which stops forwarding loops.
-4. **Anything else** shows the **invalid** state. That covers a missing or malformed code, duplicated parameters, `signIn` (email-link sign-in, which the app doesn't use) and unknown modes.
+5. **Anything else** shows the **invalid** state. That covers a missing or malformed code, duplicated parameters, `signIn` (email-link sign-in, which the app doesn't use) and unknown modes.
 
 ### Page states
 
@@ -176,7 +169,7 @@ Check first that no Flutter web or local tooling needs the key from other origin
 2. **Used link:** open the same link again and expect the **invalid** state.
 3. **Expired link:** a link older than its lifetime (about an hour for password reset) shows **expired**.
 4. **Superseded link:** request two resets and use the older link. Expect **invalid** or **expired**, depending on Firebase.
-5. **Sign-up verification:** sign up, open the verify link, and expect it to be forwarded to Firebase's page and succeed. Logging in then works.
+5. **Sign-up verification:** sign up and open the verify link. Expect the branded **Verify your email** page; press **Verify Email** and expect **Email verified**. Logging in then works. See `EMAIL_VERIFICATION_PAGE.md`.
 6. **Change email (Personal Information):** open the confirmation link at the new address and expect forwarding and the email to change.
    - The old address receives an undo (`recoverEmail`) link. Open it, expect forwarding, and the email reverts.
    - This step also confirms that Firebase's handler accepts the extra `nnForwarded` parameter.
@@ -222,6 +215,6 @@ flutter test test/screens/auth/password_reset_test.dart
 ## Known limitations
 
 - **No return to the app:** the page cannot open the app, so users switch back themselves.
-- **Unbranded forwarded pages:** forwarded actions (verify, change and recover email) still use Firebase's default page.
+- **Unbranded forwarded pages:** forwarded actions (change and recover email, 2-step undo) still use Firebase's default page.
 - **Password rule:** the 6-character minimum is Firebase's server rule. The page only mirrors it.
 - **Email wording:** the email text itself is still Firebase's default template.

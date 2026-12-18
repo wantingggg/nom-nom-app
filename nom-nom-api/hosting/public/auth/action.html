@@ -7,8 +7,8 @@
   <meta name="robots" content="noindex, nofollow">
   <meta name="color-scheme" content="light">
   <meta name="theme-color" content="#FAF8F5">
-  <title>Reset your password · Nom Nom</title>
-  <link rel="icon" type="image/svg+xml" href="/assets/reset/nom_nom_mascot_reset.svg">
+  <title>Nom Nom</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/reset/nom_nom_mascot_forgot_password.svg">
   <link rel="stylesheet" href="/assets/reset/reset.css">
   <link rel="modulepreload" href="/assets/reset/action-core.js">
   <script type="module" src="/assets/reset/action.js"></script>
@@ -16,9 +16,12 @@
 <body>
   <main class="card" aria-live="polite">
     <div class="mascot" aria-hidden="true">
-      <img src="/assets/reset/nom_nom_mascot_reset.svg" alt="" width="112" height="112">
+      <!-- action.js shows the one for this link, so the wrong one never flashes. -->
+      <img id="mascot-reset" class="mascot-reset" src="/assets/reset/nom_nom_mascot_forgot_password.svg" alt="" width="86" height="65" hidden>
+      <img id="mascot-verify" class="mascot-verify" src="/assets/reset/nom_nom_mascot_verify_email.svg" alt="" width="86" height="65" hidden>
+      <!-- Shown only once Firebase has confirmed the verification. -->
+      <img id="mascot-verified" class="mascot-verified" src="/assets/reset/nom_nom_mascot_email_verified.png" alt="" width="97" height="68" hidden>
     </div>
-    <p class="brand">Nom Nom</p>
 
     <section id="state-loading" class="state">
       <h1 tabindex="-1">Checking your link…</h1>
@@ -99,8 +102,48 @@
       <div class="next"><p>Request a new link from the Nom Nom app and try again.</p></div>
     </section>
 
+    <section id="state-verify" class="state" hidden>
+      <h1 tabindex="-1">Verify your email</h1>
+      <p class="lead">Press the button below to confirm your email address for Nom Nom.</p>
+      <p class="banner" id="verify-banner" role="alert" hidden></p>
+      <button type="button" class="primary" id="verify-button">
+        <span class="label">Verify Email</span>
+        <span class="busy" aria-hidden="true"></span>
+      </button>
+    </section>
+
+    <section id="state-verified" class="state" hidden>
+      <h1 tabindex="-1">Email verified</h1>
+      <p class="lead">Your email address has been verified.</p>
+      <div class="next">
+        <p><strong>Return to the Nom Nom app</strong> and log in.</p>
+        <p class="small">You can close this page.</p>
+      </div>
+    </section>
+
+    <section id="state-verifyExpired" class="state" hidden>
+      <h1 tabindex="-1">This link has expired</h1>
+      <p class="lead">Verification links only work for a limited time.</p>
+      <div class="next"><p>Open the Nom Nom app, log in and tap <strong>Resend verification email</strong> to get a new link.</p></div>
+    </section>
+
+    <section id="state-verifyInvalid" class="state" hidden>
+      <h1 tabindex="-1">This link can’t be used</h1>
+      <p class="lead">It may have been used already, or it isn’t complete.</p>
+      <div class="next">
+        <p>If you’ve already verified your email, <strong>return to the Nom Nom app</strong> and log in.</p>
+        <p class="small">Otherwise, log in and tap Resend verification email, then use the most recent email.</p>
+      </div>
+    </section>
+
+    <section id="state-verifyError" class="state" hidden>
+      <h1 tabindex="-1">Something went wrong</h1>
+      <p class="lead">We couldn’t confirm that your email was verified.</p>
+      <div class="next"><p>Return to the Nom Nom app and log in. If it asks you to verify your email, tap <strong>Resend verification email</strong>.</p></div>
+    </section>
+
     <noscript>
-      <p class="lead">Please turn on JavaScript to reset your password, or request a new link from the Nom Nom app.</p>
+      <p class="lead">Please turn on JavaScript to continue, or request a new link from the Nom Nom app.</p>
     </noscript>
   </main>
 </body>

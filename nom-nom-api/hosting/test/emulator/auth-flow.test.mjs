@@ -24,6 +24,7 @@ import {
   TRUSTED_FIREBASE_CONFIG,
   classifyError,
   createResetFlow,
+  createVerifyFlow,
   parseAction,
 } from "../../public/assets/reset/action-core.js";
 
@@ -107,12 +108,58 @@ test("unknown email: Firebase reply is one the app treats as sent", async () => 
   await deleteApp(user.app);
 });
 
-test("verify-email and change-email links forward with a code Firebase accepts", async (t) => {
+test("verify link: applied only on Verify Email, no sign-in, single use", async () => {
+  const user = newAuth();
+  const page = newAuth();
+  const email = "verify-page@example.com";
+  const {user: account} = await createUserWithEmailAndPassword(user.auth, email, "pass-word-1");
+  await sendEmailVerification(account);
+  const link = await oobLink(email, "VERIFY_EMAIL");
+  const action = parseAction(link.search);
+  assert.deepEqual(action, {kind: "verify", code: link.searchParams.get("oobCode")});
+
+  const flowFor = (auth) => createVerifyFlow({applyCode: (code) => applyActionCode(auth, code)}, action.code);
+  const flow = flowFor(page.auth);
+  await account.reload();
+  assert.equal(account.emailVerified, false, "opening the page applies nothing");
+
+  assert.deepEqual(await flow.verify(), {state: "success"});
+  assert.equal(page.auth.currentUser, null, "the page never signs the user in");
+  await account.reload();
+  assert.equal(account.emailVerified, true);
+
+  // The same link again, as a fresh page load, is refused.
+  assert.deepEqual(await flowFor(newAuth().auth).verify(), {state: "invalid"});
+  assert.deepEqual(await createVerifyFlow({applyCode: (code) => applyActionCode(page.auth, code)},
+    "AAAAAAAAAAAAAAAAAAAAAAAA").verify(), {state: "invalid"});
+  await Promise.all([deleteApp(user.app), deleteApp(page.app)]);
+});
+
+test("verify link: a resent email makes the older link unusable or is ignored", async (t) => {
+  const user = newAuth();
+  const email = "verify-twice@example.com";
+  const {user: account} = await createUserWithEmailAndPassword(user.auth, email, "pass-word-1");
+  await sendEmailVerification(account);
+  const older = (await oobLink(email, "VERIFY_EMAIL")).searchParams.get("oobCode");
+  await sendEmailVerification(account);
+  const newer = (await oobLink(email, "VERIFY_EMAIL")).searchParams.get("oobCode");
+  const verify = (code) => createVerifyFlow({applyCode: (c) => applyActionCode(user.auth, c)}, code).verify();
+  const olderResult = await verify(older);
+  // Production may refuse the older link; the emulator may still accept it.
+  assert.ok(["success", "invalid", "expired"].includes(olderResult.state), olderResult.state);
+  t.diagnostic(`older link after resend: ${olderResult.state}`);
+  const newerResult = await verify(newer);
+  assert.ok(["success", "invalid"].includes(newerResult.state), newerResult.state);
+  await account.reload();
+  assert.equal(account.emailVerified, true);
+  await deleteApp(user.app);
+});
+
+test("change-email and recover-email links forward with a code Firebase accepts", async (t) => {
   const user = newAuth();
   const handler = newAuth();
   const email = "verify@example.com";
   const {user: account} = await createUserWithEmailAndPassword(user.auth, email, "pass-word-1");
-  await sendEmailVerification(account);
 
   const forwardOf = async (address, type, mode) => {
     const link = await oobLink(address, type);
@@ -127,11 +174,7 @@ test("verify-email and change-email links forward with a code Firebase accepts",
     return target.searchParams.get("oobCode");
   };
 
-  // Apply the forwarded code the way Firebase's own handler does.
-  await applyActionCode(handler.auth, await forwardOf(email, "VERIFY_EMAIL", "verifyEmail"));
-  await account.reload();
-  assert.equal(account.emailVerified, true);
-
+  // Apply the forwarded codes the way Firebase's own handler does.
   const newEmail = "verify-new@example.com";
   await verifyBeforeUpdateEmail(account, newEmail);
   await applyActionCode(handler.auth,

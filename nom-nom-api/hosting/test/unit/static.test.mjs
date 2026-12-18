@@ -60,6 +60,36 @@ test("the reset form cannot submit passwords anywhere", () => {
   }
 });
 
+test("page script: every top-level variable is declared before the page starts", () => {
+  // The dispatch runs at load; a top-level let/const declared after it is not
+  // yet usable when the reset flow reads it, which broke reset once.
+  const page = read(publicDir, "assets", "reset", "action.js");
+  const start = page.indexOf("const action = parseAction(");
+  assert.ok(start > 0);
+  const later = page.slice(start).match(/^(let|const|var) \w+/gm) ?? [];
+  assert.deepEqual(later, ["const action", "const flow"], "no top-level declarations after the dispatch");
+});
+
+test("verification: a plain button, applied only from its click handler", () => {
+  const html = read(publicDir, "auth/action.html");
+  for (const id of ["verify", "verified", "verifyExpired", "verifyInvalid", "verifyError"]) {
+    assert.match(html, new RegExp(`<section id="state-${id}" class="state" hidden>`), id);
+  }
+  const section = html.slice(html.indexOf('id="state-verify"'), html.indexOf('id="state-verified"'));
+  assert.match(section, /<button type="button" class="primary" id="verify-button">/);
+  assert.match(section, />Verify Email</);
+  assert.doesNotMatch(section, /<form|<input/);
+
+  const page = read(publicDir, "assets", "reset", "action.js");
+  assert.equal(page.match(/applyActionCode/g).length, 1, "one call site");
+  const click = page.slice(page.indexOf("function setupVerify"));
+  assert.ok(click.indexOf("applyActionCode") > 0, "the call lives in setupVerify");
+  assert.ok(click.indexOf("button.disabled = true") < click.indexOf("await flow.verify()"),
+    "the button is disabled before Firebase is called");
+  assert.doesNotMatch(read(publicDir, "assets", "reset", "action-core.js"), /applyActionCode\(/,
+    "the pure module never calls Firebase");
+});
+
 test("our scripts avoid logging, storage, HTML injection and Firebase error text", () => {
   for (const name of ["action.js", "action-core.js"]) {
     const source = read(publicDir, "assets", "reset", name).replace(/^\s*\/\/.*$/gm, "");
@@ -73,6 +103,44 @@ test("our scripts avoid logging, storage, HTML injection and Firebase error text
   assert.match(page, /inMemoryPersistence/);
   assert.match(page, /history\.replaceState/);
   assert.doesNotMatch(page, /signIn/, "the page never signs the user in");
+});
+
+test("each flow has its own mascot, identical to the app's and sized the same", () => {
+  const html = read(publicDir, "auth/action.html");
+  const css = read(publicDir, "assets", "reset", "reset.css");
+  const app = join(hosting, "..", "..", "nom-nom-mobile");
+  const width = Number(read(app, "lib", "widgets", "nom_nom_mascot.dart").match(/authMascotWidth = (\d+)\.0;/)[1]);
+  const height = Math.round(width * 120 / 158);
+  for (const [flow, name] of [["reset", "forgot_password"], ["verify", "verify_email"]]) {
+    const file = `nom_nom_mascot_${name}.svg`;
+    assert.match(html, new RegExp(`<img id="mascot-${flow}" class="mascot-${flow}" src="/assets/reset/${file}" alt="" width="${width}" height="${height}" hidden>`));
+    assert.equal(sha256(join(publicDir, "assets", "reset", file)), sha256(join(app, "assets", "images", file)), file);
+  }
+  assert.match(css, new RegExp(`\\.mascot-verify \\{ width: ${width}px; height: ${height}px; \\}`));
+  assert.doesNotMatch(html, /nom_nom_mascot_reset/);
+});
+
+test("the green tick mascot appears only when Firebase confirms verification", () => {
+  const html = read(publicDir, "auth/action.html");
+  assert.match(html, /<img id="mascot-verified" class="mascot-verified" src="\/assets\/reset\/nom_nom_mascot_email_verified\.png" alt="" width="97" height="68" hidden>/);
+  const page = read(publicDir, "assets", "reset", "action.js");
+  assert.equal(page.match(/mascot-verified/g).length, 1, "shown from one place");
+  assert.match(page, /if \(result\.state === "success"\) \{\s*\$\("mascot-verify"\)\.hidden = true;\s*\$\("mascot-verified"\)\.hidden = false;\s*\}/);
+
+  const png = readFileSync(join(publicDir, "assets", "reset", "nom_nom_mascot_email_verified.png"));
+  const [width, height] = [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.equal(png[25], 6, "RGBA, so the background stays transparent");
+  assert.ok(Math.abs(width / height - 1498 / 1050) < 0.005, "original proportions");
+  assert.ok(Math.abs(97 / 68 - width / height) < 0.005, "shown without stretching");
+});
+
+test("no standalone brand label; the name stays in titles and instructions", () => {
+  for (const page of ["auth/action.html", "404.html"]) {
+    const html = read(publicDir, page);
+    assert.doesNotMatch(html, />\s*Nom Nom\s*<\/(p|span|div|h\d)>/i, page);
+    assert.match(html, /<title>[^<]*Nom Nom<\/title>/, page);
+    assert.match(html, /Nom Nom app/, page);
+  }
 });
 
 test("trusted config and key allowlist match the app's Firebase options", () => {

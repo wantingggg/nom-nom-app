@@ -171,7 +171,7 @@ class _VerifyEmailScreenState extends State<VerifyEmailScreen> {
                             shape: BoxShape.circle,
                             border: Border.all(color: const Color(0xFFF4D998)),
                           ),
-                          child: const NomNomVerifyEmailMascot(size: 112),
+                          child: const NomNomVerifyEmailMascot(),
                         ),
                         const SizedBox(height: 24),
                         const Text(

@@ -113,7 +113,7 @@ class _CheckEmailScreenState extends State<CheckEmailScreen> {
                           shape: BoxShape.circle,
                           border: Border.all(color: const Color(0xFFF4D998)),
                         ),
-                        child: const NomNomResetMascot(size: 112),
+                        child: const NomNomForgotPasswordMascot(),
                       ),
                       const SizedBox(height: 24),
                       const Text(

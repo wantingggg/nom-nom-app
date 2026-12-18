@@ -208,32 +208,50 @@ class NomNomChatHistoryMascot extends StatelessWidget {
   }
 }
 
-class NomNomForgotPasswordMascot extends StatelessWidget {
-  const NomNomForgotPasswordMascot({super.key, this.size = 112});
+/// Width of the mascots in the 136 px circle on the authentication screens.
+/// Their artwork fills the file almost to its edges, so this is smaller than
+/// for mascots with wide transparent margins. The web pages use the same size
+/// (nom-nom-api/hosting/public/assets/reset/reset.css).
+const authMascotWidth = 86.0;
 
-  final double size;
+/// Height of a mascot [width] wide, from these files' 158 x 120 viewBox.
+/// Given with the width because flutter_svg sizes by height alone otherwise.
+double authMascotHeight(double width) => width * 120 / 158;
+
+class NomNomForgotPasswordMascot extends StatelessWidget {
+  const NomNomForgotPasswordMascot({super.key, this.width = authMascotWidth});
+
+  final double width;
 
   @override
   Widget build(BuildContext context) {
-    return SvgPicture.asset(
-      'assets/images/nom_nom_mascot_forgot_password.svg',
-      width: size,
-      height: size,
+    return Transform.translate(
+      // The drawing sits slightly up and left in its file; this centres it.
+      offset: Offset(width * 0.022, width * 0.012),
+      child: SvgPicture.asset(
+        'assets/images/nom_nom_mascot_forgot_password.svg',
+        width: width,
+        height: authMascotHeight(width),
+      ),
     );
   }
 }
 
 class NomNomVerifyEmailMascot extends StatelessWidget {
-  const NomNomVerifyEmailMascot({super.key, this.size = 112});
+  const NomNomVerifyEmailMascot({super.key, this.width = authMascotWidth});
 
-  final double size;
+  final double width;
 
   @override
   Widget build(BuildContext context) {
-    return SvgPicture.asset(
-      'assets/images/nom_nom_mascot_verify_email.svg',
-      width: size,
-      height: size,
+    return Transform.translate(
+      // The drawing sits slightly up and left in its file; this centres it.
+      offset: Offset(width * 0.013, width * 0.012),
+      child: SvgPicture.asset(
+        'assets/images/nom_nom_mascot_verify_email.svg',
+        width: width,
+        height: authMascotHeight(width),
+      ),
     );
   }
 }

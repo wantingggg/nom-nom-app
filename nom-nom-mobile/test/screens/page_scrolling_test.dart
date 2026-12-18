@@ -12,6 +12,7 @@ import 'package:nom_nom_mobile/models/assistant_models.dart';
 import 'package:nom_nom_mobile/models/restaurant.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_history_sheet.dart';
 import 'package:nom_nom_mobile/screens/auth/forgot_password_screen.dart';
+import 'package:nom_nom_mobile/screens/auth/login_screen.dart';
 import 'package:nom_nom_mobile/screens/budget_screen.dart';
 import 'package:nom_nom_mobile/screens/distance_screen.dart';
 import 'package:nom_nom_mobile/screens/enable_location_screen.dart';
@@ -614,6 +615,26 @@ void main() {
       });
     }
   }
+
+  testWidgets('Login keeps its sign-up link on screen with large text', (
+    tester,
+  ) async {
+    _use(tester, (
+      size: const Size(320, 740),
+      safe: EdgeInsets.zero,
+      keyboard: 0.0,
+      text: 1.35,
+    ));
+    await tester.pumpWidget(
+      MaterialApp(theme: AppTheme.light, home: const LoginScreen()),
+    );
+    await _settle(tester);
+    expect(tester.takeException(), isNull);
+    expect(
+      tester.getTopLeft(find.text('Create an account')).dy,
+      greaterThan(tester.getTopLeft(find.text('New to Nom Nom? ')).dy + 10),
+    );
+  });
 
   testWidgets('Chat History shows progress and errors while scrolled down', (
     tester,

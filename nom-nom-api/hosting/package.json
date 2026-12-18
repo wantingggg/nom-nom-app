@@ -2,7 +2,7 @@
   "name": "nom-nom-hosting",
   "private": true,
   "type": "module",
-  "description": "Nom Nom password reset page (Firebase Hosting) and its tests.",
+  "description": "Nom Nom email action page (password reset and email verification) and its tests.",
   "scripts": {
     "test": "node --test test/unit/*.test.mjs",
     "test:emulators": "node test/run-emulator-tests.mjs"

@@ -38,6 +38,9 @@ test("clean URL redirect keeps the query; assets and vendor files are cacheable"
     ["/assets/reset/action-core.js", /javascript/, "public, max-age=3600"],
     ["/assets/reset/reset.css", /text\/css/, "public, max-age=3600"],
     ["/assets/reset/nom_nom_mascot_reset.svg", /image\/svg\+xml/, "public, max-age=3600"],
+    ["/assets/reset/nom_nom_mascot_forgot_password.svg", /image\/svg\+xml/, "public, max-age=3600"],
+    ["/assets/reset/nom_nom_mascot_verify_email.svg", /image\/svg\+xml/, "public, max-age=3600"],
+    ["/assets/reset/nom_nom_mascot_email_verified.png", /image\/png/, "public, max-age=3600"],
     ["/assets/fonts/RobotoCondensed-ExtraBold.ttf", /font|octet-stream/, "public, max-age=3600"],
     ["/vendor/firebase/13.5.0/firebase-auth.js", /javascript/, "public, max-age=31536000, immutable"],
     ["/vendor/firebase/13.5.0/firebase-app.js", /javascript/, "public, max-age=31536000, immutable"],
@@ -81,6 +84,9 @@ const visible = (dom, state) => {
   return !/\shidden(=|\s|>)/.test(tag[0]);
 };
 
+const mascotShown = (dom) => ["reset", "verify", "verified"].filter((flow) =>
+  !/\shidden(=|\s|>)/.test(dom.match(new RegExp(`<img id="mascot-${flow}"[^>]*>`))[0]));
+
 test("browser: a link without a code shows the invalid state", {skip: !existsSync(CHROME) && "Chrome not installed"}, () => {
   const dom = chromeDom("/auth/action");
   assert.equal(visible(dom, "invalid"), true);
@@ -96,4 +102,34 @@ test("browser: reset link loads the self-hosted SDK under the CSP; unreachable A
     assert.equal(visible(dom, "network"), true, "identitytoolkit is blocked, so verify fails as a network error");
     assert.equal(visible(dom, "form"), false);
     assert.doesNotMatch(dom, new RegExp(CODE), "the code is not written into the page");
+  });
+
+test("browser: a verify link waits for the button and sends nothing on load",
+  {skip: !existsSync(CHROME) && "Chrome not installed"}, () => {
+    // identitytoolkit is blocked here, so applying the code on load would end
+    // on the network banner. The page must instead wait on Verify Email.
+    const dom = chromeDom(`/auth/action?mode=verifyEmail&oobCode=${CODE}&apiKey=x&continueUrl=https%3A%2F%2Fevil.example`);
+    assert.equal(visible(dom, "verify"), true);
+    for (const s of ["loading", "form", "invalid", "network", "verified", "verifyError"]) {
+      assert.equal(visible(dom, s), false, s);
+    }
+    assert.match(dom, /<p class="banner" id="verify-banner" role="alert" hidden="">/);
+    assert.match(dom, /<button type="button" class="primary" id="verify-button">/, "enabled, not busy");
+    assert.deepEqual(mascotShown(dom), ["verify"]);
+    assert.match(dom, /<title>Verify your email · Nom Nom<\/title>/);
+    assert.doesNotMatch(dom, new RegExp(CODE), "the code is not written into the page");
+  });
+
+test("browser: a reset link keeps its page title", {skip: !existsSync(CHROME) && "Chrome not installed"}, () => {
+  const dom = chromeDom(`/auth/action?mode=resetPassword&oobCode=${CODE}`);
+  assert.deepEqual(mascotShown(dom), ["reset"]);
+  assert.match(dom, /<title>Reset your password · Nom Nom<\/title>/);
+});
+
+test("browser: a broken verify link keeps the verification wording and mascot",
+  {skip: !existsSync(CHROME) && "Chrome not installed"}, () => {
+    const dom = chromeDom("/auth/action?mode=verifyEmail&oobCode=short");
+    assert.equal(visible(dom, "verifyInvalid"), true);
+    assert.equal(visible(dom, "invalid"), false);
+    assert.deepEqual(mascotShown(dom), ["verify"]);
   });

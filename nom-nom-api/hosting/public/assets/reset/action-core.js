@@ -3,10 +3,12 @@
 // Security rules this module enforces:
 // - The page always talks to Firebase with the project's own trusted config.
 //   The `apiKey` in an incoming link is never used for that.
-// - Non-reset email actions are forwarded only to the fixed Firebase action
+// - Email verification codes are applied only after the user presses
+//   Verify Email, never on page load, so link scanners cannot use them up.
+// - Other email actions are forwarded only to the fixed Firebase action
 //   handler, with a rebuilt allowlisted query (no continueUrl, so no open
 //   redirect) and a marker that stops forwarding loops.
-// - Reset codes and passwords never appear in messages or results, and Firebase
+// - Action codes and passwords never appear in messages or results, and Firebase
 //   error text (error.message) is never shown.
 
 export const TRUSTED_FIREBASE_CONFIG = Object.freeze({
@@ -31,7 +33,6 @@ export const FORWARD_MARKER = "nnForwarded";
 
 /** Email actions the Nom Nom page hands to Firebase's own handler. */
 export const FORWARDED_MODES = Object.freeze([
-  "verifyEmail",
   "verifyAndChangeEmail",
   "recoverEmail",
   "revertSecondFactorAddition",
@@ -47,8 +48,8 @@ const SINGLE_VALUE_PARAMS = ["mode", "oobCode", "apiKey", "lang", FORWARD_MARKER
 /**
  * Reads an email action link's query string.
  * @param {string} search location.search, with or without "?"
- * @return {{kind: "reset", code: string} | {kind: "forward", url: string} |
- *   {kind: "invalid"}}
+ * @return {{kind: "reset"|"verify", code: string} |
+ *   {kind: "forward", url: string} | {kind: "invalid"}}
  */
 export function parseAction(search) {
   const params = new URLSearchParams(typeof search === "string" ? search : "");
@@ -60,6 +61,7 @@ export function parseAction(search) {
   const code = params.get("oobCode");
   if (!code || !CODE_PATTERN.test(code)) return {kind: "invalid"};
   if (mode === "resetPassword") return {kind: "reset", code};
+  if (mode === "verifyEmail") return {kind: "verify", code};
   if (!FORWARDED_MODES.includes(mode)) return {kind: "invalid"};
 
   const incomingKey = params.get("apiKey");
@@ -70,6 +72,20 @@ export function parseAction(search) {
   if (lang && LANG_PATTERN.test(lang)) query.set("lang", lang);
   query.set(FORWARD_MARKER, "1");
   return {kind: "forward", url: `${DEFAULT_ACTION_HANDLER}?${query}`};
+}
+
+/**
+ * Which flow's mascot, title and wording the page uses. Presentation only:
+ * parseAction alone decides what a link may do.
+ * @param {string} search location.search
+ * @param {unknown} saved the flow kept in history.state, for a refresh after
+ *   the query was removed from the address bar
+ * @return {"verify"|"reset"}
+ */
+export function pageFlow(search, saved) {
+  const mode = new URLSearchParams(search).get("mode");
+  if (mode === null) return saved === "verify" ? "verify" : "reset";
+  return mode === "verifyEmail" ? "verify" : "reset";
 }
 
 /**
@@ -190,6 +206,46 @@ export function createResetFlow({verifyCode, confirmReset}) {
         code = null;
         done = true;
         return {state: kind};
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
+/**
+ * The email verification flow. `applyCode` wraps Firebase's applyActionCode
+ * and is called only from `verify`, which the page runs when the user presses
+ * Verify Email. Nothing signs the user in.
+ *
+ * - Success, an expired link, a used or invalid link, and unknown errors end
+ *   the flow: pressing again does nothing.
+ * - A network failure or rate limit keeps the button for another try. If the
+ *   first try did reach Firebase, the retry reports the link as used, and the
+ *   page tells the user to log in; it never claims success it didn't see.
+ * @param {{applyCode: function(string): Promise<void>}} deps
+ * @param {string} code
+ * @return {{verify: function(): Promise<object>}}
+ */
+export function createVerifyFlow({applyCode}, code) {
+  let busy = false;
+  let done = false;
+
+  return {
+    async verify() {
+      if (busy || done) return {state: "ignored"};
+      busy = true;
+      try {
+        await applyCode(code);
+        done = true;
+        return {state: "success"};
+      } catch (error) {
+        const kind = classifyError(error);
+        if (kind === "rateLimited" || kind === "network") {
+          return {state: "retry", message: MESSAGES[kind]};
+        }
+        done = true;
+        return {state: kind === "expired" || kind === "invalid" ? kind : "error"};
       } finally {
         busy = false;
       }

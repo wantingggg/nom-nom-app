@@ -38,6 +38,11 @@ the known gap on the backend.
      (Splash) below it.
 4. **After verifying** in the browser, the user logs in again. Login's existing
    `emailVerified` check lets them through.
+   - **Browser page.** The verification link opens Nom Nom's branded page,
+     which applies the link only after the user presses **Verify Email**. See
+     `nom-nom-api/hosting/EMAIL_VERIFICATION_PAGE.md`.
+   - **Status.** Live since 2026-12-18.
+   - **App code.** No app change was needed.
 
 A successful Firebase request means Firebase accepted it. It is not proof that
 the email reached the inbox.
@@ -50,6 +55,9 @@ the email reached the inbox.
 - Verification template: sender name "Nom Nom", subject
   "Verify your email for %APP_NAME%", body contains `%LINK%`.
 - Action URL: the default Firebase handler on `nom-nom-cp2.firebaseapp.com`.
+  Superseded: a read-only check on 2026-12-18 showed it is now
+  `https://nom-nom-cp2.web.app/auth/action`, the Nom Nom page shared with
+  password reset.
 - No blocking functions on account creation.
 - Identity Platform request logging is off, so there are no server logs of
   individual email requests.

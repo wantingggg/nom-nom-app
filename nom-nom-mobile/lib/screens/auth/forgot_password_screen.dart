@@ -100,7 +100,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                           shape: BoxShape.circle,
                           border: Border.all(color: const Color(0xFFF4D998)),
                         ),
-                        child: const NomNomForgotPasswordMascot(size: 112),
+                        child: const NomNomForgotPasswordMascot(),
                       ),
                       const SizedBox(height: 24),
                       const Text(
