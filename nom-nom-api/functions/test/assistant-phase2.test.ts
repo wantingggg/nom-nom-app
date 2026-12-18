@@ -92,6 +92,8 @@ test("Gemini instruction documents the strict interpretation contract", () => {
     "replace\": use only when conversationState already contains the field",
     "remove\": use only when the user explicitly removes",
     "keep\": use only when the user explicitly says to retain",
+    "{\"kind\":\"most_important\",\"criteria\":[1 to 5 unique criteria ids]}",
+    "{\"kind\":\"equally_important\",\"criteria\":[2 to 5 unique criteria ids]}",
     "Find Japanese restaurants near Sunway University.",
     "\"field\":\"soft_cuisines\",\"value\":[\"japanese\"]",
     "\"field\":\"location_query\",\"value\":\"Sunway University\"",
@@ -1326,6 +1328,53 @@ test("accepted legacy snapshots never ground Gemini with restaurant data", async
   const call = setup.dependencies.transport.calls[1];
   assert.deepEqual(call.grounding, {restaurants: []});
   assert.doesNotMatch(JSON.stringify(call), /legacy-place/);
+});
+
+test("a single most important criterion reaches ranking and is saved", async () => {
+  // Evaluation request RW05. The near place is rated lower than the far one.
+  const search = async (priority: boolean) => {
+    const setup = dependencies([interpretation({operations: [
+      {kind: "set", field: "hard_halal_required", value: true},
+      ...(priority ? [{
+        kind: "set", field: "ahp_priorities",
+        value: [{kind: "most_important", criteria: ["distance"]}],
+      }] : []),
+    ] as never})], new MockPlaces([
+      place("near", {
+        types: ["halal_restaurant", "restaurant"],
+        location: {latitude: 3.01, longitude: 101},
+        rating: 3, userRatingCount: 5,
+      }),
+      place("far", {
+        types: ["halal_restaurant", "restaurant"],
+        location: {latitude: 3.02, longitude: 101},
+        rating: 5, userRatingCount: 5000,
+      }),
+      place("no-halal", {location: {latitude: 3.001, longitude: 101}}),
+    ]));
+    await setup.sessions.create("user-1", now);
+    const response = await orchestrateAssistantTurn("user-1", {
+      action: "turn", sessionId, expectedRevision: 0,
+      message: "Halal is required and distance is the most important criterion.",
+      origin,
+    }, setup.dependencies);
+    assert.equal(response.status, "recommendation");
+    if (response.status !== "recommendation") throw new Error("unexpected");
+    const items = response.recommendation.mainResults;
+    assert.deepEqual(items.map((item) => item.restaurant.placeId).sort(),
+      ["far", "near"]);
+    return {
+      saved: setup.sessions.value?.state.ahpPriorities,
+      near: items.find((item) => item.restaurant.placeId === "near")
+        ?.relativeCloseness ?? 0,
+    };
+  };
+  const usual = await search(false);
+  const prioritised = await search(true);
+  assert.deepEqual(usual.saved, []);
+  assert.deepEqual(prioritised.saved,
+    [{kind: "most_important", criteria: ["distance"]}]);
+  assert.ok(prioritised.near > usual.near + 0.05);
 });
 
 test("deterministic AHP conflict becomes a safe clarification", async () => {

@@ -66,6 +66,46 @@ test("validator keeps soft, hard, and AHP meaning separate", () => {
   ]);
 });
 
+test("most_important takes one criterion; equally_important needs two", () => {
+  const parse = (kind: string, criteria: unknown) =>
+    validateAssistantInterpretation(interpretation({operations: [{
+      kind: "set", field: "ahp_priorities", value: [{kind, criteria}],
+    } as never]}));
+
+  for (const criterion of [
+    "cuisine_match", "distance", "price", "rating", "popularity",
+  ]) {
+    assert.deepEqual(parse("most_important", [criterion]).operations[0].value,
+      [{kind: "most_important", criteria: [criterion]}]);
+    assert.throws(() => parse("equally_important", [criterion]),
+      /between 2 and 5 criteria/);
+  }
+  assert.doesNotThrow(() => parse("equally_important", ["distance", "price"]));
+  for (const criteria of [
+    [], "distance", ["distance", "distance"], ["location"],
+    ["cuisine_match", "distance", "price", "rating", "popularity", "distance"],
+  ]) {
+    assert.throws(() => parse("most_important", criteria));
+  }
+});
+
+test("an accepted pairwise priority is applied, not called a conflict", () => {
+  const result = reduceAssistantConversation(
+    createAssistantConversationState(),
+    validateAssistantInterpretation(interpretation({operations: [{
+      kind: "set",
+      field: "ahp_priorities",
+      value: [{
+        kind: "more_important_than",
+        criterion: "distance",
+        otherCriterion: "cuisine_match",
+      }],
+    }]})),
+    {profileHalalRequired: false},
+  );
+  assert.equal(result.kind, "applied");
+});
+
 test("vague cheap and closer preferences do not invent numeric limits", () => {
   const parsed = validateAssistantInterpretation(interpretation({
     operations: [

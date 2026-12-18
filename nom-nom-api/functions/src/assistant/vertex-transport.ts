@@ -74,7 +74,7 @@ Saved Profile preferences are not editable by these operations. A remove operati
 
 AHP PRIORITY VALUE SHAPES
 Criteria ids are only cuisine_match, distance, price, rating, popularity.
-- {"kind":"most_important","criteria":[2 to 5 unique criteria ids]}
+- {"kind":"most_important","criteria":[1 to 5 unique criteria ids]}. "Distance is the most important criterion" is ["distance"].
 - {"kind":"equally_important","criteria":[2 to 5 unique criteria ids]}
 - {"kind":"more_important_than","criterion":criterion id,"otherCriterion":different criterion id} with optional "ratio" from 1 to 9
 - {"kind":"much_more_important_than","criterion":criterion id,"otherCriterion":different criterion id}

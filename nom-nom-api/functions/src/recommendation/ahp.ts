@@ -19,6 +19,10 @@ export const defaultAhpMatrix: readonly (readonly number[])[] = [
 
 const randomIndex = 1.12;
 const tolerance = 1e-10;
+// The solver may stop with log-ratios up to `tolerance` past their limits, so
+// a weight ratio held at exactly 9 can finish a few 1e-10 above it. This allows
+// only that rounding; the solver still enforces the 1-to-9 limit itself.
+const maximumRatio = 9 * Math.exp(2 * tolerance);
 const maximumIterations = 10000;
 
 export type AhpStatus =
@@ -99,8 +103,8 @@ function validMatrix(matrix: number[][]): boolean {
     if (matrix[row].length !== matrix.length) return false;
     for (let column = 0; column < matrix.length; column += 1) {
       const value = matrix[row][column];
-      if (!Number.isFinite(value) || value < 1 / 9 - tolerance ||
-        value > 9 + tolerance) return false;
+      if (!Number.isFinite(value) || value < 1 / maximumRatio ||
+        value > maximumRatio) return false;
       if (Math.abs(value * matrix[column][row] - 1) > tolerance) return false;
     }
   }

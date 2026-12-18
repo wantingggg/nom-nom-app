@@ -151,10 +151,15 @@ function criterion(value: unknown, field: string): AhpCriterion {
   return enumValue(value, field, ahpCriteria);
 }
 
-function criteria(value: unknown, field: string): AhpCriterion[] {
-  if (!Array.isArray(value) || value.length < 2 || value.length > 5) {
+function criteria(
+  value: unknown,
+  field: string,
+  minimumLength: number,
+): AhpCriterion[] {
+  if (!Array.isArray(value) || value.length < minimumLength ||
+    value.length > 5) {
     throw new AssistantInterpretationValidationError(
-      `${field} must contain between 2 and 5 criteria.`,
+      `${field} must contain between ${minimumLength} and 5 criteria.`,
       valueReason(value, field),
     );
   }
@@ -180,7 +185,11 @@ function priority(value: unknown, field: string): AhpPriorityStatement {
     "equally_important",
   ] as const);
   if (kind === "most_important" || kind === "equally_important") {
-    return {kind, criteria: criteria(raw.criteria, `${field}.criteria`)};
+    return {kind, criteria: criteria(
+      raw.criteria,
+      `${field}.criteria`,
+      kind === "equally_important" ? 2 : 1,
+    )};
   }
   const parsedCriterion = criterion(raw.criterion, `${field}.criterion`);
   const parsedOtherCriterion = criterion(
