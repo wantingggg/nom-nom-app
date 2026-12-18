@@ -4,7 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'firebase_options.dart';
 import 'screens/splash_screen.dart';
+import 'services/notification_banner_controller.dart';
 import 'theme/app_theme.dart';
+import 'widgets/notification_banner.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -18,6 +20,8 @@ Future<void> main() async {
   );
 }
 
+final _navigatorKey = GlobalKey<NavigatorState>();
+
 class NomNomApp extends StatelessWidget {
   const NomNomApp({super.key});
 
@@ -25,10 +29,18 @@ class NomNomApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Nom Nom',
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       locale: DevicePreview.locale(context),
-      builder: DevicePreview.appBuilder,
+      builder: (context, child) => DevicePreview.appBuilder(
+        context,
+        NotificationBannerHost(
+          controller: NotificationBannerController.instance,
+          navigatorKey: _navigatorKey,
+          child: child!,
+        ),
+      ),
       home: const SplashScreen(),
     );
   }

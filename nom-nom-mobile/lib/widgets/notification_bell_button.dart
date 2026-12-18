@@ -8,8 +8,9 @@ import '../theme/app_theme.dart';
 import '../utils/notification_text.dart';
 
 /// Bell beside the Bite Directory Map button, styled like it. The unread count
-/// refreshes when the Directory becomes active ([refreshSignal]), when the app
-/// resumes and after returning from the Notification Centre. No polling.
+/// refreshes when the Directory becomes active or the banner reports a change
+/// ([refreshSignal]), when the app resumes and after returning from the
+/// Notification Centre. No polling.
 class NotificationBellButton extends StatefulWidget {
   const NotificationBellButton({
     super.key,

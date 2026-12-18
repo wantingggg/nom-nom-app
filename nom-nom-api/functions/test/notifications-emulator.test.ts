@@ -342,11 +342,52 @@ async function clientAccess(project: string, uid: string, id: string) {
   };
 }
 
-test("rules: clients cannot read or write notifications directly (both rule files)", {skip}, async () => {
-  const denied = {get: 403, list: 403, create: 403, update: 403, delete: 403, collectionGroup: 403};
-  await seed("nt-rules", 1, Date.now());
+/** The banner listener's query, run as [uid] (or signed out) against [owner]'s notifications. */
+async function ownQuery(owner: string, uid: string | null, limit: number | null) {
+  const response = await fetch(`http://${emulator}/v1/projects/${projectId}/databases/(default)/documents/users/${owner}:runQuery`, {
+    method: "POST",
+    headers: {"Content-Type": "application/json", ...(uid === null ? {} : {Authorization: `Bearer ${token(uid, projectId)}`})},
+    body: JSON.stringify({structuredQuery: {from: [{collectionId: "notifications"}],
+      orderBy: [{field: {fieldPath: "createdAt"}, direction: "DESCENDING"}], ...(limit === null ? {} : {limit})}}),
+  });
+  const body = await response.json() as Array<{document?: {name: string}}>;
+  return {status: response.status, names: response.ok ? body.flatMap((row) => row.document ? [row.document.name] : []) : []};
+}
+
+test("rules: a user can read only their own notifications, and write none", {skip}, async () => {
+  await seed("nt-rules", 7, Date.now());
+  await seed("nt-rules-other", 1, Date.now());
   const id = (await inbox("nt-rules").get()).docs[0].id;
-  assert.deepEqual(await clientAccess(projectId, "nt-rules", id), denied, "firestore.group-phase1.rules");
+  const before = (await inbox("nt-rules").get()).docs.map((doc) => doc.data());
+
+  // Own: single documents and bounded queries. No unbounded list, write or collection group.
+  assert.deepEqual(await clientAccess(projectId, "nt-rules", id),
+    {get: 200, list: 403, create: 403, update: 403, delete: 403, collectionGroup: 403});
+  const own = await ownQuery("nt-rules", "nt-rules", 5);
+  assert.equal(own.status, 200);
+  assert.equal(own.names.length, 5);
+  assert.ok(own.names.every((name) => name.includes("/users/nt-rules/notifications/")));
+  assert.equal((await ownQuery("nt-rules", "nt-rules", 20)).status, 200);
+  assert.equal((await ownQuery("nt-rules", "nt-rules", 21)).status, 403);
+  assert.equal((await ownQuery("nt-rules", "nt-rules", null)).status, 403);
+  assert.equal((await ownQuery("nt-rules-empty", "nt-rules-empty", 5)).status, 200);
+
+  // Another account, and no account: nothing at all.
+  const url = `http://${emulator}/v1/projects/${projectId}/databases/(default)/documents/users/nt-rules/notifications`;
+  const body = JSON.stringify({fields: {read: {booleanValue: true}}});
+  for (const uid of ["nt-rules-other", null]) {
+    const headers: Record<string, string> = {"Content-Type": "application/json", ...(uid === null ? {} : {Authorization: `Bearer ${token(uid, projectId)}`})};
+    assert.equal((await ownQuery("nt-rules", uid, 5)).status, 403, `list as ${uid}`);
+    assert.equal((await fetch(`${url}/${id}`, {headers})).status, 403, `get as ${uid}`);
+    assert.equal((await fetch(`${url}?documentId=made`, {method: "POST", headers, body})).status, 403, `create as ${uid}`);
+    assert.equal((await fetch(`${url}/${id}?updateMask.fieldPaths=read`, {method: "PATCH", headers, body})).status, 403, `update as ${uid}`);
+    assert.equal((await fetch(`${url}/${id}`, {method: "DELETE", headers})).status, 403, `delete as ${uid}`);
+  }
+  assert.deepEqual((await inbox("nt-rules").get()).docs.map((doc) => doc.data()), before);
+});
+
+test("rules: the older local candidate still denies notifications", {skip}, async () => {
+  const denied = {get: 403, list: 403, create: 403, update: 403, delete: 403, collectionGroup: 403};
   const candidateProject = "demo-nomnom-rules-notify";
   const content = readFileSync(join(process.cwd(), "..", "firestore.rules.candidate"), "utf8");
   const put = await fetch(`http://${emulator}/emulator/v1/projects/${candidateProject}:securityRules`, {method: "PUT",

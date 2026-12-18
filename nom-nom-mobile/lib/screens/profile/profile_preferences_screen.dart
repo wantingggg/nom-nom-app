@@ -5,6 +5,7 @@ import 'package:nom_nom_mobile/screens/profile/budget_distance_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/personal_information_screen.dart';
 import '../../services/auth_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/main_header_spacing.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/nom_nom_mascot.dart';
@@ -75,6 +76,8 @@ class ProfileRecommendationsMenu extends StatelessWidget {
     ],
   );
 }
+
+const _pagePadding = 16.0;
 
 class ProfilePreferencesScreen extends StatefulWidget {
   const ProfilePreferencesScreen({
@@ -197,21 +200,42 @@ class _ProfilePreferencesScreenState extends State<ProfilePreferencesScreen> {
       backgroundColor: AppTheme.background,
       body: SafeArea(
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+          padding: const EdgeInsets.fromLTRB(
+            _pagePadding,
+            MainHeaderSpacing.top,
+            _pagePadding,
+            20,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Profile & Preferences',
-                style: AppTheme.brandName.copyWith(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w400,
+              // Only the header moves in; the cards keep the page's width.
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MainHeaderSpacing.left - _pagePadding,
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'A little about you. Better bites for you.',
-                style: AppTheme.splashDescription,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(
+                        minHeight: MainHeaderSpacing.titleRowHeight,
+                      ),
+                      child: Text(
+                        'Profile & Preferences',
+                        style: AppTheme.brandName.copyWith(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: MainHeaderSpacing.subtitleGap),
+                    Text(
+                      'A little about you. Better bites for you.',
+                      style: AppTheme.splashDescription,
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 24),
               _ProfileCard(
@@ -567,7 +591,6 @@ class _DeletePasswordDialogState extends State<_DeletePasswordDialog> {
         content: TextFormField(
           controller: controller,
           autofocus: true,
-          cursorColor: AppTheme.brown,
           obscureText: obscured,
           textInputAction: TextInputAction.done,
           style: const TextStyle(

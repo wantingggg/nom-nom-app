@@ -20,6 +20,8 @@ import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/home/location_picker_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/services/location_service.dart';
+import 'package:nom_nom_mobile/services/notification_banner_controller.dart';
+import 'package:nom_nom_mobile/services/notification_service.dart';
 import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/services/user_profile_service.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
@@ -239,11 +241,22 @@ Future<void> _pump(
         locationService: _location,
         profileService: _profile,
         restaurantService: _restaurants,
+        // The real one listens to Firestore.
+        banners: NotificationBannerController(
+          service: NotificationService(
+            latestLoader: (uid) {
+              _bannerListens.add(uid);
+              return const Stream.empty();
+            },
+          ),
+        ),
       ),
     ),
   );
   await _settle(tester);
 }
+
+final _bannerListens = <String>[];
 
 Restaurant _restaurantIn(MalaysianArea area) => Restaurant(
   id: 'place-${area.name}',
@@ -414,6 +427,17 @@ void main() {
     await _settle(tester);
     expect(_restaurants.searches.single.query, 'ramen');
     expect(_restaurants.searches.single.lat, 5.4);
+  });
+
+  testWidgets('the banner listens for the signed-in account only', (
+    tester,
+  ) async {
+    _bannerListens.clear();
+    await _pump(tester);
+    expect(_bannerListens, ['first']);
+    _auth.signIn('second');
+    await _settle(tester);
+    expect(_bannerListens, ['first', 'second']);
   });
 
   testWidgets('a pending location never reaches the next account', (

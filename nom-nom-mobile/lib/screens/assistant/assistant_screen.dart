@@ -18,6 +18,7 @@ import '../../services/assistant_group_selection_request.dart';
 import '../../services/location_service.dart';
 import '../../services/restaurant_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/main_header_spacing.dart';
 import '../../widgets/bottom_navigation_bar.dart';
 import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/halal_evidence_label.dart';
@@ -729,12 +730,25 @@ class _AssistantHeader extends StatelessWidget {
   final VoidCallback? onNewChat;
   final VoidCallback onHistory;
 
+  static const _mascotSize = 34.0;
+
+  /// This mascot is taller than the other tabs', so its row starts higher for
+  /// the title to sit at the same height.
+  static const _titleRowTop =
+      MainHeaderSpacing.top +
+      (MainHeaderSpacing.titleRowHeight - _mascotSize) / 2;
+
   @override
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 12, 20),
+        padding: const EdgeInsets.fromLTRB(
+          MainHeaderSpacing.left,
+          _titleRowTop,
+          12,
+          20,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -756,7 +770,7 @@ class _AssistantHeader extends StatelessWidget {
                         ),
                       ),
                       const SizedBox(width: 7),
-                      const NomNomAiGuideMascot(size: 34),
+                      const NomNomAiGuideMascot(size: _mascotSize),
                     ],
                   ),
                 ),
@@ -774,7 +788,12 @@ class _AssistantHeader extends StatelessWidget {
               ],
             ),
             Transform.translate(
-              offset: const Offset(0, -8),
+              offset: const Offset(
+                0,
+                MainHeaderSpacing.subtitleTop -
+                    _titleRowTop -
+                    _HeaderActionButton.size,
+              ),
               child: const Text(
                 'Natural language food recommendation',
                 style: TextStyle(
@@ -798,6 +817,8 @@ class _HeaderActionButton extends StatelessWidget {
     required this.icon,
   });
 
+  static const size = 44.0;
+
   final String tooltip;
   final VoidCallback? onTap;
   final IconData icon;
@@ -812,8 +833,8 @@ class _HeaderActionButton extends StatelessWidget {
         onTap: onTap,
         customBorder: const CircleBorder(),
         child: SizedBox(
-          width: 44,
-          height: 44,
+          width: size,
+          height: size,
           child: Icon(
             icon,
             size: 21,

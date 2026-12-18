@@ -1,3 +1,5 @@
+import 'package:flutter/cupertino.dart' show CupertinoThemeData;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 class AppTheme {
@@ -5,14 +7,17 @@ class AppTheme {
   static const displayFont = 'DMSerifDisplay';
   static const condensedFont = 'Roboto_Condensed';
 
-  /// The app's main sans-serif. It is Roboto, not Poppins, which was named
-  /// here but never bundled; the old name is kept to avoid a wide rename.
-  static const poppinsFont = 'Roboto';
+  /// The app's main sans-serif: San Francisco on iOS, through the name that
+  /// Flutter's own iOS styles use for the system font, and the bundled Roboto
+  /// on the web, which cannot use system fonts. It was never Poppins, which
+  /// was not bundled; the old name is kept to avoid a wide rename.
+  static const poppinsFont = kIsWeb ? 'Roboto' : 'CupertinoSystemText';
 
   static const background = Color(0xFFFAF8F5);
   static const darkText = Color(0xFF1E293B);
   static const mutedText = Color(0xFF64748B);
   static const brown = Color(0xFF92400E);
+  static const textSelection = Color(0xFFFEF3C7);
   static const switchOffTrack = Color(0xFFD1D5DB);
 
   static const splashDescription = TextStyle(
@@ -98,6 +103,17 @@ class AppTheme {
     useMaterial3: true,
     progressIndicatorTheme: const ProgressIndicatorThemeData(color: brown),
     switchTheme: _switchTheme,
+    // For every text field and selectable text; screens set no colours of
+    // their own. A field with an error keeps Flutter's error-coloured cursor.
+    textSelectionTheme: const TextSelectionThemeData(
+      cursorColor: brown,
+      selectionColor: textSelection,
+      selectionHandleColor: brown,
+    ),
+    // iOS takes its handle colour from here, not from the theme above.
+    cupertinoOverrideTheme: const CupertinoThemeData(
+      selectionHandleColor: brown,
+    ),
     fontFamily: bodyFont,
     textTheme: const TextTheme(
       displayLarge: TextStyle(

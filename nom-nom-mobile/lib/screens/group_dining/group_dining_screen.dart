@@ -7,6 +7,9 @@ import '../../models/malaysian_area.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/group_dining_service.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/main_header_spacing.dart';
+import '../../services/invite_sharing.dart';
+import 'group_code_card.dart';
 import '../../widgets/nom_nom_mascot.dart';
 import '../../widgets/nom_nom_confirmation_dialog.dart';
 import '../../widgets/nom_nom_page_header.dart';
@@ -150,41 +153,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
     backgroundColor: AppTheme.background,
     body: SafeArea(
       child: ScrollingPage(
-        header: _GroupDiningHeader(
-          title: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      'Cozy Group Dining Room',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTheme.brandName.copyWith(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 7),
-                  const NomNomGroupDiningMascot(size: 28),
-                ],
-              ),
-              const SizedBox(height: 10),
-              const Text(
-                'Create a dining room or join friends.',
-                style: TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w400,
-                  color: AppTheme.mutedText,
-                ),
-              ),
-            ],
-          ),
-        ),
+        header: const _GroupDiningHeader(),
         sliver: restoring
             ? const SliverCentered(child: CircularProgressIndicator())
             : restoreFailed
@@ -323,23 +292,71 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
 /// The top of the Group Dining entry and room. It scrolls with the page, and
 /// shows a back button when the page was opened from another one.
 class _GroupDiningHeader extends StatelessWidget {
-  const _GroupDiningHeader({required this.title});
+  const _GroupDiningHeader();
 
-  final Widget title;
+  static const _height = 76.0;
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 76,
-    child: AppBar(
-      primary: false,
-      toolbarHeight: 76,
-      centerTitle: false,
-      scrolledUnderElevation: 0,
-      surfaceTintColor: Colors.transparent,
-      backgroundColor: AppTheme.background,
-      title: title,
-    ),
-  );
+  Widget build(BuildContext context) {
+    final hasBack = ModalRoute.of(context)?.impliesAppBarDismissal ?? false;
+    return SizedBox(
+      height: _height,
+      child: AppBar(
+        primary: false,
+        toolbarHeight: _height,
+        centerTitle: false,
+        // Beside the back button the title keeps the usual gap.
+        titleSpacing: hasBack ? null : MainHeaderSpacing.left,
+        scrolledUnderElevation: 0,
+        surfaceTintColor: Colors.transparent,
+        backgroundColor: AppTheme.background,
+        // Placed from the top like the other tabs, not centred in the bar.
+        title: SizedBox(
+          height: _height,
+          child: Padding(
+            padding: const EdgeInsets.only(top: MainHeaderSpacing.top),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        'Cozy Group Dining Room',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppTheme.brandName.copyWith(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w400,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    const NomNomGroupDiningMascot(
+                      size: MainHeaderSpacing.titleRowHeight,
+                    ),
+                  ],
+                ),
+                // Gives way by a pixel or two at the largest text sizes.
+                const Flexible(
+                  child: SizedBox(height: MainHeaderSpacing.subtitleGap),
+                ),
+                const Text(
+                  'Create a dining room or join friends.',
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w400,
+                    color: AppTheme.mutedText,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 Widget _card(Widget child, [Color border = const Color(0xFFE3EAF1)]) =>
@@ -532,10 +549,25 @@ class GroupRoomScreen extends StatefulWidget {
     required this.service,
     required this.groupId,
     this.embedded = false,
+    this.inviteSharing,
   });
   final GroupDiningService service;
   final String groupId;
   final bool embedded;
+
+  /// Test seam; defaults to the platform's share sheet and clipboard.
+  final InviteSharing? inviteSharing;
+  static final Set<_GroupRoomScreenState> _rooms = {};
+
+  /// Whether this group's room is on screen now, not behind another page or
+  /// tab.
+  static bool isShowing(String groupId) => _rooms.any(
+    (room) =>
+        room.widget.groupId == groupId &&
+        room._session.isCurrent &&
+        room._destinationVisible == true,
+  );
+
   @override
   State<GroupRoomScreen> createState() => _GroupRoomScreenState();
 }
@@ -561,6 +593,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
   void initState() {
     super.initState();
     _session = GroupSession(widget.service);
+    GroupRoomScreen._rooms.add(this);
     WidgetsBinding.instance.addObserver(this);
     _foreground =
         WidgetsBinding.instance.lifecycleState == null ||
@@ -701,6 +734,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
 
   @override
   void dispose() {
+    GroupRoomScreen._rooms.remove(this);
     _statusGeneration++;
     WidgetsBinding.instance.removeObserver(this);
     _accountSubscription?.cancel();
@@ -820,42 +854,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
     // Keeps the room below the status bar once the header has scrolled away.
     body: SafeArea(
       child: ScrollingPage(
-        header: _GroupDiningHeader(
-          title: Transform.translate(
-            offset: const Offset(0, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        'Cozy Group Dining Room',
-                        style: AppTheme.brandName.copyWith(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w400,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 7),
-                    const NomNomGroupDiningMascot(size: 28),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Create a dining room or join friends.',
-                  style: TextStyle(
-                    fontFamily: AppTheme.poppinsFont,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w400,
-                    color: AppTheme.mutedText,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
+        header: const _GroupDiningHeader(),
         sliver: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
           stream: groupStream,
           builder: (context, groupSnap) {
@@ -972,96 +971,9 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                                 ),
                               ),
                             const SizedBox(height: 16),
-                            Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFFFFAE8),
-                                border: Border.all(
-                                  color: const Color(0xFFFFD66B),
-                                ),
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        const Text(
-                                          'DINING GROUP CODE',
-                                          style: TextStyle(
-                                            fontFamily: AppTheme.poppinsFont,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppTheme.brown,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 3),
-                                        SelectableText(
-                                          '${group['code'] ?? ''}',
-                                          style: const TextStyle(
-                                            fontFamily: AppTheme.poppinsFont,
-                                            fontSize: 20,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppTheme.darkText,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: 130,
-                                    height: 40,
-                                    child: FilledButton(
-                                      style: FilledButton.styleFrom(
-                                        backgroundColor: AppTheme.brown,
-                                        foregroundColor: Colors.white,
-                                        shape: RoundedRectangleBorder(
-                                          borderRadius: BorderRadius.circular(18),
-                                        ),
-                                        textStyle: const TextStyle(
-                                          fontFamily: AppTheme.poppinsFont,
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                        ),
-                                      ),
-                                      onPressed: () {
-                                        Clipboard.setData(
-                                          ClipboardData(
-                                            text: group['code'] as String? ?? '',
-                                          ),
-                                        );
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          const SnackBar(
-                                            content: Text('Code copied'),
-                                          ),
-                                        );
-                                      },
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(Icons.copy, size: 17),
-                                          const SizedBox(width: 6),
-                                          Flexible(
-                                            child: Text(
-                                              'Copy Code',
-                                              overflow: TextOverflow.ellipsis,
-                                              style: AppTheme.primaryButtonLabel
-                                                  .copyWith(fontSize: 13),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
+                            GroupCodeCard(
+                              code: '${group['code'] ?? ''}',
+                              sharing: widget.inviteSharing,
                             ),
                             const SizedBox(height: 12),
                             OutlinedButton(

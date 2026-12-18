@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../models/app_notification.dart';
-import '../../services/group_dining_service.dart';
 import '../../services/notification_service.dart';
 import '../../theme/app_theme.dart';
+import '../../utils/notification_group.dart';
 import '../../utils/notification_text.dart';
 import '../../widgets/nom_nom_empty_state.dart';
 import '../../widgets/nom_nom_mascot.dart';
@@ -11,7 +11,6 @@ import '../../widgets/nom_nom_page_header.dart';
 import '../../widgets/scrolling_page.dart';
 import '../group_dining/group_dining_screen.dart';
 
-const _unavailableMessage = 'This group is no longer available.';
 const _warmBorder = Color(0xFFE5E0DA);
 
 class NotificationCentreScreen extends StatefulWidget {
@@ -161,22 +160,18 @@ class _NotificationCentreScreenState extends State<NotificationCentreScreen> {
     try {
       unawaited(_markRead(item));
       if (!item.groupAvailable) {
-        _snack(_unavailableMessage);
+        _snack(groupUnavailableMessage);
         return;
       }
       // Open only the exact group, and only while the server still reports
       // it as this user's current group.
-      String? active;
-      try {
-        active =
-            await (widget.activeGroupLoader ??
-                () => GroupDiningService().activeGroup())();
-      } catch (_) {
-        active = null;
-      }
+      final current = await isCurrentGroup(
+        item.groupId,
+        widget.activeGroupLoader,
+      );
       if (!mounted) return;
-      if (active != item.groupId) {
-        _snack(_unavailableMessage);
+      if (!current) {
+        _snack(groupUnavailableMessage);
         return;
       }
       await Navigator.of(context).push(

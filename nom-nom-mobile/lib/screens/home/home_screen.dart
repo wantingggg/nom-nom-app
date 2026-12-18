@@ -17,6 +17,7 @@ import '../assistant/assistant_screen.dart';
 import '../group_dining/group_dining_screen.dart';
 import 'location_picker_screen.dart';
 import '../../services/location_service.dart';
+import '../../services/notification_banner_controller.dart';
 import '../../services/recommendation_service.dart';
 import '../../services/restaurant_marker_service.dart';
 import '../../services/restaurant_service.dart';
@@ -46,12 +47,14 @@ class HomeScreen extends StatefulWidget {
     this.locationService,
     this.profileService,
     this.restaurantService,
+    this.banners,
   });
 
   /// Test seams; each defaults to the real service.
   final LocationService? locationService;
   final UserProfileService? profileService;
   final RestaurantService? restaurantService;
+  final NotificationBannerController? banners;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -132,6 +135,14 @@ class _HomeScreenState extends State<HomeScreen> {
   final ValueNotifier<int> _assistantRefresh = ValueNotifier(0);
   final ValueNotifier<int> _favouritesRefresh = ValueNotifier(0);
   final ValueNotifier<int> _directoryFavouritesRefresh = ValueNotifier(0);
+  late final NotificationBannerController _banners =
+      widget.banners ?? NotificationBannerController.instance;
+
+  /// Whenever Bite Directory becomes active or the banner changes the count.
+  late final Listenable _bellRefresh = Listenable.merge([
+    _directoryFavouritesRefresh,
+    _banners.countChanged,
+  ]);
   static const double _textSearchMetroRadiusKm = 25;
   String _selectedFilter = 'All Bites';
   final TextEditingController _searchController = TextEditingController();
@@ -345,6 +356,7 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     _initializeMapLocation();
     _loadFavouriteIds();
+    _banners.attach(this);
   }
 
   @override
@@ -355,6 +367,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _banners.detach(this);
     _authSubscription?.cancel();
     _shellSelectionRequest.dispose();
     _assistantRefresh.dispose();
@@ -1515,10 +1528,7 @@ class _HomeScreenState extends State<HomeScreen> {
           sharedController: _directoryController,
           embedded: true,
           refreshFavourites: _directoryFavouritesRefresh,
-          // The same signal fires whenever Bite Directory becomes active.
-          notificationBell: NotificationBellButton(
-            refreshSignal: _directoryFavouritesRefresh,
-          ),
+          notificationBell: NotificationBellButton(refreshSignal: _bellRefresh),
           onShowMap: () => setState(() => _showMap = true),
           currentLocationLabel: _locationLabel,
           usingFallbackLocation: _origin.isFallback,

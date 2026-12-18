@@ -11,11 +11,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/models/assistant_models.dart';
 import 'package:nom_nom_mobile/models/restaurant.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_history_sheet.dart';
+import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/screens/auth/forgot_password_screen.dart';
 import 'package:nom_nom_mobile/screens/auth/login_screen.dart';
 import 'package:nom_nom_mobile/screens/budget_screen.dart';
 import 'package:nom_nom_mobile/screens/distance_screen.dart';
 import 'package:nom_nom_mobile/screens/enable_location_screen.dart';
+import 'package:nom_nom_mobile/screens/favourites/favourites_screen.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_dining_screen.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_matching_screen.dart';
 import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
@@ -23,6 +25,7 @@ import 'package:nom_nom_mobile/screens/notifications/notification_centre_screen.
 import 'package:nom_nom_mobile/screens/profile/budget_distance_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/food_preferences_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/personal_information_screen.dart';
+import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/widgets/bottom_navigation_bar.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
@@ -300,7 +303,7 @@ typedef _SingleScrollPage = ({
   Future<void> Function(WidgetTester) open,
   String last,
 
-  /// Distance from the safe area to the title, as before the header scrolled.
+  /// Distance from the safe area to the title before scrolling.
   double headerTop,
 });
 
@@ -356,7 +359,7 @@ final _singleScrollPages = <String, _SingleScrollPage>{
       (service) => GroupRoomScreen(service: service, groupId: id),
     ),
     last: 'View Recommendations',
-    headerTop: 17.5,
+    headerTop: 18.3,
   ),
   // These two fit an upright phone.
   'Group Matching': (
@@ -373,7 +376,7 @@ final _singleScrollPages = <String, _SingleScrollPage>{
     open: (tester) =>
         _openGroup(tester, (service) => GroupDiningScreen(service: service)),
     last: 'Join Group',
-    headerTop: 12.5,
+    headerTop: 18.3,
   ),
 };
 
@@ -409,7 +412,8 @@ void main() {
       'Roboto_Condensed': ['Regular', 'SemiBold', 'Bold'],
     };
     for (final MapEntry(:key, :value) in fonts.entries) {
-      final loader = FontLoader(key);
+      // Tests cannot use iOS's system font; Roboto stands in for it.
+      final loader = FontLoader(key == 'Roboto' ? AppTheme.poppinsFont : key);
       for (final weight in value) {
         final bytes = File('assets/fonts/$key-$weight.ttf').readAsBytesSync();
         loader.addFont(Future.value(ByteData.sublistView(bytes)));
@@ -526,9 +530,9 @@ void main() {
       );
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      // The header starts where it did: centred in its 76 px bar.
+      // The header starts where Bite Directory's does.
       final title = find.text('Cozy Group Dining Room');
-      expect(tester.getTopLeft(title).dy, closeTo(phone.safe.top + 17.5, 1));
+      expect(tester.getTopLeft(title).dy, closeTo(phone.safe.top + 18.3, 1));
 
       for (var i = 0; i < 12; i++) {
         await tester.dragFrom(
@@ -614,6 +618,93 @@ void main() {
         await tester.pumpWidget(const SizedBox());
       });
     }
+  }
+
+  // Bite Directory's and Favourites' headers share these numbers; Favourites
+  // is the easier of the two to open on its own.
+  for (final MapEntry(key: label, value: phone) in {
+    'iPhone': _iPhone,
+    'small iPhone': _small,
+    'mobile Safari': (
+      size: const Size(390, 664),
+      safe: EdgeInsets.zero,
+      keyboard: 0.0,
+      text: 1.0,
+    ),
+    'narrow, large text': (
+      size: const Size(320, 740),
+      safe: const EdgeInsets.only(top: 20),
+      keyboard: 0.0,
+      text: 1.35,
+    ),
+  }.entries) {
+    testWidgets('main headers start at the same place: $label', (tester) async {
+      _use(tester, phone);
+      Future<(Offset, Offset)> header(
+        Widget page,
+        String title,
+        String subtitle,
+      ) async {
+        await tester.pumpWidget(MaterialApp(theme: AppTheme.light, home: page));
+        await _settle(tester);
+        expect(tester.takeException(), isNull, reason: title);
+        // Centres, because the row is taller than the title beside it.
+        final found = (
+          Offset(
+            tester.getTopLeft(find.text(title)).dx,
+            tester.getCenter(find.text(title)).dy,
+          ),
+          tester.getTopLeft(find.text(subtitle)),
+        );
+        await tester.pumpWidget(const SizedBox());
+        return found;
+      }
+
+      final (title, subtitle) = await header(
+        FavouritesScreen(
+          embedded: true,
+          loadProfile: () async => {},
+          loadFavourites: () async => [],
+        ),
+        'Favourite Restaurants',
+        'Restaurants saved for later viewing',
+      );
+      expect(title.dx, 20);
+      for (final (page, name, text) in [
+        (
+          const ProfilePreferencesScreen(embedded: true),
+          'Profile & Preferences',
+          'A little about you. Better bites for you.',
+        ),
+        (
+          GroupDiningScreen(service: FakeService(), embedded: true),
+          'Cozy Group Dining Room',
+          'Create a dining room or join friends.',
+        ),
+        (
+          GroupRoomScreen(service: FakeService(), groupId: id, embedded: true),
+          'Cozy Group Dining Room',
+          'Create a dining room or join friends.',
+        ),
+        (
+          const AssistantScreen(embedded: true),
+          'AI Guide',
+          'Natural language food recommendation',
+        ),
+      ]) {
+        final (pageTitle, pageSubtitle) = await header(page, name, text);
+        expect(pageTitle.dx, title.dx, reason: name);
+        // Large text stretches the rows, which hold different mascots.
+        final near = phone.text == 1 ? 1 : 4;
+        expect(pageTitle.dy, closeTo(title.dy, near), reason: name);
+        expect(pageSubtitle.dx, subtitle.dx, reason: name);
+        expect(
+          pageSubtitle.dy,
+          closeTo(subtitle.dy, near == 1 ? 1 : 12),
+          reason: name,
+        );
+      }
+    });
   }
 
   testWidgets('Login keeps its sign-up link on screen with large text', (

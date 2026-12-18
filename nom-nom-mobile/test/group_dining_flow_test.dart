@@ -15,6 +15,7 @@ import 'package:nom_nom_mobile/screens/home/restaurant_details_screen.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
 import 'package:nom_nom_mobile/services/group_selection_request.dart';
 import 'package:nom_nom_mobile/services/group_vote_request.dart';
+import 'package:nom_nom_mobile/services/invite_sharing.dart';
 import 'package:nom_nom_mobile/screens/home/home_screen.dart';
 import 'package:nom_nom_mobile/screens/profile/profile_preferences_screen.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
@@ -2151,14 +2152,68 @@ void main() {
     );
     await tester.pump();
     expect(find.text('038215'), findsOneWidget);
-    await tester.tap(find.text('Copy Code'));
+    await tester.tap(find.byTooltip('Copy group code'));
     await tester.pump();
     expect(copied, '038215');
+    expect(find.text('Code copied'), findsOneWidget);
+    expect(find.text('Share Invite'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     await service.groups.close();
     await service.people.close();
     await service.personal.close();
   });
+
+  for (final result in ShareSheetResult.values) {
+    testWidgets('sharing the invite ($result) leaves the group alone', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1200, 2200);
+      addTearDown(tester.view.resetPhysicalSize);
+      final shared = <String>[];
+      final copied = <String>[];
+      final service = FakeService();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: GroupRoomScreen(
+            service: service,
+            groupId: id,
+            inviteSharing: InviteSharing(
+              share: (text, origin) async {
+                shared.add(text);
+                return result;
+              },
+              copy: (text) async => copied.add(text),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      service.groups.add(GroupDoc({...group(), 'code': '038215'}));
+      await tester.pump();
+      service.people.add(
+        Members([
+          Doc('host', {'name': 'Aina', 'ready': false}),
+        ]),
+      );
+      await tester.pump();
+      final statusCalls = service.selectionStatusCalls;
+      await tester.tap(find.text('Share Invite'));
+      await tester.pump();
+      expect(shared.single, contains('Group Code: 038215'));
+      expect(
+        copied,
+        result == ShareSheetResult.unsupported ? [shared.single] : isEmpty,
+      );
+      expect(service.requests, isEmpty);
+      expect(service.selectionStatusCalls, statusCalls);
+      expect(find.byType(GroupRoomScreen), findsOneWidget);
+      expect(find.text('038215'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+      await service.groups.close();
+      await service.people.close();
+      await service.personal.close();
+    });
+  }
 
   testWidgets(
     'room waits for consistent readiness, handles closure, disposes streams',

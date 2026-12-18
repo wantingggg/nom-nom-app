@@ -15,16 +15,28 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUpAll(() async {
-    final loader = FontLoader('Roboto');
-    for (final weight in weights.keys) {
-      final bytes = File('assets/fonts/Roboto-$weight.ttf').readAsBytesSync();
-      loader.addFont(Future.value(ByteData.sublistView(bytes)));
+    // Tests cannot use system fonts, so Roboto also stands in for iOS's.
+    for (final family in ['Roboto', AppTheme.poppinsFont]) {
+      final loader = FontLoader(family);
+      for (final weight in weights.keys) {
+        final bytes = File('assets/fonts/Roboto-$weight.ttf').readAsBytesSync();
+        loader.addFont(Future.value(ByteData.sublistView(bytes)));
+      }
+      await loader.load();
     }
-    await loader.load();
+  });
+
+  test('iOS uses the system font, which no bundled font replaces', () async {
+    expect(AppTheme.poppinsFont, 'CupertinoSystemText');
+    final manifest =
+        json.decode(await rootBundle.loadString('FontManifest.json')) as List;
+    expect(
+      manifest.cast<Map>().map((entry) => entry['family']),
+      isNot(contains(AppTheme.poppinsFont)),
+    );
   });
 
   test('Roboto is registered in two weights with its licence', () async {
-    expect(AppTheme.poppinsFont, 'Roboto');
     final manifest =
         json.decode(await rootBundle.loadString('FontManifest.json')) as List;
     Map? family(String name) => manifest.cast<Map>().where((entry) {
@@ -51,7 +63,7 @@ void main() {
         text: TextSpan(
           text: 'Group Dining',
           style: TextStyle(
-            fontFamily: AppTheme.poppinsFont,
+            fontFamily: 'Roboto',
             fontSize: 40,
             fontWeight: weight,
             color: Colors.black,

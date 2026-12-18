@@ -551,7 +551,6 @@ class _RenameDialogState extends State<_RenameDialog> {
               controller: text,
               maxLength: 60,
               autofocus: true,
-              cursorColor: AppTheme.brown,
               decoration: InputDecoration(
                 hintText: 'Chat title',
                 errorText: _error,

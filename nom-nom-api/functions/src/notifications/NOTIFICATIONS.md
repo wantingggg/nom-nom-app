@@ -1,6 +1,6 @@
 # In-app notifications (Phase 5)
 
-In-app only. No push notifications, FCM or APNs, no Google Places or Gemini requests, and no Firestore Rules change.
+In-app only. No push notifications, FCM or APNs, no Google Places or Gemini requests. The in-app banner needs one read-only Firestore rule (see Rules).
 
 ## Flag
 
@@ -104,7 +104,9 @@ Unlike Assistant sessions, notifications have no subcollections, so TTL leaves n
 
 ## Rules
 
-No rules change. `match /users/{userId}` covers only the profile document, so clients can neither read nor write `users/{uid}/notifications`.
+**Deployed 2026-12-18** (Malaysia time; ruleset `1c9c4e90-eb76-4721-b1d0-2a2e8d6d82e3`). `firestore.group-phase1.rules` has `match /notifications/{notificationId}` under `match /users/{userId}`: the owner may `get`, and `list` with a limit of at most 20; every client write stays denied. The app's in-app banner uses it for one listener (`orderBy createdAt desc, limit 5`), which needs no new index. The bell, the Notification Centre and marking as read still use only `notificationsV1`. To roll back, release ruleset `e228d567-d344-42e7-8217-0e70535a300f` again: the banner stops and nothing else changes. Emulator tests cover the owner, another user, signed-out access, unbounded lists, collection-group queries and all writes.
+
+**Before that**, clients could neither read nor write `users/{uid}/notifications`.
 
 Verified read-only on 2026-12-14: `nom-nom-cp2` has one Firestore release, `cloud.firestore`, using ruleset `e228d567-d344-42e7-8217-0e70535a300f` (created 2026-12-09). Its single file is byte-identical to `firestore.group-phase1.rules`. It has no recursive wildcard (`{document=**}` or `{path=**}`), no `notifications` match, and no unconditional `allow`. Emulator tests against both local rule files deny client `get`, `list`, `create`, `update`, `delete` and collection-group queries on `notifications`; the same probe against an allow-all rule is not denied. Recheck before any future rules deployment, because a broad rule added later would expose this path.
 

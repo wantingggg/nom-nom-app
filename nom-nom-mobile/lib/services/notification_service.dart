@@ -1,5 +1,6 @@
 // Public constructor parameter names stay readable for callers and tests.
 // ignore_for_file: prefer_initializing_formals
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -12,22 +13,32 @@ typedef NotificationTransport =
 /// the response belonged to the previous account and is discarded.
 class NotificationAccountChanged implements Exception {}
 
+/// The newest notifications, as the banner's live listener sees them.
+typedef LatestNotifications = ({List<AppNotification> items, bool fromCache});
+
 /// In-app notifications through `notificationsV1`. Every response is checked
-/// against the account that made the request.
+/// against the account that made the request. Only [latest] reads Firestore
+/// directly; nothing here writes to it.
 class NotificationService {
   NotificationService({
     NotificationTransport? transport,
     String? Function()? currentUserId,
     Stream<String?>? accountChanges,
+    Stream<LatestNotifications> Function(String uid)? latestLoader,
   }) : _transport = transport,
        _currentUserId = currentUserId,
-       _accountChanges = accountChanges;
+       _accountChanges = accountChanges,
+       _latestLoader = latestLoader;
 
   static const maxMarkAllRounds = 20;
+
+  /// Firestore Rules reject a larger limit than 20.
+  static const latestLimit = 5;
 
   final NotificationTransport? _transport;
   final String? Function()? _currentUserId;
   final Stream<String?>? _accountChanges;
+  final Stream<LatestNotifications> Function(String uid)? _latestLoader;
 
   String? get uid => _currentUserId != null
       ? _currentUserId()
@@ -52,6 +63,30 @@ class NotificationService {
     if (uid != account) throw NotificationAccountChanged();
     if (result is! Map) throw StateError('Invalid notification response.');
     return result;
+  }
+
+  /// Live, newest first, for the account signed in now. Metadata changes are
+  /// included so that the server's confirmation of cached results arrives.
+  Stream<LatestNotifications> latest() {
+    final account = uid;
+    if (account == null) throw NotificationAccountChanged();
+    if (_latestLoader != null) return _latestLoader(account);
+    return FirebaseFirestore.instance
+        .collection('users')
+        .doc(account)
+        .collection('notifications')
+        .orderBy('createdAt', descending: true)
+        .limit(latestLimit)
+        .snapshots(includeMetadataChanges: true)
+        .map(
+          (snapshot) => (
+            items: snapshot.docs
+                .map((doc) => AppNotification.fromDocument(doc.id, doc.data()))
+                .whereType<AppNotification>()
+                .toList(),
+            fromCache: snapshot.metadata.isFromCache,
+          ),
+        );
   }
 
   Future<int> unreadCount() async {

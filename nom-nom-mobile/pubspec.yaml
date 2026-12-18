@@ -25,6 +25,8 @@ dependencies:
   google_maps_flutter: ^2.18.1
   cloud_functions: ^6.5.0
   url_launcher: ^6.3.2
+  share_plus: ^13.3.1
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:
@@ -53,6 +55,7 @@ flutter:
         - asset: assets/fonts/PlusJakartaSans-ExtraBold.ttf
           weight: 800
 
+    # For the web only; iOS uses its system font (see AppTheme.poppinsFont).
     # Two weights on purpose: 500 is drawn as Regular and 600 as Bold.
     - family: Roboto
       fonts:

@@ -1,3 +1,5 @@
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 /// One in-app notification from `notificationsV1`. It holds application-owned
 /// fields only: no restaurant details, scores, votes or preferences.
 class AppNotification {
@@ -71,6 +73,20 @@ class AppNotification {
       source: source is String ? source : null,
       replaced: replaced is bool ? replaced : null,
     );
+  }
+
+  /// From a stored document, which holds no group name. Whether the group is
+  /// still available is checked when the notification is opened.
+  static AppNotification? fromDocument(String id, Map<String, dynamic> data) {
+    final createdAt = data['createdAt'];
+    if (createdAt is! Timestamp) return null;
+    return fromMap({
+      ...data,
+      'id': id,
+      'groupName': null,
+      'groupAvailable': true,
+      'createdAt': createdAt.millisecondsSinceEpoch,
+    });
   }
 
   AppNotification markedRead() => AppNotification(
