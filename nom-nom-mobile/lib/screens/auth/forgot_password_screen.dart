@@ -158,11 +158,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                           _error!,
                           key: const Key('forgot-password-error'),
                           textAlign: TextAlign.center,
-                          style: const TextStyle(
-                            fontFamily: AppTheme.poppinsFont,
-                            fontSize: 13,
-                            color: Color(0xFFB3261E),
-                          ),
+                          style: AppTheme.errorMessage,
                         ),
                       ],
                       const SizedBox(height: 18),
@@ -236,6 +232,14 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(20),
         borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(20),
+        borderSide: const BorderSide(color: AppTheme.error),
+      ),
+      focusedErrorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(20),
+        borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
       ),
     );
   }

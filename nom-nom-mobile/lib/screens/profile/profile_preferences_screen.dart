@@ -640,15 +640,12 @@ class _DeletePasswordDialogState extends State<_DeletePasswordDialog> {
               borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
             ),
             errorBorder: border.copyWith(
-              borderSide: const BorderSide(color: Color(0xFFB91C1C)),
+              borderSide: const BorderSide(color: AppTheme.error),
             ),
             focusedErrorBorder: border.copyWith(
-              borderSide: const BorderSide(
-                color: Color(0xFFB91C1C),
-                width: 1.5,
-              ),
+              borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
             ),
-            errorStyle: const TextStyle(fontSize: 12),
+            errorStyle: AppTheme.fieldError,
           ),
           validator: (value) => value == null || value.isEmpty
               ? 'Please enter your password.'

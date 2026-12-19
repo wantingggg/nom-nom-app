@@ -1285,7 +1285,7 @@ class _OlderMessagesControl extends StatelessWidget {
                           Flexible(child: Text(error!, style: _textStyle)),
                           TextButton(
                             onPressed: onLoad,
-                            child: const Text('Retry'),
+                            child: const Text('Try again'),
                           ),
                         ],
                       )
@@ -1952,7 +1952,7 @@ class _HistoricalPlace extends StatelessWidget {
             TextButton(
               onPressed: onRetry,
               style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
-              child: const Text('Retry'),
+              child: const Text('Try again'),
             ),
         ],
       ),

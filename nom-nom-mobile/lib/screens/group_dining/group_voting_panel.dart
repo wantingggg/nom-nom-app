@@ -405,8 +405,7 @@ class _GroupVotingPanelState extends State<GroupVotingPanel> {
               ),
             ),
           ),
-        if (error != null)
-          Text(error!, style: const TextStyle(color: Colors.red)),
+        if (error != null) Text(error!, style: AppTheme.errorMessage),
         if (busy) const LinearProgressIndicator(),
         const SizedBox(height: 12),
         Container(

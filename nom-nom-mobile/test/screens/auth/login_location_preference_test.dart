@@ -492,7 +492,11 @@ void main() {
     expect(_skipAction(tester), isNull);
     _db.pendingWrite!.completeError(StateError('save failed'));
     await _settle(tester);
-    expect(find.textContaining('save failed'), findsOneWidget);
+    expect(
+      find.text('Couldn’t set your location. Please try again.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('save failed'), findsNothing);
     expect(_skipAction(tester), isNotNull);
     await _skipReminder(tester);
     expect(_db.writes, isEmpty);

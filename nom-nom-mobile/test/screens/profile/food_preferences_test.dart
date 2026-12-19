@@ -69,7 +69,7 @@ final _saveButton = find.text('Save Preferences');
 
 void _expectBlocked(_Backend backend) {
   expect(find.text(_errorTitle), findsOneWidget);
-  expect(find.text('Retry'), findsOneWidget);
+  expect(find.text('Try again'), findsOneWidget);
   expect(_saveButton, findsNothing);
   expect(find.byType(Switch), findsNothing);
   expect(backend.saves, isEmpty);
@@ -86,7 +86,7 @@ void main() {
     expect(_saveButton, findsOneWidget);
   });
 
-  testWidgets('a failed load blocks saving; Retry restores saved values', (
+  testWidgets('a failed load blocks saving; Try again restores saved values', (
     tester,
   ) async {
     final backend = await _open(tester);
@@ -94,7 +94,7 @@ void main() {
     await tester.pumpAndSettle();
     _expectBlocked(backend);
 
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(backend.loads, hasLength(2));
@@ -149,8 +149,8 @@ void main() {
     await tester.pumpAndSettle();
     _expectBlocked(backend);
 
-    // Retry loads the account that is signed in now.
-    await tester.tap(find.text('Retry'));
+    // Try again loads the account that is signed in now.
+    await tester.tap(find.text('Try again'));
     await tester.pump();
     backend.loads.last.complete({
       'halalRequired': false,

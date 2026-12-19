@@ -503,9 +503,10 @@ class FavouriteUnavailableNotice extends StatelessWidget {
         Expanded(
           child: Text(
             '$count saved ${count == 1 ? "restaurant is" : "restaurants are"} unavailable. Your favourites are still saved.',
+            style: AppTheme.splashDescription,
           ),
         ),
-        TextButton(onPressed: onRetry, child: const Text('Retry')),
+        TextButton(onPressed: onRetry, child: const Text('Try again')),
       ],
     ),
   );

@@ -846,12 +846,12 @@ void main() {
         expect(find.text('Rank #2'), findsOneWidget);
         expect(find.text('Rank #3'), findsOneWidget);
         expect(
-          find.text('Retry'),
+          find.text('Try again'),
           findsOneWidget,
           reason: 'only temporary failures offer retry',
         );
         details.failures.remove('fx-place-3');
-        await tester.tap(find.text('Retry'));
+        await tester.tap(find.text('Try again'));
         await tester.pump();
         await tester.pump();
         expect(find.text('Current fx-place-3'), findsOneWidget);
@@ -1120,7 +1120,7 @@ void main() {
       await tester.pump();
       expect(find.textContaining('Show more'), findsNothing);
       // Retry still works within the five shown positions.
-      await tester.tap(find.widgetWithText(TextButton, 'Retry'));
+      await tester.tap(find.widgetWithText(TextButton, 'Try again'));
       await tester.pump();
       expect(details.requests, [...ids('sm', 5), 'sm-place-1']);
       details.complete('sm-place-1');

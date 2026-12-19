@@ -1096,7 +1096,7 @@ class _ContactPanel extends StatelessWidget {
               padding: EdgeInsets.symmetric(vertical: 8),
               child: LinearProgressIndicator(
                 color: AppTheme.brown,
-                backgroundColor: Color(0xFFFFF3D4),
+                backgroundColor: AppTheme.progressTrack,
               ),
             ),
         ],

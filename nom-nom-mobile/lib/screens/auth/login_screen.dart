@@ -114,7 +114,7 @@ class _LoginScreenState extends State<LoginScreen> {
     }
   }
 
-  /// One dialog at a time. Try Again only closes it; the email stays filled
+  /// One dialog at a time. Try again only closes it; the email stays filled
   /// in and nothing is sent again.
   Future<void> _showLoginError(String message) async {
     if (!mounted || _showingError) return;
@@ -126,7 +126,7 @@ class _LoginScreenState extends State<LoginScreen> {
         message: message == _credentialErrorMessage
             ? '$message Please check your details and try again.'
             : message,
-        buttonLabel: 'Try Again',
+        buttonLabel: 'Try again',
       );
     } finally {
       _showingError = false;
@@ -587,12 +587,12 @@ class _LoginForm extends StatelessWidget {
         borderSide: const BorderSide(color: AppTheme.brown, width: 1.5),
       ),
       errorBorder: border.copyWith(
-        borderSide: const BorderSide(color: Color(0xFFB91C1C)),
+        borderSide: const BorderSide(color: AppTheme.error),
       ),
       focusedErrorBorder: border.copyWith(
-        borderSide: const BorderSide(color: Color(0xFFB91C1C), width: 1.5),
+        borderSide: const BorderSide(color: AppTheme.error, width: 1.5),
       ),
-      errorStyle: const TextStyle(fontFamily: AppTheme.poppinsFont, fontSize: 12),
+      errorStyle: AppTheme.fieldError,
     );
   }
 }

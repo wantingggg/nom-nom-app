@@ -55,9 +55,15 @@ class _EnableLocationScreenState extends State<EnableLocationScreen> {
     } catch (error) {
       if (!mounted || _skipped) return;
 
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(error.toString())));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            error is LocationException
+                ? error.message
+                : 'Couldn’t set your location. Please try again.',
+          ),
+        ),
+      );
     } finally {
       if (mounted) {
         setState(() {

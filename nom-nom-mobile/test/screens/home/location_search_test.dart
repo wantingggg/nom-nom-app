@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/models/malaysian_area.dart';
 import 'package:nom_nom_mobile/screens/home/location_picker_screen.dart';
@@ -17,7 +18,8 @@ LocationSearchResult _place(String name, {String? town, double at = 3.07}) =>
 final _queries = <String>[];
 LocationPickerSelection? _picked;
 
-const _row = Key('search-malaysia');
+const _searching = Key('location-searching');
+const _wait = Duration(milliseconds: 800);
 const _message = Key('location-search-message');
 const _results = Key('location-search-results');
 
@@ -74,44 +76,139 @@ Future<void> _type(WidgetTester tester, String text) async {
   await tester.pump();
 }
 
-Future<void> _tapSearch(WidgetTester tester) async {
-  await tester.tap(find.byKey(_row));
+/// Types [text], then pauses long enough for the automatic search.
+Future<void> _search(WidgetTester tester, String text) async {
+  await _type(tester, text);
+  await tester.pump(_wait);
   await tester.pumpAndSettle();
 }
 
 void main() {
-  testWidgets('typing never searches; only the row does, once', (tester) async {
+  testWidgets('searches once, after typing stops', (tester) async {
     final reply = Completer<List<LocationSearchResult>>();
     await _open(tester, search: (_) => reply.future);
-    expect(find.byKey(_row), findsNothing);
     for (final text in ['S', 'SS', 'SS1', 'SS15']) {
       await _type(tester, text);
-      expect(find.byKey(_row), text.length < 2 ? findsNothing : findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 700));
     }
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump(const Duration(seconds: 5));
-    expect(find.text('Search Malaysia for “SS15”'), findsOneWidget);
     expect(_queries, isEmpty);
-
-    await tester.tap(find.byKey(_row));
-    await tester.pump();
     expect(find.text('Searching Malaysia…'), findsOneWidget);
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    await tester.tap(find.byKey(_row));
-    await tester.pump();
+    expect(tester.testTextInput.isVisible, isTrue);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(_queries, ['SS15']);
+    expect(
+      tester.testTextInput.isVisible,
+      isTrue,
+      reason: 'the keyboard stays open while the user may still be typing',
+    );
+
+    // Spaces around the same text, and waiting longer, do not search again.
+    await _type(tester, ' SS15 ');
+    await tester.pump(const Duration(seconds: 5));
     expect(_queries, ['SS15']);
 
-    reply.complete([_place('Ss 15', town: 'Subang Jaya, Selangor')]);
+    reply.complete([_place('SS 15', town: 'Subang Jaya, Selangor')]);
     await tester.pumpAndSettle();
     expect(find.text('Subang Jaya, Selangor'), findsOneWidget);
-    expect(find.byType(GoogleMapsAttribution), findsOneWidget);
-    expect(find.byKey(_row), findsNothing);
+    expect(find.byKey(_searching), findsNothing);
     expect(_picked, isNull, reason: 'the user still has to choose');
-    await tester.tap(find.text('Ss 15'));
+    expect(find.byType(LocationPickerScreen), findsOneWidget);
+    await tester.tap(find.text('SS 15'));
     await tester.pumpAndSettle();
-    expect(_picked?.area?.name, 'Ss 15');
+    expect(_picked?.area?.name, 'SS 15');
     expect(_picked?.isSearchResult, isTrue);
     expect(_queries, ['SS15']);
+  });
+
+  for (final (text, searched) in [
+    ('s', false),
+    ('su', false),
+    ('Ipoh', false),
+    ('ipoh ', false),
+    ('SS2', true),
+    ('1U', true),
+    ('KL', true),
+    ('Bentong', true),
+    ('Subang', true),
+  ]) {
+    testWidgets('"$text" ${searched ? 'is' : 'is not'} searched', (
+      tester,
+    ) async {
+      await _open(tester);
+      await _search(tester, text);
+      expect(_queries, searched ? [text] : isEmpty);
+      expect(find.byKey(_message), searched ? findsOneWidget : findsNothing);
+    });
+  }
+
+  testWidgets('clearing the text brings back the list and stops the search', (
+    tester,
+  ) async {
+    await _open(tester, search: (_) async => [_place('SS 15')]);
+    await tester.tap(find.text('All areas'));
+    await tester.pumpAndSettle();
+    await _type(tester, 'SS15');
+    expect(find.text('Sungai Buloh'), findsNothing);
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pump(const Duration(seconds: 2));
+    expect(_queries, isEmpty);
+    expect(find.text('Sungai Buloh'), findsOneWidget);
+
+    await _search(tester, 'SS15');
+    expect(find.byKey(_results), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close_rounded).last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(_results), findsNothing);
+    expect(find.text('Sungai Buloh'), findsOneWidget);
+    await tester.tap(find.text('Popular'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sungai Buloh'), findsNothing);
+    expect(find.text('Bandar Sunway'), findsOneWidget);
+  });
+
+  testWidgets('results look like the area list, with Google credited inside', (
+    tester,
+  ) async {
+    await _open(
+      tester,
+      search: (_) async => [
+        _place('Bukit Contoh', town: 'Ipoh, Perak'),
+        _place('Bukit Lain', town: 'Kuantan, Pahang'),
+      ],
+    );
+    await _search(tester, 'Bukit');
+    Material card(Key key) => tester.widget(
+      find
+          .descendant(of: find.byKey(key), matching: find.byType(Material))
+          .first,
+    );
+    expect(card(_results).shape, card(const Key('area-group')).shape);
+    expect(card(_results).color, card(const Key('area-group')).color);
+    TextStyle style(String text) => tester.widget<Text>(find.text(text)).style!;
+    expect(style('Bukit Contoh'), style('Bukit Bintang'));
+    expect(
+      tester.getTopLeft(find.text('Bukit Contoh')).dx,
+      tester.getTopLeft(find.text('Bukit Bintang')).dx,
+    );
+
+    // Google's rules for text attribution, as painted.
+    final credit = find.descendant(
+      of: find.byKey(_results),
+      matching: find.text('Google Maps'),
+    );
+    expect(credit, findsOneWidget);
+    expect(find.byType(GoogleMapsAttribution), findsNothing);
+    final painted = tester
+        .renderObject<RenderParagraph>(
+          find.descendant(of: credit, matching: find.byType(RichText)),
+        )
+        .text
+        .style!;
+    expect(painted.fontFamily, AppTheme.poppinsFont);
+    expect(painted.fontSize, inInclusiveRange(12, 16));
+    expect(painted.fontWeight, FontWeight.w400);
+    expect(painted.letterSpacing, 0);
+    expect(painted.color, const Color(0xFF5E5E5E));
   });
 
   testWidgets('places with the same name are told apart by town', (
@@ -124,26 +221,28 @@ void main() {
         _place('Taman Contoh', town: 'Johor Bahru, Johor', at: 1.5),
       ],
     );
-    await _type(tester, 'Taman Contoh');
-    await _tapSearch(tester);
+    await _search(tester, 'Taman Contoh');
     await tester.tap(find.text('Johor Bahru, Johor'));
     await tester.pumpAndSettle();
     expect(_picked?.area?.latitude, 1.5);
   });
 
-  testWidgets('listed areas stay free and above the search', (tester) async {
+  testWidgets('listed areas show at once, free and above the search', (
+    tester,
+  ) async {
     await _open(tester);
     await _type(tester, 'Bukit');
     expect(find.text('Bukit Bintang'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.byKey(_row)).dy,
+      tester.getTopLeft(find.byKey(_searching)).dy,
       greaterThan(tester.getBottomLeft(find.byKey(const Key('area-group'))).dy),
     );
     await tester.tap(find.text('Bukit Bintang'));
     await tester.pumpAndSettle();
     expect(_picked?.area, findMalaysianArea('Bukit Bintang'));
     expect(_picked?.isSearchResult, isFalse);
-    expect(_queries, isEmpty);
+    await tester.pump(const Duration(seconds: 2));
+    expect(_queries, isEmpty, reason: 'choosing an area cancels the search');
   });
 
   testWidgets('a late reply to an earlier search is ignored', (tester) async {
@@ -153,12 +252,10 @@ void main() {
       search: (query) => (replies[query] = Completer()).future,
     );
     await _type(tester, 'SS15');
-    await tester.tap(find.byKey(_row));
-    await tester.pump();
+    await tester.pump(_wait);
     await _type(tester, 'Bentong');
-    expect(find.text('Search Malaysia for “Bentong”'), findsOneWidget);
-    await tester.tap(find.byKey(_row));
-    await tester.pump();
+    await tester.pump(_wait);
+    expect(_queries, ['SS15', 'Bentong']);
     replies['SS15']!.complete([_place('Ss 15')]);
     await tester.pump();
     expect(find.text('Ss 15'), findsNothing);
@@ -170,15 +267,15 @@ void main() {
     // Changing the text also removes results that no longer belong to it.
     await _type(tester, 'SS2');
     expect(find.byKey(_results), findsNothing);
-    expect(find.byType(GoogleMapsAttribution), findsNothing);
+    expect(find.text('Google Maps'), findsNothing);
   });
 
   testWidgets('a reply after closing the page does nothing', (tester) async {
     final reply = Completer<List<LocationSearchResult>>();
     await _open(tester, search: (_) => reply.future);
     await _type(tester, 'SS15');
-    await tester.tap(find.byKey(_row));
-    await tester.pump();
+    await tester.pump(_wait);
+    expect(_queries, ['SS15']);
     await tester.tap(find.byIcon(Icons.close_rounded).first);
     await tester.pumpAndSettle();
     reply.completeError(StateError('late'));
@@ -197,23 +294,36 @@ void main() {
       tester,
       search: (_) async => failure == null ? const [] : throw failure,
     );
-    await _type(tester, 'SS15');
-    await _tapSearch(tester);
+    Future<void> retry() async {
+      await tester.tap(find.text('Try again'));
+      await tester.pumpAndSettle();
+    }
+
+    await _search(tester, 'SS15');
     expect(find.text('The search took too long.'), findsOneWidget);
+    final label = tester.renderObject<RenderParagraph>(find.text('Try again'));
+    expect(label.text.style?.color, AppTheme.brown);
     failure = StateError('secret detail');
-    await _tapSearch(tester);
+    await retry();
     expect(find.textContaining('Check your connection'), findsOneWidget);
     expect(find.textContaining('secret'), findsNothing);
     failure = null;
-    await _tapSearch(tester);
+    await retry();
     expect(
       find.textContaining('We couldn’t find “SS15” in Malaysia'),
       findsOneWidget,
     );
-    expect(find.byType(GoogleMapsAttribution), findsNothing);
+    expect(find.text('Try again'), findsNothing);
+    expect(find.text('Google Maps'), findsNothing);
     expect(_queries, ['SS15', 'SS15', 'SS15']);
     await _type(tester, 'SS2');
     expect(find.byKey(_message), findsNothing);
+    await tester.pumpAndSettle(_wait);
+
+    // Never claims that Malaysia has no such place above a matching area.
+    await _search(tester, 'Subang');
+    expect(find.text('Subang Jaya'), findsOneWidget);
+    expect(find.text('No other places found for “Subang”.'), findsOneWidget);
   });
 
   testWidgets('screens that save the area have no search option', (
@@ -221,8 +331,10 @@ void main() {
   ) async {
     await _open(tester, searchable: false);
     await _type(tester, 'SS15');
-    expect(find.byKey(_row), findsNothing);
+    expect(find.byKey(_searching), findsNothing);
     expect(find.text('No areas found'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    expect(_queries, isEmpty);
   });
 
   for (final c in [
@@ -243,9 +355,9 @@ void main() {
             ),
         ],
       );
-      await _type(tester, 'an');
+      await _search(tester, 'Bukit');
       await tester.scrollUntilVisible(
-        find.byKey(_row),
+        find.text('Google Maps'),
         80,
         scrollable: find
             .ancestor(
@@ -254,7 +366,6 @@ void main() {
             )
             .first,
       );
-      await _tapSearch(tester);
       expect(tester.takeException(), isNull);
     });
   }
@@ -269,8 +380,28 @@ void main() {
         'nonsense',
       ],
     });
-    expect(results.single.area.name, 'Ss 15');
+    expect(results.single.area.name, 'SS 15');
     expect(results.single.town, isNull);
     expect(LocationSearchService.parseResults({}), isEmpty);
+  });
+
+  test('only area codes before a number are put in capitals', () {
+    String shown(String name) => LocationSearchResult.fromMap({
+      'name': name,
+      'latitude': 3,
+      'longitude': 101,
+    })!.area.name;
+    for (final (name, expected) in [
+      ('Ss 15', 'SS 15'),
+      ('Ss2', 'SS2'),
+      ('Pjs 7', 'PJS 7'),
+      ('Jalan Ss 15/4', 'Jalan SS 15/4'),
+      ('Lot 10', 'Lot 10'),
+      ('Taman Sri 2', 'Taman Sri 2'),
+      ('Bentong', 'Bentong'),
+      ('1 Utama', '1 Utama'),
+    ]) {
+      expect(shown(name), expected);
+    }
   });
 }

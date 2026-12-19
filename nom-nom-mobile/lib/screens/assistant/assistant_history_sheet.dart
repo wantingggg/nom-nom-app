@@ -281,7 +281,7 @@ class _AssistantHistoryScreenState extends State<AssistantHistoryScreen> {
               TextButton(
                 onPressed: pageError ? _loadMore : _load,
                 style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
-                child: const Text('Retry'),
+                child: const Text('Try again'),
               ),
             ],
           ),
@@ -318,7 +318,7 @@ class _AssistantHistoryScreenState extends State<AssistantHistoryScreen> {
             TextButton(
               onPressed: busy ? null : (pageError ? _loadMore : _load),
               style: TextButton.styleFrom(foregroundColor: AppTheme.brown),
-              child: const Text('Retry'),
+              child: const Text('Try again'),
             ),
           ],
         ),
@@ -556,6 +556,12 @@ class _RenameDialogState extends State<_RenameDialog> {
                 errorText: _error,
                 focusedBorder: const UnderlineInputBorder(
                   borderSide: BorderSide(color: AppTheme.brown, width: 2),
+                ),
+                errorBorder: const UnderlineInputBorder(
+                  borderSide: BorderSide(color: AppTheme.error),
+                ),
+                focusedErrorBorder: const UnderlineInputBorder(
+                  borderSide: BorderSide(color: AppTheme.error, width: 2),
                 ),
               ),
             )

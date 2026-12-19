@@ -206,7 +206,12 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
       builder: (context, groupSnap) {
         if (!_session.isCurrent) return const SliverToBoxAdapter();
         if (groupSnap.hasError) {
-          return const SliverCentered(child: Text('Group unavailable.'));
+          return const SliverCentered(
+            child: Text(
+              'Group unavailable.',
+              style: AppTheme.splashDescription,
+            ),
+          );
         }
         if (!groupSnap.hasData) {
           return const SliverCentered(child: CircularProgressIndicator());
@@ -214,7 +219,10 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
         final data = groupSnap.data!.data();
         if (data == null || data['status'] != 'open') {
           return const SliverCentered(
-            child: Text('This group is closed or unavailable.'),
+            child: Text(
+              'This group is closed or unavailable.',
+              style: AppTheme.splashDescription,
+            ),
           );
         }
         return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -222,7 +230,12 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
           builder: (context, memberSnap) {
             if (!_session.isCurrent) return const SliverToBoxAdapter();
             if (memberSnap.hasError) {
-              return const SliverCentered(child: Text('Group unavailable.'));
+              return const SliverCentered(
+                child: Text(
+                  'Group unavailable.',
+                  style: AppTheme.splashDescription,
+                ),
+              );
             }
             if (!memberSnap.hasData) {
               return const SliverCentered(child: CircularProgressIndicator());
@@ -230,7 +243,10 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
             final list = memberSnap.data!.docs;
             if (!list.any((member) => member.id == _session.uid)) {
               return const SliverCentered(
-                child: Text('You are no longer a member of this group.'),
+                child: Text(
+                  'You are no longer a member of this group.',
+                  style: AppTheme.splashDescription,
+                ),
               );
             }
             final ready =
@@ -260,10 +276,10 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                     'Group preferences changed. New recommendations are needed.',
                   'loading' => 'Checking matching status...',
                   _ => 'Waiting for recommendations',
-                }, style: const TextStyle(color: AppTheme.mutedText)),
+                }, style: AppTheme.splashDescription),
                 if (error != null) ...[
                   const SizedBox(height: 12),
-                  Text(error!),
+                  Text(error!, style: AppTheme.errorMessage),
                   TextButton(
                     onPressed: () => refresh(),
                     child: const Text('Try again'),
@@ -273,6 +289,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                   const SizedBox(height: 12),
                   const Text(
                     'At least 2 members are required to generate group recommendations.',
+                    style: AppTheme.splashDescription,
                   ),
                 ],
                 const SizedBox(height: 18),
@@ -293,7 +310,7 @@ class _GroupMatchingScreenState extends State<GroupMatchingScreen> {
                 if (!ready)
                   const Text(
                     'All current members must be ready.',
-                    style: TextStyle(color: AppTheme.mutedText),
+                    style: AppTheme.splashDescription,
                   ),
                 if (state == 'ready')
                   OutlinedButton(
@@ -516,7 +533,10 @@ class _GroupRecommendationsScreenState
         if (snapshot.hasError ||
             (snapshot.hasData && snapshot.data!.data()?['status'] != 'open')) {
           return const SliverCentered(
-            child: Text('This group is closed or unavailable.'),
+            child: Text(
+              'This group is closed or unavailable.',
+              style: AppTheme.splashDescription,
+            ),
           );
         }
         if (!snapshot.hasData) {
@@ -527,14 +547,22 @@ class _GroupRecommendationsScreenState
           builder: (context, memberSnap) {
             if (!currentSession) return const SliverToBoxAdapter();
             if (memberSnap.hasError) {
-              return const SliverCentered(child: Text('Group unavailable.'));
+              return const SliverCentered(
+                child: Text(
+                  'Group unavailable.',
+                  style: AppTheme.splashDescription,
+                ),
+              );
             }
             if (!memberSnap.hasData) {
               return const SliverCentered(child: CircularProgressIndicator());
             }
             if (!memberSnap.data!.docs.any((item) => item.id == _session.uid)) {
               return const SliverCentered(
-                child: Text('You are no longer a member of this group.'),
+                child: Text(
+                  'You are no longer a member of this group.',
+                  style: AppTheme.splashDescription,
+                ),
               );
             }
             return FutureBuilder<Map<String, dynamic>>(
@@ -547,6 +575,7 @@ class _GroupRecommendationsScreenState
                       children: [
                         const Text(
                           'Recommendations are unavailable or out of date.',
+                          style: AppTheme.splashDescription,
                         ),
                         TextButton(
                           onPressed: () {
@@ -575,6 +604,7 @@ class _GroupRecommendationsScreenState
                   return const SliverCentered(
                     child: Text(
                       'Group preferences changed. New recommendations are needed.',
+                      style: AppTheme.splashDescription,
                     ),
                   );
                 }
@@ -586,11 +616,17 @@ class _GroupRecommendationsScreenState
                 if (cards.isEmpty) {
                   if (data['status'] != 'no_eligible_candidates') {
                     return const SliverCentered(
-                      child: Text('Recommendations could not be prepared.'),
+                      child: Text(
+                        'Recommendations could not be prepared.',
+                        style: AppTheme.splashDescription,
+                      ),
                     );
                   }
                   return const SliverCentered(
-                    child: Text('No eligible restaurants found.'),
+                    child: Text(
+                      'No eligible restaurants found.',
+                      style: AppTheme.splashDescription,
+                    ),
                   );
                 }
                 final generatedAt = data['generatedAt'] is String
@@ -705,9 +741,24 @@ class _GroupResultCard extends StatelessWidget {
     if (details is! Map || details['placeId'] != card['placeId']) {
       return Card(
         child: ListTile(
-          title: const Text('Restaurant details unavailable'),
+          title: const Text(
+            'Restaurant details unavailable',
+            style: TextStyle(
+              fontFamily: AppTheme.poppinsFont,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.darkText,
+            ),
+          ),
           subtitle: singleCandidate
-              ? const Text('Recommended for your group')
+              ? const Text(
+                  'Recommended for your group',
+                  style: TextStyle(
+                    fontFamily: AppTheme.poppinsFont,
+                    fontSize: 12,
+                    color: AppTheme.mutedText,
+                  ),
+                )
               : null,
         ),
       );

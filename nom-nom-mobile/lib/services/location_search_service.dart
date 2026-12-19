@@ -23,7 +23,7 @@ class LocationSearchResult {
     if (longitude is! num || longitude.abs() > 180) return null;
     return LocationSearchResult(
       area: MalaysianArea(
-        name: name.trim(),
+        name: _withCapitalCodes(name.trim()),
         latitude: latitude.toDouble(),
         longitude: longitude.toDouble(),
       ),
@@ -31,6 +31,14 @@ class LocationSearchResult {
     );
   }
 }
+
+/// Writes area codes in capitals: "Ss 15" becomes "SS 15" and "Pjs 7" becomes
+/// "PJS 7". A code is two or three letters without a vowel before a number, so
+/// words such as "Lot 10" stay as they are.
+String _withCapitalCodes(String name) => name.replaceAllMapped(
+  RegExp(r'\b[b-df-hj-np-tv-xz]{2,3}(?=\s?\d)', caseSensitive: false),
+  (match) => match[0]!.toUpperCase(),
+);
 
 class LocationSearchException implements Exception {
   const LocationSearchException(this.message);
@@ -41,8 +49,8 @@ class LocationSearchException implements Exception {
   String toString() => message;
 }
 
-/// Finds places outside the app's own area list. Each call makes one Google
-/// Places request, so call it only when the user asks for a search.
+/// Finds places outside the app's own area list. Each call makes one paid
+/// Google Places request, so wait for a pause in typing before calling it.
 class LocationSearchService {
   LocationSearchService({FirebaseFunctions? functions})
     : _functions =

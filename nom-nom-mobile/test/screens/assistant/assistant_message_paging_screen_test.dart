@@ -201,14 +201,14 @@ void main() {
     expect(_message('user 11.'), findsOneWidget);
     expect(_message('reply 20.'), findsOneWidget);
 
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pump();
     expect(client.requests.last['beforeTurn'], 11);
     client.complete(page(sessionA, revision: 20, from: 1, to: 10, text: _text));
     await tester.pump();
     await tester.pump();
     expect(_message('user 1.'), findsOneWidget);
-    expect(find.text('Retry'), findsNothing);
+    expect(find.text('Try again'), findsNothing);
   });
 
   testWidgets('incomplete history is explained and offers no older page', (

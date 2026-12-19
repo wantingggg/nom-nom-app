@@ -245,7 +245,7 @@ const _ss15 = MalaysianArea(
   longitude: 101.5874,
 );
 
-/// Opens the picker, searches Malaysia and takes the result.
+/// Opens the picker, types a place and takes the automatic search's result.
 Future<void> _chooseSearchedPlace(
   WidgetTester tester,
   String current, {
@@ -261,8 +261,7 @@ Future<void> _chooseSearchedPlace(
   await _settle(tester);
   expect(find.byType(LocationPickerScreen), findsOneWidget);
   await tester.enterText(find.byType(TextField).last, 'SS15');
-  await _settle(tester);
-  await tester.tap(find.byKey(const Key('search-malaysia')));
+  await tester.pump(const Duration(milliseconds: 800));
   await _settle(tester);
   await tester.tap(find.text('Subang Jaya, Selangor'));
   await _settle(tester);

@@ -20,12 +20,30 @@ class AppTheme {
   static const textSelection = Color(0xFFFEF3C7);
   static const switchOffTrack = Color(0xFFD1D5DB);
 
+  /// Error messages. Warnings, confirmed votes and destructive buttons have
+  /// colours of their own.
+  static const error = Color(0xFFB91C1C);
+  static const progressTrack = Color(0xFFFFF3D4);
+
   static const splashDescription = TextStyle(
     fontFamily: poppinsFont,
     fontSize: 13,
     height: 1.5,
     fontWeight: FontWeight.w500,
     color: mutedText,
+  );
+
+  static const errorMessage = TextStyle(
+    fontFamily: poppinsFont,
+    fontSize: 13,
+    color: error,
+  );
+
+  /// Below a text field.
+  static const fieldError = TextStyle(
+    fontFamily: poppinsFont,
+    fontSize: 12,
+    color: error,
   );
 
   static const splashTitle = TextStyle(
@@ -94,6 +112,26 @@ class AppTheme {
     thumbIcon: const WidgetStatePropertyAll(Icon(null)),
   );
 
+  /// Material's own button label and snackbar text, in the app's main font, so
+  /// that only the font changes and no button or snackbar changes size.
+  static const _buttonLabel = TextStyle(
+    fontFamily: poppinsFont,
+    fontSize: 14,
+    fontWeight: FontWeight.w500,
+    letterSpacing: 0.1,
+    height: 1.43,
+    leadingDistribution: TextLeadingDistribution.even,
+  );
+  static const _snackBarText = TextStyle(
+    fontFamily: poppinsFont,
+    fontSize: 14,
+    fontWeight: FontWeight.w400,
+    letterSpacing: 0.25,
+    height: 1.43,
+    leadingDistribution: TextLeadingDistribution.even,
+    color: Colors.white,
+  );
+
   static WidgetStateProperty<Color?> _whenOff(Color color) =>
       WidgetStateProperty.resolveWith(
         (states) => states.contains(WidgetState.selected) ? null : color,
@@ -101,7 +139,38 @@ class AppTheme {
 
   static ThemeData get light => ThemeData(
     useMaterial3: true,
-    progressIndicatorTheme: const ProgressIndicatorThemeData(color: brown),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(
+      color: brown,
+      linearTrackColor: progressTrack,
+      refreshBackgroundColor: Colors.white,
+    ),
+    // Defaults for buttons that set no style of their own. Icons follow the
+    // text colour, and disabled buttons keep Material's grey.
+    textButtonTheme: TextButtonThemeData(
+      style: TextButton.styleFrom(
+        foregroundColor: brown,
+        textStyle: _buttonLabel,
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style:
+          OutlinedButton.styleFrom(
+            foregroundColor: brown,
+            textStyle: _buttonLabel,
+          ).copyWith(
+            side: WidgetStateProperty.resolveWith(
+              (states) => states.contains(WidgetState.disabled)
+                  ? null
+                  : const BorderSide(color: brown),
+            ),
+          ),
+    ),
+    cardTheme: const CardThemeData(color: Colors.white),
+    snackBarTheme: const SnackBarThemeData(
+      backgroundColor: darkText,
+      contentTextStyle: _snackBarText,
+    ),
+    inputDecorationTheme: const InputDecorationTheme(errorStyle: fieldError),
     switchTheme: _switchTheme,
     // For every text field and selectable text; screens set no colours of
     // their own. A field with an error keeps Flutter's error-coloured cursor.

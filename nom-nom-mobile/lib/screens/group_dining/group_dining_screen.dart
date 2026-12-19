@@ -163,7 +163,10 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(error ?? 'Could not restore your group.'),
+                    Text(
+                      error ?? 'Could not restore your group.',
+                      style: AppTheme.splashDescription,
+                    ),
                     TextButton(onPressed: _restore, child: const Text('Try again')),
                   ],
                 ),
@@ -176,7 +179,7 @@ class _GroupDiningScreenState extends State<GroupDiningScreen> {
                       padding: const EdgeInsets.only(bottom: 12),
                       child: Text(
                         error!,
-                        style: const TextStyle(color: Colors.red),
+                        style: AppTheme.errorMessage,
                       ),
                     ),
                   _card(
@@ -767,7 +770,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(message),
+          Text(message, style: AppTheme.splashDescription),
           TextButton(
             onPressed: busy ? null : _returnToEntry,
             child: const Text('Return to Group Dining'),
@@ -789,11 +792,18 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return const Scaffold(
-                body: Center(child: Text('Unable to load preferences.')),
+                backgroundColor: AppTheme.background,
+                body: Center(
+                  child: Text(
+                    'Unable to load preferences.',
+                    style: AppTheme.splashDescription,
+                  ),
+                ),
               );
             }
             if (!snapshot.hasData || snapshot.data!.metadata.isFromCache) {
               return const Scaffold(
+                backgroundColor: AppTheme.background,
                 body: Center(child: CircularProgressIndicator()),
               );
             }
@@ -874,6 +884,7 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
               return const SliverCentered(
                 child: Text(
                   'Group unavailable. Check your connection or membership.',
+                  style: AppTheme.splashDescription,
                 ),
               );
             }
@@ -884,17 +895,28 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
             if (group == null) {
               if (widget.embedded && groupSnap.data!.metadata.isFromCache) {
                 return const SliverCentered(
-                  child: Text('Checking group status...'),
+                  child: Text(
+                    'Checking group status...',
+                    style: AppTheme.splashDescription,
+                  ),
                 );
               }
               if (widget.embedded) return _unavailableRoom('Group unavailable.');
-              return const SliverCentered(child: Text('Group unavailable.'));
+              return const SliverCentered(
+                child: Text(
+                  'Group unavailable.',
+                  style: AppTheme.splashDescription,
+                ),
+              );
             }
             final active = group['status'] == 'open';
             if (!active && widget.embedded) {
               if (groupSnap.data!.metadata.isFromCache) {
                 return const SliverCentered(
-                  child: Text('Checking group status...'),
+                  child: Text(
+                    'Checking group status...',
+                    style: AppTheme.splashDescription,
+                  ),
                 );
               }
               return _unavailableRoom('This group is closed.');
@@ -905,7 +927,10 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                 if (!_session.isCurrent) return const SliverToBoxAdapter();
                 if (memberSnap.hasError) {
                   return const SliverCentered(
-                    child: Text('Unable to load members.'),
+                    child: Text(
+                      'Unable to load members.',
+                      style: AppTheme.splashDescription,
+                    ),
                   );
                 }
                 if (!memberSnap.hasData) {
@@ -1002,7 +1027,10 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                       ),
                       const SizedBox(height: 14),
                       if (!active)
-                        const Text('This group is closed.')
+                        const Text(
+                          'This group is closed.',
+                          style: AppTheme.splashDescription,
+                        )
                       else ...[
                         _card(
                           Column(
@@ -1259,7 +1287,8 @@ class _GroupRoomScreenState extends State<GroupRoomScreen>
                               if (matchError != null)
                                 Text(
                                   matchError!,
-                                  style: const TextStyle(color: Colors.red),
+                                  textAlign: TextAlign.center,
+                                  style: AppTheme.errorMessage,
                                 ),
                               if (matching ||
                                   matchState == 'generating' ||
@@ -1638,7 +1667,7 @@ class _GroupPreferencesScreenState extends State<GroupPreferencesScreen> {
             ),
             if (error != null) ...[
               const SizedBox(height: 12),
-              Text(error!, style: const TextStyle(color: Colors.red)),
+              Text(error!, style: AppTheme.errorMessage),
             ],
             const SizedBox(height: 30),
             SizedBox(

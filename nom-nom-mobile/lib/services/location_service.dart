@@ -1,6 +1,16 @@
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
 
+/// Why the current location can't be used, in words the user can read.
+class LocationException implements Exception {
+  const LocationException(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
 class LocationService {
   Future<bool> hasCurrentLocationAccess() async {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
@@ -15,7 +25,7 @@ class LocationService {
     final serviceEnabled = await Geolocator.isLocationServiceEnabled();
 
     if (!serviceEnabled) {
-      throw Exception('Location services are turned off.');
+      throw const LocationException('Location services are turned off.');
     }
 
     var permission = await Geolocator.checkPermission();
@@ -25,11 +35,11 @@ class LocationService {
     }
 
     if (permission == LocationPermission.denied) {
-      throw Exception('Location permission was denied.');
+      throw const LocationException('Location permission was denied.');
     }
 
     if (permission == LocationPermission.deniedForever) {
-      throw Exception(
+      throw const LocationException(
         'Location permission is permanently denied. Enable it in settings.',
       );
     }

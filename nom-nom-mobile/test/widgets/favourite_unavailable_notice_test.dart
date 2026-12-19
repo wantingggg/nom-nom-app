@@ -24,7 +24,7 @@ void main() {
       ),
       findsOneWidget,
     );
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     expect(retried, isTrue);
   });
   testWidgets(

@@ -71,7 +71,7 @@ void main() {
   });
 
   group('Login', () {
-    testWidgets('wrong credentials: one dialog; Try Again only closes it', (
+    testWidgets('wrong credentials: one dialog; Try again only closes it', (
       tester,
     ) async {
       var attempts = 0;
@@ -101,10 +101,10 @@ void main() {
       expect(find.byType(Dialog), findsOneWidget);
       expect(find.byType(SnackBar), findsNothing);
 
-      await tester.tap(find.text('Try Again'));
+      await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(find.byType(Dialog), findsNothing);
-      expect(attempts, 1, reason: 'Try Again does not sign in again');
+      expect(attempts, 1, reason: 'Try again does not sign in again');
       expect(find.text('me@nomnom.test'), findsOneWidget);
       final password = tester.widget<EditableText>(
         find.descendant(

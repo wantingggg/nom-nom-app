@@ -38,8 +38,14 @@ class SliverCentered extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) =>
-      SliverFillRemaining(hasScrollBody: false, child: Center(child: child));
+  Widget build(BuildContext context) => SliverFillRemaining(
+    hasScrollBody: false,
+    // Keeps a message centred when it wraps.
+    child: DefaultTextStyle.merge(
+      textAlign: TextAlign.center,
+      child: Center(child: child),
+    ),
+  );
 }
 
 class SliverPaddedList extends StatelessWidget {

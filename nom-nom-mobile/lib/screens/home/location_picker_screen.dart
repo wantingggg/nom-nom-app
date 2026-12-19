@@ -1,8 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
 import '../../services/location_search_service.dart';
 import '../../theme/app_theme.dart';
-import '../../widgets/google_photo_attribution.dart';
 import '../../widgets/keyboard_dismiss_area.dart';
 
 const _gold = Color(0xFFF4D998);
@@ -54,8 +55,8 @@ class LocationPickerScreen extends StatefulWidget {
   /// Shown below the title; omitted where no area is being searched.
   final String? currentSearchArea;
 
-  /// Searches Malaysia for places outside the area list. Null hides the
-  /// option, for screens that save the chosen area.
+  /// Searches Malaysia for places outside the area list while the user types.
+  /// Null turns this off, for screens that save the chosen area.
   final Future<List<LocationSearchResult>> Function(String query)?
   searchLocations;
 
@@ -71,9 +72,15 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
   /// Changes whenever the text does, so a late reply to an earlier search is
   /// ignored.
   int _searchId = 0;
+  Timer? _searchTimer;
+
+  /// Also true during the short wait for the user to stop typing.
   bool _isSearching = false;
   String? _searchError;
   List<LocationSearchResult>? _searchResults;
+
+  /// Each search is one paid Google request, so it waits for a typing pause.
+  static const _searchDelay = Duration(milliseconds: 800);
 
   static const _popularAreaNames = [
     'Bandar Sunway',
@@ -84,26 +91,49 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
 
   @override
   void dispose() {
+    _searchTimer?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
   void _changeQuery(String value) {
-    final query = value.trim();
+    final query = value.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (query == _query) return;
+    _searchTimer?.cancel();
+    final search = _shouldSearch(query);
     setState(() {
       _query = query;
       _searchId++;
-      _isSearching = false;
+      _isSearching = search;
       _searchError = null;
       _searchResults = null;
     });
+    if (search) _searchTimer = Timer(_searchDelay, _searchMalaysia);
+  }
+
+  List<MalaysianArea> _areasMatching(String query) => malaysianAreas
+      .where((area) => area.name.toLowerCase().contains(query.toLowerCase()))
+      .toList();
+
+  /// Whether [query] is worth a request. It is not when it names a listed
+  /// area, or is the first few letters of one ("su"). Codes with a digit (SS2,
+  /// 1U) and abbreviations without a vowel (KL) are always searched.
+  bool _shouldSearch(String query) {
+    if (widget.searchLocations == null || query.length < 2) return false;
+    final areas = _areasMatching(query);
+    if (areas.any((a) => a.name.toLowerCase() == query.toLowerCase())) {
+      return false;
+    }
+    final startOfWord =
+        query.length <= 3 &&
+        !query.contains(RegExp(r'\d')) &&
+        query.contains(RegExp('[aeiou]', caseSensitive: false));
+    return !startOfWord || areas.isEmpty;
   }
 
   Future<void> _searchMalaysia() async {
     final search = widget.searchLocations;
-    if (search == null || _isSearching) return;
-    dismissKeyboard();
+    if (search == null) return;
     final id = ++_searchId;
     setState(() {
       _isSearching = true;
@@ -128,16 +158,14 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final canSearch = widget.searchLocations != null && _query.length >= 2;
-    final matchingAreas = malaysianAreas.where((area) {
-      return area.name.toLowerCase().contains(_query.toLowerCase());
-    }).toList();
+    final showsSearch =
+        _isSearching || _searchError != null || _searchResults != null;
     final popularAreas = _popularAreaNames
         .map(findMalaysianArea)
         .whereType<MalaysianArea>()
         .toList();
     final visibleAreas = _query.isNotEmpty
-        ? matchingAreas
+        ? _areasMatching(_query)
         : _showPopular
         ? popularAreas
         : malaysianAreas;
@@ -270,7 +298,7 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: canSearch
+                child: showsSearch
                     ? _searchableAreas(visibleAreas)
                     : visibleAreas.isEmpty
                     ? const Center(
@@ -312,9 +340,9 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
     );
   }
 
-  /// The matching listed areas, then the search of the rest of Malaysia.
+  /// The matching listed areas, then what was found in the rest of Malaysia.
   Widget _searchableAreas(List<MalaysianArea> areas) {
-    final results = _searchResults;
+    final results = _searchResults ?? const [];
     return ListView(
       padding: EdgeInsets.zero,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
@@ -323,50 +351,34 @@ class _LocationPickerScreenState extends State<LocationPickerScreen> {
           _areaGroup(areas, scrollable: false),
           const SizedBox(height: 12),
         ],
-        if (results == null)
-          _SearchMalaysiaTile(
-            query: _query,
-            isSearching: _isSearching,
-            onTap: _searchMalaysia,
+        if (_isSearching)
+          _RowGroup(
+            key: const Key('location-searching'),
+            itemCount: 1,
+            scrollable: false,
+            itemBuilder: (_, _) => const _SearchingRow(),
           )
-        else if (results.isNotEmpty) ...[
+        else if (_searchError case final error?)
+          _SearchMessage(error, onRetry: _searchMalaysia)
+        else if (results.isEmpty)
+          _SearchMessage(
+            areas.isEmpty
+                ? 'We couldn’t find “$_query” in Malaysia. Check the '
+                      'spelling, or try adding the town.'
+                : 'No other places found for “$_query”.',
+          )
+        else
           _RowGroup(
             key: const Key('location-search-results'),
             itemCount: results.length,
             scrollable: false,
+            footer: const _GoogleMapsText(),
             itemBuilder: (index, outlineRadius) => _SearchResultTile(
               result: results[index],
               outlineRadius: outlineRadius,
               onTap: () => Navigator.of(
                 context,
               ).pop(LocationPickerSelection.searchResult(results[index].area)),
-            ),
-          ),
-          const Align(
-            alignment: Alignment.centerLeft,
-            child: GoogleMapsAttribution(),
-          ),
-        ],
-        if (_searchError ??
-                (results != null && results.isEmpty
-                    ? 'We couldn’t find “$_query” in Malaysia. Check the '
-                          'spelling, or try adding the town.'
-                    : null)
-            case final message?)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
-            child: Semantics(
-              liveRegion: true,
-              child: Text(
-                message,
-                key: const Key('location-search-message'),
-                style: const TextStyle(
-                  fontFamily: AppTheme.poppinsFont,
-                  fontSize: 12,
-                  height: 1.45,
-                  color: AppTheme.mutedText,
-                ),
-              ),
             ),
           ),
       ],
@@ -392,9 +404,13 @@ class _RowGroup extends StatelessWidget {
     required this.itemCount,
     required this.itemBuilder,
     required this.scrollable,
+    this.footer,
   });
 
   final int itemCount;
+
+  /// Shown below the last row, inside the same card.
+  final Widget? footer;
 
   /// Receives the row's corners, which follow the card on its ends.
   final Widget Function(int index, BorderRadius outlineRadius) itemBuilder;
@@ -417,16 +433,20 @@ class _RowGroup extends StatelessWidget {
         padding: EdgeInsets.zero,
         physics: scrollable ? null : const NeverScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        itemCount: itemCount,
+        itemCount: itemCount + (footer == null ? 0 : 1),
         separatorBuilder: (_, _) =>
             const Divider(height: 1, color: Color(0xFFE8E5E0)),
-        itemBuilder: (context, index) => itemBuilder(
-          index,
-          BorderRadius.vertical(
-            top: Radius.circular(index == 0 ? 18 : 0),
-            bottom: Radius.circular(index == itemCount - 1 ? 18 : 0),
-          ),
-        ),
+        itemBuilder: (context, index) => index == itemCount
+            ? footer
+            : itemBuilder(
+                index,
+                BorderRadius.vertical(
+                  top: Radius.circular(index == 0 ? 18 : 0),
+                  bottom: Radius.circular(
+                    index == itemCount - 1 && footer == null ? 18 : 0,
+                  ),
+                ),
+              ),
       ),
     );
   }
@@ -435,7 +455,6 @@ class _RowGroup extends StatelessWidget {
 /// A tappable row with warm feedback and an outline for keyboard focus.
 class _PickerRow extends StatefulWidget {
   const _PickerRow({
-    super.key,
     required this.onTap,
     required this.color,
     required this.borderRadius,
@@ -536,68 +555,110 @@ class _CurrentLocationTile extends StatelessWidget {
   }
 }
 
-/// Searches only when tapped, never while typing.
-class _SearchMalaysiaTile extends StatelessWidget {
-  const _SearchMalaysiaTile({
-    required this.query,
-    required this.isSearching,
-    required this.onTap,
-  });
-
-  final String query;
-  final bool isSearching;
-  final VoidCallback onTap;
+class _SearchingRow extends StatelessWidget {
+  const _SearchingRow();
 
   @override
   Widget build(BuildContext context) {
-    return _PickerRow(
-      key: const Key('search-malaysia'),
-      onTap: onTap,
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(18),
-      borderColor: _gold,
-      selected: false,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: const Row(
           children: [
-            const Icon(
-              Icons.travel_explore_rounded,
-              size: 20,
-              color: AppTheme.brown,
-            ),
-            const SizedBox(width: 12),
             Expanded(
               child: Text(
-                isSearching
-                    ? 'Searching Malaysia…'
-                    : 'Search Malaysia for “$query”',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                'Searching Malaysia…',
+                style: TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  color: AppTheme.brown,
+                  letterSpacing: 0.3,
+                  color: AppTheme.mutedText,
                 ),
               ),
             ),
-            const SizedBox(width: 8),
-            if (isSearching)
-              const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: AppTheme.brown,
-                ),
-              )
-            else
-              const Icon(
-                Icons.chevron_right_rounded,
-                size: 20,
+            SizedBox(width: 8),
+            SizedBox.square(
+              dimension: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
                 color: AppTheme.brown,
               ),
+            ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Why there are no results, with a retry after a failure.
+class _SearchMessage extends StatelessWidget {
+  const _SearchMessage(this.message, {this.onRetry});
+
+  final String message;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              message,
+              key: const Key('location-search-message'),
+              style: const TextStyle(
+                fontFamily: AppTheme.poppinsFont,
+                fontSize: 12,
+                height: 1.45,
+                color: AppTheme.mutedText,
+              ),
+            ),
+          ),
+          if (onRetry != null)
+            TextButton.icon(
+              onPressed: onRetry,
+              style: TextButton.styleFrom(
+                foregroundColor: AppTheme.brown,
+                padding: const EdgeInsets.only(right: 12),
+                minimumSize: const Size(48, 48),
+                textStyle: AppTheme.secondaryButtonLabel,
+              ),
+              icon: const Icon(Icons.refresh_rounded, size: 18),
+              label: const Text('Try again'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Google's text attribution, for places where the logo does not fit. Google
+/// sets its wording, size, weight, spacing and colour, so keep them as they
+/// are; see docs/GOOGLE_MAPS_COMPLIANCE.md.
+class _GoogleMapsText extends StatelessWidget {
+  const _GoogleMapsText();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Text(
+        'Google Maps',
+        maxLines: 1,
+        softWrap: false,
+        style: TextStyle(
+          fontFamily: AppTheme.poppinsFont,
+          fontSize: 12,
+          fontWeight: FontWeight.w400,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0,
+          color: Color(0xFF5E5E5E),
         ),
       ),
     );
@@ -635,6 +696,7 @@ class _SearchResultTile extends StatelessWidget {
               style: const TextStyle(
                 fontFamily: AppTheme.poppinsFont,
                 fontSize: 14,
+                fontWeight: FontWeight.w400,
                 letterSpacing: 0.3,
                 color: AppTheme.darkText,
               ),

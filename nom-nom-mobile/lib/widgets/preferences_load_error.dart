@@ -44,7 +44,7 @@ class PreferencesLoadError extends StatelessWidget {
                           foregroundColor: AppTheme.brown,
                           textStyle: AppTheme.secondaryButtonLabel,
                         ),
-                        child: const Text('Retry'),
+                        child: const Text('Try again'),
                       ),
                     ],
                   ),

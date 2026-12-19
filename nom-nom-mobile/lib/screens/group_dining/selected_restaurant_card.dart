@@ -68,9 +68,15 @@ class SelectedRestaurantCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('Restaurant details unavailable.'),
+                  const Text(
+                    'Restaurant details unavailable.',
+                    style: AppTheme.splashDescription,
+                  ),
                   if (selection['source'] == 'assistant')
-                    const Text('AI Suggested'),
+                    const Text(
+                      'AI Suggested',
+                      style: AppTheme.splashDescription,
+                    ),
                   ?voting,
                 ],
               ),
@@ -556,7 +562,7 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant>
                   onPressed: retrying
                       ? null
                       : () => _checkRecovery(manual: true),
-                  child: const Text('Retry'),
+                  child: const Text('Try again'),
                 ),
               if (pendingSelectionId != null)
                 TextButton(
@@ -596,7 +602,10 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant>
           );
         }
         if (!snapshot.hasData || snapshot.data!.metadata.isFromCache) {
-          return const Text('Checking selected restaurant...');
+          return const Text(
+            'Checking selected restaurant...',
+            style: AppTheme.splashDescription,
+          );
         }
         final selection = snapshot.data!.data();
         final isAssistant = selection?['source'] == 'assistant';
@@ -643,7 +652,12 @@ class _GroupSelectedRestaurantState extends State<GroupSelectedRestaurant>
                 child: const Text('Unable to load restaurant. Try again'),
               );
             }
-            if (!response.hasData) return const Text('Loading restaurant...');
+            if (!response.hasData) {
+              return const Text(
+                'Loading restaurant...',
+                style: AppTheme.splashDescription,
+              );
+            }
             final card = isAssistant
                 ? <String, dynamic>{'details': response.data!['details']}
                 : selectedRecommendationCard(

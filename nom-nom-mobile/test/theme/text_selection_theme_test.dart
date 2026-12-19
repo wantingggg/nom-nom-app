@@ -60,7 +60,7 @@ void main() {
     );
     expect(
       tester.widget<EditableText>(find.byType(EditableText)).cursorColor,
-      AppTheme.light.colorScheme.error,
+      AppTheme.error,
     );
   });
 

@@ -748,7 +748,7 @@ void main() {
     await _settle(tester);
     final error = find.textContaining('Unable to delete');
     expect(error.hitTestable(), findsOneWidget);
-    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    expect(find.text('Try again').hitTestable(), findsOneWidget);
     expect(
       tester.getBottomLeft(error).dy,
       lessThanOrEqualTo(_usable(_iPhone).bottom),

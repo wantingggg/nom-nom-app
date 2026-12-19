@@ -55,6 +55,24 @@
 
 - Show the photo author's avatar. The policy asks for avatar, name and link "when space allows".
 
+## Text attribution on Select Location (2026-12-19)
+
+Places found by searching on Select Location are credited with the text "Google Maps" instead of the logo. The policy prefers the logo and allows text where space is limited. Treating this list as limited space is the project owner's decision.
+
+| Requirement | Implementation (`_GoogleMapsText`, `lib/screens/home/location_picker_screen.dart`) |
+|---|---|
+| Exact text "Google Maps", not translated or wrapped | Fixed text on one line |
+| Roboto, or a sans-serif body font | Roboto on the web, San Francisco on iOS |
+| Normal weight, style and letter spacing | 400, normal, 0 |
+| 12–16 sp | 12 |
+| White, #1F1F1F or #5E5E5E, with at least 4.5:1 contrast | #5E5E5E on white (6.5:1) |
+| In the same visual container, near its top or bottom | Last row of the results card |
+| Google content is distinct from other content | Listed areas have their own card, without the text |
+
+The logo on every other screen, and the open issue about its height, are unchanged.
+
+The app writes area codes in capitals ("Ss 15" is shown as "SS 15"). Only the letter case of the name changes.
+
 ## Resolved after the review
 
 Photo credits (2026-12-15): the trailing space in "Photo by …" was removed, and nothing is drawn when there is no credit. Author names, links and the source link are unchanged.

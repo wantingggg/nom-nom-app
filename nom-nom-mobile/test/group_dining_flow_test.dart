@@ -2709,8 +2709,8 @@ void main() {
       expect(service.selectionStatusCalls, 3);
       await tester.pump(const Duration(minutes: 1));
       expect(service.selectionStatusCalls, 3);
-      expect(find.text('Retry'), findsOneWidget);
-      await tester.tap(find.text('Retry'));
+      expect(find.text('Try again'), findsOneWidget);
+      await tester.tap(find.text('Try again'));
       await tester.pump();
       expect(service.selectionStatusCalls, 4);
       await tester.pumpWidget(const SizedBox());

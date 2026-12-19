@@ -171,7 +171,7 @@ void main() {
     expect(find.textContaining('Unable to load'), findsOneWidget);
     controller.fail = false;
     controller.pending = null;
-    await tester.tap(find.text('Retry'));
+    await tester.tap(find.text('Try again'));
     await tester.pumpAndSettle();
     expect(find.text('No conversations yet'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
@@ -291,7 +291,7 @@ void main() {
       expect(find.textContaining('Unable to load more'), findsOneWidget);
       expect(find.text('Lunch'), findsOneWidget);
       controller.pageFail = false;
-      await tester.tap(find.text('Retry'));
+      await tester.tap(find.text('Try again'));
       await tester.pumpAndSettle();
       expect(controller.pageCalls, 2);
       expect(find.text('Older'), findsOneWidget);
