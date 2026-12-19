@@ -10,6 +10,7 @@ class RecommendationExplanationContext {
     RecommendationResultItem item, {
     RecommendationRequest? request,
     Map<String, dynamic>? effectiveContext,
+    this.explainSoftBudget = false,
   }) : effectiveSnapshot = effectiveContext == null
            ? null
            : jsonEncode(effectiveContext),
@@ -29,6 +30,9 @@ class RecommendationExplanationContext {
 
   /// Exact client request serialized at creation; server-loaded profile data may be absent.
   final String? effectiveSnapshot;
+
+  /// Whether a preferred budget is explained when no budget limit applies.
+  final bool explainSoftBudget;
   final String? requestSnapshot;
   final String? requestOriginLabel;
   final double? maximumDistanceKm;
@@ -45,6 +49,52 @@ class RecommendationReasons {
   const RecommendationReasons({required this.short, required this.detailed});
   final String short;
   final String detailed;
+}
+
+/// A valid MYR amount, or null. The currency is never assumed or converted.
+double? _myrAmount(RecommendationMoneyEvidence? money) {
+  if (money?.currencyCode?.toUpperCase() != 'MYR') return null;
+  final units = num.tryParse('${money!.units ?? ''}')?.toDouble();
+  if (units == null || !units.isFinite || units < 0) return null;
+  return units + (money.nanos ?? 0) / 1000000000;
+}
+
+/// Explains a preferred budget using the same price rules as the backend's
+/// budget.ts, which sends an assessment only when a budget limit applies.
+({bool fits, String text}) _softBudgetReason(
+  RecommendationPriceRange? range,
+  double budget,
+) {
+  final label =
+      'your preferred RM${budget.toStringAsFixed(budget == budget.roundToDouble() ? 0 : 2)} budget';
+  final lower = _myrAmount(range?.startPrice);
+  final upper = _myrAmount(range?.endPrice);
+  final otherCurrency = [range?.startPrice, range?.endPrice].any(
+    (money) =>
+        money?.currencyCode != null &&
+        money!.currencyCode!.toUpperCase() != 'MYR',
+  );
+  if (otherCurrency ||
+      (lower == null && upper == null) ||
+      (lower != null && upper != null && upper < lower)) {
+    return (
+      fits: false,
+      text:
+          'Available pricing information cannot confirm whether it fits $label.',
+    );
+  }
+  if (upper != null && upper <= budget) {
+    return (fits: true, text: 'Its estimated price range fits $label.');
+  }
+  if (lower != null && lower > budget) {
+    return (fits: false, text: 'Its estimated price range is above $label.');
+  }
+  return (
+    fits: false,
+    text: lower != null && upper != null
+        ? 'Its estimated price range partly overlaps with $label.'
+        : 'Its estimated price range may fit $label.',
+  );
 }
 
 RecommendationReasons formatRecommendationReasons(
@@ -144,6 +194,21 @@ RecommendationReasons formatRecommendationReasons(
         );
     }
     break;
+  }
+  final hardBudgets = constraints?['budgets'];
+  final softBudget = soft?['budgetMyr'];
+  if (c.explainSoftBudget &&
+      c.prices.isEmpty &&
+      (hardBudgets is! List || hardBudgets.isEmpty) &&
+      softBudget is num &&
+      softBudget.isFinite &&
+      softBudget > 0) {
+    final reason = _softBudgetReason(c.priceRange, softBudget.toDouble());
+    if (reason.fits) {
+      budgetFact = reason.text;
+    } else {
+      caveats.add(reason.text);
+    }
   }
   final d = c.distanceKm;
   if (d != null && d.isFinite && d >= 0) {

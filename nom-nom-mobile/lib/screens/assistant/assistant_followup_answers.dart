@@ -1132,6 +1132,7 @@ AssistantAnswer _details(AssistantShownItem item, bool reason) {
     RecommendationExplanationContext(
       item.item,
       effectiveContext: item.segment.response.explanationContext,
+      explainSoftBudget: true,
     ),
   );
   final rank = item.item.topsisRank;

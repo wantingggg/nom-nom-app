@@ -188,6 +188,7 @@ void main() {
           'version': 1,
           'soft': {
             'cuisineIds': ['japanese'],
+            'budgetMyr': 30,
           },
           'constraints': {'maximumDistanceKm': 5, 'budgets': []},
           'criteriaPriorities': <Object>[],
@@ -199,6 +200,10 @@ void main() {
               'name': 'Current Cafe',
               'latitude': 3.0,
               'longitude': 101.0,
+              'priceRange': {
+                'startPrice': {'currencyCode': 'MYR', 'units': '10'},
+                'endPrice': {'currencyCode': 'MYR', 'units': '20'},
+              },
             },
             'cuisineEvidence': <Object>[],
             'priceAssessments': <Object>[],
@@ -248,6 +253,7 @@ void main() {
       find.byType(RecommendationTip),
     );
     expect(tip.text, contains('within your 5 km limit'));
+    expect(tip.text, contains('fits your preferred RM30 budget.'));
     await tester.tap(find.text('Current Cafe'));
     final route = observer.last as MaterialPageRoute<dynamic>;
     final details =
@@ -257,6 +263,10 @@ void main() {
     expect(
       formatRecommendationReasons(details.recommendationContext!).short,
       tip.text,
+    );
+    expect(
+      formatRecommendationReasons(details.recommendationContext!).detailed,
+      contains('fits your preferred RM30 budget.'),
     );
   });
 

@@ -1025,6 +1025,7 @@ class _MessageGroup extends StatelessWidget {
               final explanationContext = RecommendationExplanationContext(
                 item,
                 effectiveContext: recommendation?.explanationContext,
+                explainSoftBudget: true,
               );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
@@ -1050,6 +1051,7 @@ class _MessageGroup extends StatelessWidget {
               final explanationContext = RecommendationExplanationContext(
                 card.item,
                 effectiveContext: card.segment.response.explanationContext,
+                explainSoftBudget: true,
               );
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),

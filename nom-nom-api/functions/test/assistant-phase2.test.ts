@@ -102,6 +102,18 @@ test("Gemini instruction documents the strict interpretation contract", () => {
   }
 });
 
+// Checks the written instruction only, not how Gemini responds to it.
+test("Gemini instruction separates preferred budgets from limits", () => {
+  for (const requiredText of [
+    "such as \"around RM30\", \"about RM30\" or \"prefer restaurants around RM30\", is soft_budget_myr, never hard_budget",
+    "such as \"under RM30\", \"maximum RM30\" or \"do not exceed RM30\", is hard_budget",
+    "mode \"flexible\" for ordinary upper-budget wording",
+    "\"strict\" only when the user explicitly requires sufficient valid MYR upper-bound evidence, such as \"only recommend restaurants confirmed to be within RM30\"",
+  ]) {
+    assert.equal(assistantSystemInstruction.includes(requiredText), true, requiredText);
+  }
+});
+
 test("Vertex envelope returns its decoded interpretation", () => {
   const expected = interpretation();
   const parsed = parseAssistantInterpretationEnvelope(JSON.stringify({

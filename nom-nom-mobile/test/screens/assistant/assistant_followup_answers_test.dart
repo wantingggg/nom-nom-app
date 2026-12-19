@@ -401,6 +401,33 @@ void main() {
       expect(answer.text, contains('ranked 2 of 4'));
       expect(_ids(answer), ['place-2']);
     });
+
+    test('a reason explains the preferred budget', () {
+      final json = _results(2, places: {1: _with(price: (20, 40))});
+      final answer = _ask(
+        {
+          'intent': 'details',
+          'aspect': 'reason',
+          'references': [_at(1)],
+        },
+        [
+          AssistantListSegment(
+            RecommendationResponse.fromJson({
+              ...json,
+              'explanationContext': {
+                'version': 1,
+                'soft': {'budgetMyr': 30},
+                'constraints': {'budgets': <Object>[]},
+              },
+            }),
+          ),
+        ],
+      );
+      expect(
+        answer.text,
+        contains('partly overlaps with your preferred RM30 budget.'),
+      );
+    });
   });
 
   group('wording', () {

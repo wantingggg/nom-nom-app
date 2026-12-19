@@ -64,3 +64,29 @@ test("missing pricing remains unknown", () => {
   assert.equal(evidence.classification, "price_unavailable");
   assert.equal(budgetResultGroup(evidence, "flexible"), "alternative");
 });
+
+// The app explains preferred budgets with the same boundaries; see
+// "preferred budget" in recommendation_explanation_test.dart.
+test("budget boundaries shared with the app's explanations", () => {
+  const sgd = {currencyCode: "SGD", units: 5};
+  for (const [startPrice, endPrice, expected] of [
+    [myr(10), myr(20), "likely_within_budget"],
+    [myr(20), myr(30), "likely_within_budget"],
+    [null, myr(30), "likely_within_budget"],
+    [myr(20), {...myr(30), nanos: 10_000_000}, "possibly_within_budget"],
+    [myr(20), myr(40), "possibly_within_budget"],
+    [myr(30), myr(40), "possibly_within_budget"],
+    [myr(20), null, "possibly_within_budget"],
+    [null, myr(40), "possibly_within_budget"],
+    [myr(31), myr(50), "likely_over_budget"],
+    [myr(40), null, "likely_over_budget"],
+    [null, null, "price_unavailable"],
+    [sgd, sgd, "price_unavailable"],
+    [myr(5), sgd, "price_unavailable"],
+    [null, {units: 9}, "price_unavailable"],
+  ] as const) {
+    assert.equal(classifyBudgetEvidence({
+      priceRange: {startPrice, endPrice},
+    }, 30).classification, expected, JSON.stringify([startPrice, endPrice]));
+  }
+});

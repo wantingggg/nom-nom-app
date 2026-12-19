@@ -158,6 +158,34 @@ function applyOperation(
   setField(state, operation);
 }
 
+const otherBudgetField: Partial<Record<AssistantPreferenceField, AssistantPreferenceField>> = {
+  soft_budget_myr: "hard_budget",
+  hard_budget: "soft_budget_myr",
+};
+
+/**
+ * A preferred budget and a budget limit are separate fields, so changing from
+ * one to the other must also clear the old one. Both stay when this turn names
+ * both, or when one of two saved budgets is only updated. The interpreter may
+ * also name the wrong type for a budget the chat already has.
+ */
+function withBudgetSwitch(
+  current: AssistantConversationState,
+  operations: readonly AssistantPreferenceOperation[],
+): AssistantPreferenceOperation[] {
+  return operations.flatMap((operation) => {
+    const other = otherBudgetField[operation.field];
+    if (other === undefined || operation.kind === "keep" ||
+        hasField(current, operation.field) || !hasField(current, other)) return [operation];
+    const otherNamed = operations.some((item) => item.field === other);
+    if (operation.kind === "remove") {
+      return otherNamed ? [] : [{...operation, field: other}];
+    }
+    const added = {...operation, kind: "set" as const};
+    return otherNamed ? [added] : [{kind: "remove" as const, field: other}, added];
+  });
+}
+
 /** Every cuisine the conversation currently names. */
 function statedCuisines(state: AssistantConversationState): CuisineId[] {
   return [...(state.soft.cuisineIds ?? []), ...(state.hard.cuisine?.cuisineIds ?? [])];
@@ -267,7 +295,9 @@ export function reduceAssistantConversation(
 
   const next = interpretation.intent === "reset" ?
     createAssistantConversationState() : cloneState(current);
-  for (const operation of interpretation.operations) applyOperation(next, operation);
+  for (const operation of withBudgetSwitch(next, interpretation.operations)) {
+    applyOperation(next, operation);
+  }
   dropOutdatedFood(current, next, interpretation.operations);
 
   const ahp = calculateAhp(next.ahpPriorities);
