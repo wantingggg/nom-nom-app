@@ -1,8 +1,6 @@
 import 'dart:async';
-
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
-
 import '../../services/group_dining_service.dart';
 
 // On web, inactive can mean the browser lost focus while the page is visible.

@@ -1,8 +1,6 @@
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
-
 import '../../services/group_dining_service.dart';
 
 /// Whether a group document lets [uid] select Assistant restaurants for it:

@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_controller.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';

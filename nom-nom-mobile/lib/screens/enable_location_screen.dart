@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
-import '../theme/app_theme.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../theme/app_theme.dart';
 import '../services/location_service.dart';
 import '../services/user_profile_service.dart';
 import '../widgets/nom_nom_mascot.dart';

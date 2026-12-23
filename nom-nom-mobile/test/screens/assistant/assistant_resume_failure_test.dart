@@ -5,7 +5,6 @@ import 'package:nom_nom_mobile/models/assistant_models.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_controller.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
-
 import 'assistant_paging_fixtures.dart';
 
 class _Auth implements AssistantAuthState {

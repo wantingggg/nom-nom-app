@@ -39,7 +39,6 @@ class _LoginScreenState extends State<LoginScreen> {
   bool _isPasswordObscured = true;
   bool _submitting = false;
   bool _showingError = false;
-  // bool _rememberMe = false;
 
   @override
   void dispose() {
@@ -142,7 +141,6 @@ class _LoginScreenState extends State<LoginScreen> {
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Column(
             children: [
-              // const _WelcomeHeader(),
               Expanded(
                 child: SingleChildScrollView(
                   keyboardDismissBehavior:
@@ -168,17 +166,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         emailController: _emailController,
                         passwordController: _passwordController,
                         isPasswordObscured: _isPasswordObscured,
-                        // rememberMe: _rememberMe,
                         onTogglePasswordVisibility: () {
                           setState(() {
                             _isPasswordObscured = !_isPasswordObscured;
                           });
                         },
-                        // onRememberMeChanged: (value) {
-                        //   setState(() {
-                        //     _rememberMe = value ?? false;
-                        //   });
-                        // },
                         onLogin: _login,
                       ),
                     ],
@@ -192,45 +184,6 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 }
-
-// class _WelcomeHeader extends StatelessWidget {
-//   const _WelcomeHeader();
-
-//   @override
-//   Widget build(BuildContext context) {
-//     return Row(
-//       children: [
-//         Container(
-//           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-//           decoration: BoxDecoration(shape: BoxShape.circle),
-//           child: Row(
-//             mainAxisSize: MainAxisSize.min,
-//             children: [
-//               IconButton(
-//                 onPressed: () {
-//                   Navigator.of(context).pop();
-//                 },
-//                 style: ButtonStyle(
-//                   foregroundColor: WidgetStateProperty.resolveWith((states) {
-//                     if (states.contains(WidgetState.hovered)) {
-//                       return const Color(0xFFD97706);
-//                     }
-//                     return const Color(0xFF92400E);
-//                   }),
-//                   overlayColor: const WidgetStatePropertyAll(
-//                     Colors.transparent,
-//                   ),
-//                 ),
-//                 icon: const Icon(Icons.arrow_back, size: 20),
-//               ),
-//               const SizedBox(width: 5),
-//             ],
-//           ),
-//         ),
-//       ],
-//     );
-//   }
-// }
 
 class _WelcomeTitle extends StatelessWidget {
   const _WelcomeTitle();
@@ -322,9 +275,7 @@ class _LoginForm extends StatelessWidget {
     required this.emailController,
     required this.passwordController,
     required this.isPasswordObscured,
-    // required this.rememberMe,
     required this.onTogglePasswordVisibility,
-    // required this.onRememberMeChanged,
     required this.onLogin,
   });
 
@@ -332,9 +283,7 @@ class _LoginForm extends StatelessWidget {
   final TextEditingController emailController;
   final TextEditingController passwordController;
   final bool isPasswordObscured;
-  // final bool rememberMe;
   final VoidCallback onTogglePasswordVisibility;
-  // final ValueChanged<bool?> onRememberMeChanged;
   final VoidCallback onLogin;
 
   @override
@@ -441,20 +390,6 @@ class _LoginForm extends StatelessWidget {
           const SizedBox(height: 10),
           Row(
             children: [
-              // Checkbox(
-              //   value: rememberMe,
-              //   onChanged: onRememberMeChanged,
-              //   activeColor: AppTheme.brown,
-              //   visualDensity: VisualDensity.compact,
-              // ),
-              // const Text(
-              //   'Remember me',
-              //   style: TextStyle(
-              //     fontFamily: AppTheme.poppinsFont,
-              //     fontSize: 13,
-              //     color: AppTheme.mutedText,
-              //   ),
-              // ),
               const Spacer(),
               TextButton(
                 onPressed: () {

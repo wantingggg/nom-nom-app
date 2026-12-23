@@ -16,7 +16,6 @@ import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/widgets/keyboard_dismiss_area.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
-
 import '../group_dining_flow_test.dart' show FakeService, id;
 
 class _SignedOut extends FirebaseAuthPlatform with MockPlatformInterfaceMixin {

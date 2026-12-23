@@ -1,6 +1,5 @@
 /// One sentence explaining how a group recommendation's current Google
-/// details fit the group's combined preferences (Phase 4 Group Match
-/// tooltip).
+/// details fit the group's combined preferences (Group Match tooltip).
 ///
 /// [fit] is the server's `currentFit` card field: coarse codes computed on
 /// read with the recommendation pipeline's cuisine, budget and distance rules.

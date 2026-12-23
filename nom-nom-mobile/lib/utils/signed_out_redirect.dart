@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../screens/splash_screen.dart';
 
 /// Returns the app to Splash after Log Out or Account Deletion, exactly once.

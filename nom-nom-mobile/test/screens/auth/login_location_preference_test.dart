@@ -1,6 +1,5 @@
 // The real screens and the real UserProfileService, over a fake database.
 import 'dart:async';
-
 // ignore: depend_on_referenced_packages
 import 'package:cloud_firestore_platform_interface/cloud_firestore_platform_interface.dart';
 import 'package:firebase_auth/firebase_auth.dart';

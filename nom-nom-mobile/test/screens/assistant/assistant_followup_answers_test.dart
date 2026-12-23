@@ -7,7 +7,6 @@ import 'package:nom_nom_mobile/screens/assistant/assistant_followup_answers.dart
 import 'package:nom_nom_mobile/screens/assistant/assistant_historical_recommendations.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
-
 import 'assistant_paging_fixtures.dart';
 
 // Server replies are mocked: these tests cover answers, not Gemini's wording.

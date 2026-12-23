@@ -1,8 +1,6 @@
 import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
-
 import '../../models/assistant_models.dart';
 import '../../models/restaurant.dart';
 import '../../services/restaurant_service.dart';

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../theme/app_theme.dart';
 
 /// Opens [builder]'s dialog over the shared dimmed background.

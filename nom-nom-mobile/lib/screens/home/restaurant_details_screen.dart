@@ -1,6 +1,6 @@
-import '../../utils/recommendation_explanation.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../utils/recommendation_explanation.dart';
 import '../../models/restaurant.dart';
 import '../../models/restaurant_cuisine.dart';
 import '../../services/restaurant_service.dart';

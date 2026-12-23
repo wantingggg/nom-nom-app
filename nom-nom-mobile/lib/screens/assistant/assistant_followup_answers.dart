@@ -1,7 +1,5 @@
 import 'dart:math' as math;
-
 import 'package:geolocator/geolocator.dart';
-
 import '../../models/assistant_models.dart';
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';

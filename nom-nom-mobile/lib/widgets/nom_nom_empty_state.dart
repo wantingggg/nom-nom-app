@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../theme/app_theme.dart';
 
 /// An empty state in the Favourite Restaurants style: a 92 px mascot, 16 px

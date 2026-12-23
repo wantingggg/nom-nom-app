@@ -1,13 +1,13 @@
-import '../../utils/recommendation_explanation.dart';
-import '../../widgets/keyboard_dismiss_area.dart';
-import '../../widgets/nom_nom_confirmation_dialog.dart';
-import '../../widgets/recommendation_tip.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
 import 'package:cloud_functions/cloud_functions.dart';
+import '../../utils/recommendation_explanation.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
+import '../../widgets/nom_nom_confirmation_dialog.dart';
+import '../../widgets/recommendation_tip.dart';
 import '../../config/feature_flags.dart';
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';
@@ -581,7 +581,7 @@ class _AssistantScreenState extends State<AssistantScreen> {
     final currentIndex = _controller.recommendationRefreshRequired
         ? entries.indexWhere((entry) => entry.isCurrentRecommendation)
         : -1;
-    // Restored references (Phase 3F) already offer that message's cards.
+    // Restored references already offer that message's cards.
     final restoredCurrent =
         currentIndex >= 0 &&
         (entries[currentIndex].historicalRecommendation?.available ?? false);
@@ -1706,9 +1706,9 @@ class _RestaurantCardFrame extends StatelessWidget {
   );
 }
 
-/// An earlier recommendation's restaurants (Phase 3F): the original order and
+/// An earlier recommendation's restaurants: the original order and
 /// grouping, with current Google details fetched only when requested.
-/// No Match percentage or explanation. Select for Group (Phase 3F.2B) only
+/// No Match percentage or explanation. Select for Group only
 /// through [groupActionFor], for loaded cards of a message with provenance.
 class _HistoricalRecommendationSection extends StatefulWidget {
   const _HistoricalRecommendationSection({
@@ -2241,7 +2241,7 @@ class _CenteredState extends StatelessWidget {
 /// Select for Group for one Assistant recommendation card.
 ///
 /// - With only [revision] (older servers): the card must be from the
-///   session's current revision, as before Phase 3F.2B.
+///   session's current revision.
 /// - With [provenance]: the exact message and generation are sent and the
 ///   server resolves them from the stored message; earlier live and
 ///   restored cards are accepted only where the server allows it.

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../models/app_notification.dart';
 import '../screens/group_dining/group_dining_screen.dart';
 import '../services/notification_banner_controller.dart';

@@ -1,5 +1,4 @@
 import 'package:cloud_functions/cloud_functions.dart';
-
 import '../models/malaysian_area.dart';
 
 /// A place found by searching Malaysia. Google Places content: kept in memory

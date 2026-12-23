@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
-
 import '../../models/assistant_models.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/nom_nom_confirmation_dialog.dart';

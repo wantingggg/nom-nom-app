@@ -1,12 +1,10 @@
 import 'dart:async';
-
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/screens/assistant/assistant_screen.dart';
 import 'package:nom_nom_mobile/services/assistant_service.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
-
 import 'assistant_paging_fixtures.dart';
 
 class _Auth implements AssistantAuthState {

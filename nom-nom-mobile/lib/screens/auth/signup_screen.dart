@@ -142,7 +142,6 @@ class _SignupScreenState extends State<SignupScreen> {
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
           child: Column(
             children: [
-              // const _WelcomeHeader(),
               Expanded(
                 child: SingleChildScrollView(
                   keyboardDismissBehavior:
@@ -202,45 +201,6 @@ class _SignupScreenState extends State<SignupScreen> {
     );
   }
 }
-
-// class _WelcomeHeader extends StatelessWidget {
-//   const _WelcomeHeader();
-
-//   @override
-//   Widget build(BuildContext context) {
-//     return Row(
-//       children: [
-//         Container(
-//           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-//           decoration: BoxDecoration(shape: BoxShape.circle),
-//           child: Row(
-//             mainAxisSize: MainAxisSize.min,
-//             children: [
-//               IconButton(
-//                 onPressed: () {
-//                   Navigator.of(context).pop();
-//                 },
-//                 style: ButtonStyle(
-//                   foregroundColor: WidgetStateProperty.resolveWith((states) {
-//                     if (states.contains(WidgetState.hovered)) {
-//                       return const Color(0xFFD97706);
-//                     }
-//                     return const Color(0xFF92400E);
-//                   }),
-//                   overlayColor: const WidgetStatePropertyAll(
-//                     Colors.transparent,
-//                   ),
-//                 ),
-//                 icon: const Icon(Icons.arrow_back, size: 20),
-//               ),
-//               const SizedBox(width: 5),
-//             ],
-//           ),
-//         ),
-//       ],
-//     );
-//   }
-// }
 
 class _WelcomeTitle extends StatelessWidget {
   const _WelcomeTitle();

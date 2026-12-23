@@ -46,12 +46,12 @@ class AssistantChatEntry {
   /// current recommendation reference.
   final bool isCurrentRecommendation;
 
-  /// Restored history only (Phase 3F): Place IDs this earlier recommendation
-  /// showed. Display only; Select for Group uses [groupProvenance], which the
-  /// server resolves (Phase 3F.2B).
+  /// Restored history only: Place IDs this earlier recommendation showed.
+  /// Display only; Select for Group uses [groupProvenance], which the server
+  /// resolves.
   final AssistantHistoricalRecommendation? historicalRecommendation;
 
-  /// Phase 3F.2B: the exact server message and generation these cards came
+  /// The exact server message and generation these cards came
   /// from, when the server supplied it. Lets earlier live and restored cards
   /// ask the server to resolve them for Group Dining; null keeps the
   /// latest-only behaviour.

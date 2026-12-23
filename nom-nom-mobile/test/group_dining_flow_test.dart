@@ -1,8 +1,8 @@
-import 'package:nom_nom_mobile/widgets/nom_nom_confirmation_dialog.dart';
-import 'package:nom_nom_mobile/widgets/restaurant_photo_fallback.dart';
 // Synthetic snapshot doubles exercise stream ordering without production data.
 // ignore_for_file: subtype_of_sealed_class
 import 'dart:async';
+import 'package:nom_nom_mobile/widgets/nom_nom_confirmation_dialog.dart';
+import 'package:nom_nom_mobile/widgets/restaurant_photo_fallback.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/material.dart';

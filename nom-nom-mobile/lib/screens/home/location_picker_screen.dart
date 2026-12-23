@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import '../../models/malaysian_area.dart';
 import '../../services/location_search_service.dart';

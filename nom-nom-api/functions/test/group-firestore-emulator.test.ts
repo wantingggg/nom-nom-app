@@ -1352,7 +1352,6 @@ test("group recommendations respect the current AI selection and its confirmatio
   assert.deepEqual((await selection.get()).get("votes"), {});
 });
 
-
 test("assistant context is host-only and tied to the current displayed turn", {skip: !emulatorEnabled}, async () => {
   await enableAssistant();
   const uid = "context-contract-host"; const guest = "context-contract-guest";

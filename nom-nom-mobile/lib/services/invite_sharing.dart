@@ -1,7 +1,6 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
-
 import 'web_share_stub.dart'
     if (dart.library.js_interop) 'web_share_web.dart'
     as web_share;

@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:nom_nom_mobile/models/restaurant.dart';
@@ -8,7 +7,6 @@ import 'package:nom_nom_mobile/screens/group_dining/group_matching_screen.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_session.dart';
 import 'package:nom_nom_mobile/screens/group_dining/group_voting_panel.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
-
 import '../../group_dining_flow_test.dart'
     show Doc, FakeService, GroupDoc, Members, id;
 

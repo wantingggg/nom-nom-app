@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-
 import '../../models/recommendation_request.dart';
 import '../../models/recommendation_response.dart';
 import '../../models/restaurant.dart';

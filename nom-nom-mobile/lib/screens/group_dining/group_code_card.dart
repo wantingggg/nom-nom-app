@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../../services/invite_sharing.dart';
 import '../../theme/app_theme.dart';
 

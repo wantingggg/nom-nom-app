@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import 'nom_nom_confirmation_dialog.dart';
 
 /// Shows a message with a single brown button, in the shared dialog style.

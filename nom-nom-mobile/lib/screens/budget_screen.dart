@@ -82,13 +82,6 @@ class _BudgetScreenState extends State<BudgetScreen> {
                           letterSpacing: 0,
                         ),
                       ),
-                      // const TextSpan(
-                      //   text: '  / per person',
-                      //   style: TextStyle(
-                      //     fontSize: 16,
-                      //     color: AppTheme.mutedText,
-                      //   ),
-                      // ),
                     ],
                   ),
                 ),

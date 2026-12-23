@@ -431,13 +431,13 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _returnToDirectory() {
     if (!mounted) return;
-    setState(() => _showMap = false);
+    _setShowMap(false);
     _returnToHome();
   }
 
   void _returnToMap() {
     if (!mounted) return;
-    setState(() => _showMap = true);
+    _setShowMap(true);
     _returnToHome();
   }
 
@@ -589,6 +589,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// search for a newly chosen location fails.
   void _clearPreviousAreaResults() {
     setState(() {
+      _dismissSuggestions();
       _restaurants = const [];
       _markerIcons = const {};
       _selectedRestaurant = null;
@@ -803,6 +804,9 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _handleMapTap() {
     dismissKeyboard();
+    if (_isLoadingSuggestions || _placeSuggestions.isNotEmpty) {
+      setState(_dismissSuggestions);
+    }
     final preserveUntil = _preservePreviewUntil;
     if (preserveUntil != null && DateTime.now().isBefore(preserveUntil)) {
       return;
@@ -851,6 +855,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
 
     if (!_isCurrentSession(session) || selection == null) return;
+    setState(_dismissSuggestions);
 
     if (selection.useCurrentLocation) {
       await _moveToCurrentLocation(
@@ -1080,16 +1085,31 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _clearSearch() async {
+    final hadSubmittedSearch = _searchQuery.isNotEmpty;
+    setState(() {
+      _searchController.clear();
+      _dismissSuggestions();
+      _searchQuery = '';
+    });
+    // Clearing text that was never submitted needs no new search.
+    if (!hadSubmittedSearch) return;
+    await _loadNearbyRestaurants();
+  }
+
+  /// Hides the search suggestions and ignores any autocomplete reply still
+  /// pending, so they cannot reappear. Call inside setState; the text stays.
+  void _dismissSuggestions() {
     _autocompleteDebounce?.cancel();
     _autocompleteRequestId++;
-    _searchController.clear();
-    if (_searchQuery.isEmpty) return;
+    _placeSuggestions = const [];
+    _isLoadingSuggestions = false;
+  }
+
+  void _setShowMap(bool showMap) {
     setState(() {
-      _searchQuery = '';
-      _placeSuggestions = const [];
-      _isLoadingSuggestions = false;
+      _dismissSuggestions();
+      _showMap = showMap;
     });
-    await _loadNearbyRestaurants();
   }
 
   void _selectQuickFilter(_HomeFilter filter) {
@@ -1380,7 +1400,13 @@ class _HomeScreenState extends State<HomeScreen> {
         anchor: const Offset(0.5, 1),
         consumeTapEvents: true,
         zIndexInt: isSelected ? 10 : 1,
-        onTap: () => setState(() => _selectedRestaurant = restaurant),
+        onTap: () {
+          dismissKeyboard();
+          setState(() {
+            _dismissSuggestions();
+            _selectedRestaurant = restaurant;
+          });
+        },
       );
     }).toSet();
   }
@@ -1548,7 +1574,7 @@ class _HomeScreenState extends State<HomeScreen> {
           embedded: true,
           refreshFavourites: _directoryFavouritesRefresh,
           notificationBell: NotificationBellButton(refreshSignal: _bellRefresh),
-          onShowMap: () => setState(() => _showMap = true),
+          onShowMap: () => _setShowMap(true),
           currentLocationLabel: _locationLabel,
           usingFallbackLocation: _origin.isFallback,
           onChooseLocation: _openLocationPicker,
@@ -1664,7 +1690,7 @@ class _HomeScreenState extends State<HomeScreen> {
               right: 20,
               child: DirectoryViewSwitch(
                 showingMap: true,
-                onPressed: () => setState(() => _showMap = false),
+                onPressed: () => _setShowMap(false),
               ),
             ),
 
@@ -2822,13 +2848,6 @@ class _RestaurantPreviewCard extends StatelessWidget {
                       ),
                     ),
                     HalalEvidenceLabel(status: halalStatus),
-                    GooglePhotoAttributionLabel(
-                      attributions: restaurant.photoAttributions,
-                    ),
-                    GooglePhotoSourceLink(
-                      source: restaurant.photoGoogleMapsUri,
-                    ),
-                    const GoogleMapsAttribution(),
                   ],
                 ),
               ),
@@ -2851,8 +2870,34 @@ class _RestaurantPreviewCard extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          // Same layout as the list and Favourites cards: photo credit and
+          // source on the left, Google Maps logo on the right.
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (restaurant.photoAttributions.isNotEmpty)
+                      GooglePhotoAttributionLabel(
+                        attributions: restaurant.photoAttributions,
+                      ),
+                    const SizedBox(height: 2),
+                    GooglePhotoSourceLink(
+                      source: restaurant.photoGoogleMapsUri,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              const GoogleMapsAttribution(),
+            ],
+          ),
           if (restaurant.address.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 4),
             Align(
               alignment: Alignment.centerLeft,
               child: Text(

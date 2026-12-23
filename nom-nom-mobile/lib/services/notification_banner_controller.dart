@@ -1,8 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
-
 import 'package:flutter/widgets.dart';
-
 import '../models/app_notification.dart';
 import 'notification_service.dart';
 

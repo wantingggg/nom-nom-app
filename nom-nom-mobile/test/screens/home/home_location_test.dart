@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 // ignore: depend_on_referenced_packages
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
@@ -29,6 +28,7 @@ import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/services/user_profile_service.dart';
 import 'package:nom_nom_mobile/theme/app_theme.dart';
 import 'package:nom_nom_mobile/widgets/bottom_navigation_bar.dart';
+import 'package:nom_nom_mobile/widgets/google_photo_attribution.dart';
 import 'package:nom_nom_mobile/widgets/keyboard_dismiss_area.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
@@ -184,11 +184,19 @@ class _FakeRestaurants extends Fake implements RestaurantService {
 
   List<RestaurantPlaceSuggestion> suggestions = const [];
   final opened = <String>[];
+  final autocompleted = <String>[];
+
+  /// When set, autocomplete replies wait for it, like a slow network.
+  Completer<void>? suggestionsGate;
 
   @override
   Future<List<RestaurantPlaceSuggestion>> autocompleteRestaurants(
     String query,
-  ) async => suggestions;
+  ) async {
+    autocompleted.add(query);
+    await suggestionsGate?.future;
+    return suggestions;
+  }
 
   @override
   Future<RestaurantDetails> getDetails(String placeId) async {
@@ -473,6 +481,310 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.iOS),
   );
+
+  group('map search suggestions are dismissed', () {
+    final sushi = [
+      for (var i = 0; i < 3; i++)
+        RestaurantPlaceSuggestion(
+          placeId: 'p$i',
+          displayText: 'Sushi $i, Road',
+          mainText: 'Sushi $i',
+          secondaryText: 'Road',
+        ),
+    ];
+    final panel = find.byWidgetPredicate(
+      (w) => w.runtimeType.toString() == '_RestaurantSearchSuggestions',
+    );
+    final clear = find.byIcon(Icons.close_rounded).hitTestable();
+    String text(WidgetTester tester) => tester
+        .widget<TextField>(find.byType(TextField).hitTestable())
+        .controller!
+        .text;
+
+    setUp(() => _restaurants.suggestions = sushi);
+
+    /// Opens Map View and types until the suggestions show.
+    Future<void> showSuggestions(WidgetTester tester) async {
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      await tester.enterText(find.byType(TextField).hitTestable(), 'Sushi');
+      await _settle(tester);
+      expect(find.text('Sushi 1'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isTrue);
+    }
+
+    /// Types, and waits until the autocomplete request is sent but unanswered.
+    Future<Completer<void>> typeWithPendingReply(
+      WidgetTester tester, [
+      String query = 'Sushi',
+    ]) async {
+      final gate = _restaurants.suggestionsGate = Completer<void>();
+      await tester.enterText(find.byType(TextField).hitTestable(), query);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_restaurants.autocompleted, isNotEmpty);
+      expect(
+        find.descendant(
+          of: panel,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
+      );
+      return gate;
+    }
+
+    testWidgets(
+      '1. a map tap closes them and the keyboard, keeping the text',
+      (tester) async {
+        await _pump(tester);
+        await showSuggestions(tester);
+        _map(tester).onTap!(const LatLng(3, 101));
+        await _settle(tester);
+        expect(panel, findsNothing);
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(text(tester), 'Sushi');
+        _expectSearches([sunway]);
+
+        // Typing again brings suggestions back.
+        await tester.enterText(find.byType(TextField).hitTestable(), 'Sushi 1');
+        await _settle(tester);
+        expect(find.text('Sushi 2'), findsOneWidget);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      '2. a late autocomplete reply does not bring them back',
+      (tester) async {
+        await _pump(tester);
+        await tester.tap(find.byTooltip('Show map view'));
+        await _settle(tester);
+        final gate = await typeWithPendingReply(tester);
+        _map(tester).onTap!(const LatLng(3, 101));
+        await _settle(tester);
+        expect(panel, findsNothing);
+        gate.complete();
+        await _settle(tester);
+        expect(panel, findsNothing);
+        expect(text(tester), 'Sushi');
+
+        // A tap before the debounce ends sends no request at all.
+        _restaurants.autocompleted.clear();
+        _restaurants.suggestionsGate = null;
+        await tester.enterText(find.byType(TextField).hitTestable(), 'Sushi 2');
+        await tester.pump(const Duration(milliseconds: 100));
+        _map(tester).onTap!(const LatLng(3, 101));
+        await tester.pump(const Duration(milliseconds: 600));
+        await _settle(tester);
+        expect(_restaurants.autocompleted, isEmpty);
+        expect(panel, findsNothing);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      '3. a marker tap closes them and the keyboard, and shows the preview',
+      (tester) async {
+        _restaurants.results = (_) async => [_restaurantIn(sunway)];
+        await _pump(tester);
+        await _settleImages(tester);
+        await showSuggestions(tester);
+        _map(tester).markers.single.onTap!();
+        await _settle(tester);
+        expect(panel, findsNothing);
+        expect(tester.testTextInput.isVisible, isFalse);
+        expect(text(tester), 'Sushi');
+        expect(
+          find.text('View Restaurant Details').hitTestable(),
+          findsOneWidget,
+        );
+        expect(find.text('Bandar Sunway Cafe').hitTestable(), findsOneWidget);
+        _expectSearches([sunway]);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets('4. the clear button removes them, the spinner and itself, '
+        'with no new search', (tester) async {
+      await _pump(tester);
+      await showSuggestions(tester);
+      await tester.tap(clear);
+      await _settle(tester);
+      expect(text(tester), isEmpty);
+      expect(panel, findsNothing);
+      expect(clear, findsNothing);
+
+      // While a reply is still pending.
+      final gate = await typeWithPendingReply(tester);
+      final requests = _restaurants.autocompleted.length;
+      await tester.tap(clear);
+      await _settle(tester);
+      expect(panel, findsNothing);
+      expect(clear, findsNothing);
+      gate.complete();
+      await tester.pump(const Duration(seconds: 3));
+      await _settle(tester);
+      expect(panel, findsNothing);
+      expect(_restaurants.autocompleted.length, requests);
+      _expectSearches([sunway]);
+
+      // A submitted search is still cleared with one new search.
+      await tester.enterText(find.byType(TextField).hitTestable(), 'Sushi');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _settle(tester);
+      expect(_restaurants.searches.last.query, 'Sushi');
+      await tester.tap(clear);
+      await _settle(tester);
+      expect(clear, findsNothing);
+      expect(_restaurants.searches.length, 3);
+      expect(_restaurants.searches.last.query, isEmpty);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('5. List View: the clear button hides itself, no new search', (
+      tester,
+    ) async {
+      await _pump(tester);
+      final field = find.byType(TextField).hitTestable();
+      await tester.enterText(field, 'Sushi');
+      await tester.pump();
+      expect(clear, findsOneWidget);
+      await tester.tap(clear);
+      await _settle(tester);
+      expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+      expect(clear, findsNothing);
+      _expectSearches([sunway]);
+
+      // A submitted search is still cleared with one new search.
+      await tester.enterText(field, 'Sushi');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await _settle(tester);
+      expect(_restaurants.searches.last.query, 'Sushi');
+      await tester.tap(clear);
+      await _settle(tester);
+      expect(clear, findsNothing);
+      expect(_restaurants.searches.length, 3);
+      expect(_restaurants.searches.last.query, isEmpty);
+    });
+
+    testWidgets(
+      '6. switching views closes them, and a late reply stays hidden',
+      (tester) async {
+        await _pump(tester);
+        await showSuggestions(tester);
+        await tester.tap(find.byTooltip('Show list view'));
+        await _settle(tester);
+        await tester.tap(find.byTooltip('Show map view'));
+        await _settle(tester);
+        expect(panel, findsNothing);
+        expect(text(tester), 'Sushi');
+
+        final gate = await typeWithPendingReply(tester, 'Sushi 1');
+        await tester.tap(find.byTooltip('Show list view'));
+        await _settle(tester);
+        gate.complete();
+        await _settle(tester);
+        await tester.tap(find.byTooltip('Show map view'));
+        await _settle(tester);
+        expect(panel, findsNothing);
+        _expectSearches([sunway]);
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+
+    testWidgets(
+      '7. changing the location closes them, keeping the text',
+      (tester) async {
+        _profile.profile = {'baseArea': 'Ipoh'};
+        await _pump(tester);
+        await showSuggestions(tester);
+        await tester.tap(find.widgetWithText(TextButton, 'Ipoh'));
+        await _settle(tester);
+        await tester.enterText(find.byType(TextField).last, 'SS15');
+        await tester.pump(const Duration(milliseconds: 800));
+        await _settle(tester);
+        await tester.tap(find.text('Subang Jaya, Selangor'));
+        await _settle(tester);
+        expect(find.text('Ss 15'), findsWidgets);
+        expect(panel, findsNothing);
+        expect(text(tester), 'Sushi');
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.iOS),
+    );
+  });
+
+  for (final scale in [1.0, 2.0]) {
+    testWidgets('8. preview card: photo links left, Google Maps logo right, '
+        'one row at 320 px, $scale text', (tester) async {
+      final errors = <String>[];
+      final original = FlutterError.onError;
+      FlutterError.onError = (d) => errors.add(d.toString());
+      addTearDown(() => FlutterError.onError = original);
+      _restaurants.results = (_) async => [
+        Restaurant(
+          id: 'place-photo',
+          name: 'Photo Cafe With A Rather Long Restaurant Name',
+          address: 'Jalan PJS 11/28, Bandar Sunway, Selangor',
+          latitude: sunway.latitude,
+          longitude: sunway.longitude,
+          rating: 4.5,
+          userRatingCount: 1,
+          types: const [],
+          photoGoogleMapsUri: 'https://maps.google.com/?cid=1',
+          photoAttributions: const [
+            RestaurantPhotoAttribution(
+              displayName: 'A Very Long Photographer Display Name',
+              uri: 'https://maps.google.com/contrib/1',
+            ),
+          ],
+        ),
+      ];
+      await _pump(tester, size: const Size(320, 800), textScale: scale);
+      await _settleImages(tester);
+      await tester.tap(find.byTooltip('Show map view'));
+      await _settle(tester);
+      _map(tester).markers.single.onTap!();
+      await _settle(tester);
+      FlutterError.onError = original;
+
+      final card = find.byWidgetPredicate(
+        (w) => w.runtimeType.toString() == '_RestaurantPreviewCard',
+      );
+      Finder inCard(Finder f) => find.descendant(of: card, matching: f);
+      final logo = inCard(find.byType(GoogleMapsAttribution));
+      final credit = inCard(
+        find.text('Photo by A Very Long Photographer Display Name'),
+      );
+      final source = inCard(find.text('View photo on Google Maps'));
+      expect(logo, findsOneWidget);
+      expect(credit, findsOneWidget);
+      expect(source, findsOneWidget);
+
+      final cardRect = tester.getRect(card);
+      final logoRect = tester.getRect(logo);
+      final creditRect = tester.getRect(credit);
+      final sourceRect = tester.getRect(source);
+      // Links on the left from the card's edge, logo on the right edge.
+      expect(creditRect.left, moreOrLessEquals(cardRect.left + 15));
+      expect(sourceRect.left, moreOrLessEquals(cardRect.left + 15));
+      expect(logoRect.right, moreOrLessEquals(cardRect.right - 15));
+      expect(logoRect.left, greaterThan(creditRect.right));
+      expect(logoRect.left, greaterThan(sourceRect.right));
+      // One row: the logo sits beside the links, below the photo row.
+      expect(logoRect.center.dy, greaterThan(creditRect.top));
+      expect(logoRect.center.dy, lessThan(sourceRect.bottom + 6));
+      expect(
+        creditRect.top,
+        greaterThan(tester.getRect(inCard(find.text('Popular nearby'))).bottom),
+      );
+      // Branding is unchanged.
+      expect(
+        tester
+            .getSize(find.descendant(of: logo, matching: find.byType(Image)))
+            .height,
+        12,
+      );
+      expect(errors, isEmpty);
+    });
+  }
 
   testWidgets('a saved area makes one search and shows no fallback', (
     tester,

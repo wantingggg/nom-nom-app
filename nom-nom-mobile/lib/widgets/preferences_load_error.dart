@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../theme/app_theme.dart';
 import 'nom_nom_empty_state.dart';
 import 'nom_nom_mascot.dart';

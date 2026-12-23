@@ -1,7 +1,5 @@
 import 'dart:async';
-
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-
 import '../../models/malaysian_area.dart';
 import '../../models/recommendation_request.dart';
 import '../profile/location_settings_screen.dart' show resolveSavedArea;

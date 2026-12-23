@@ -112,13 +112,6 @@ class _DistanceScreenState extends State<DistanceScreen> {
                           letterSpacing: 0,
                         ),
                       ),
-                      // const TextSpan(
-                      //   text: '  / per person',
-                      //   style: TextStyle(
-                      //     fontSize: 16,
-                      //     color: AppTheme.mutedText,
-                      //   ),
-                      // ),
                     ],
                   ),
                 ),

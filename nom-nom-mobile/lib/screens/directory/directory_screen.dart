@@ -1,12 +1,12 @@
-import '../../widgets/keyboard_dismiss_area.dart';
-import '../../widgets/restaurant_photo_fallback.dart';
-import '../../utils/recommendation_explanation.dart';
-import '../../widgets/recommendation_tip.dart';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:dropdown_button2/dropdown_button2.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
+import '../../widgets/keyboard_dismiss_area.dart';
+import '../../widgets/restaurant_photo_fallback.dart';
+import '../../utils/recommendation_explanation.dart';
+import '../../widgets/recommendation_tip.dart';
 import '../../config/feature_flags.dart';
 import '../../models/malaysian_area.dart';
 import '../../models/recommendation_request.dart';
@@ -858,7 +858,9 @@ class _DirectoryScreenState extends State<DirectoryScreen> {
                             onChanged: (_) => setState(() {}),
                             onSubmitted: _submitSearch,
                             onClear: () async {
-                              _searchController.clear();
+                              // Rebuild so the ✕ goes; unsubmitted text needs
+                              // no new search.
+                              setState(_searchController.clear);
                               if (_searchQuery.isEmpty) return;
                               _searchQuery = '';
                               await _loadRestaurants();
@@ -1995,7 +1997,6 @@ class DirectoryRestaurantCard extends StatelessWidget {
                 style: const TextStyle(
                   fontFamily: AppTheme.poppinsFont,
                   fontSize: 11,
-                  // fontStyle: FontStyle.italic,
                   color: AppTheme.mutedText,
                 ),
               ),

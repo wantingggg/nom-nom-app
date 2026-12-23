@@ -1,5 +1,4 @@
 import 'dart:io';
-
 // ignore: depend_on_referenced_packages
 import 'package:firebase_auth_platform_interface/firebase_auth_platform_interface.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -32,7 +31,6 @@ import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
 import 'package:nom_nom_mobile/widgets/scroll_when_needed.dart';
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
-
 import '../group_dining_flow_test.dart'
     show Doc, FakeService, GroupDoc, Members, id;
 import '../group_dining_flow_test.dart' as rooms show group;

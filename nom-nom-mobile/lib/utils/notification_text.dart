@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-
 import '../models/app_notification.dart';
 
 class NotificationText {

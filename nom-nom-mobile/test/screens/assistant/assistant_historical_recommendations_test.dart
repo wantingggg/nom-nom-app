@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -16,7 +15,6 @@ import 'package:nom_nom_mobile/widgets/google_photo_attribution.dart';
 import 'package:nom_nom_mobile/widgets/halal_evidence_label.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
 import 'package:nom_nom_mobile/widgets/recommendation_tip.dart';
-
 import 'assistant_paging_fixtures.dart';
 
 // Synthetic Place IDs and mocked details only.
@@ -83,7 +81,7 @@ class _Group extends GroupDiningService {
   }
 }
 
-/// Adds Phase 3F references to the assistant message of [turn].
+/// Adds history references to the assistant message of [turn].
 Map<String, dynamic> withHistory(
   Map<String, dynamic> response,
   Map<int, Object?> byTurn,
@@ -1229,7 +1227,8 @@ void main() {
         find.text('Restaurants from this earlier response are unavailable.'),
         findsNWidgets(2),
       );
-      // The current pre-3F message keeps the existing refresh guidance.
+      // A current message without history references keeps the existing
+      // refresh guidance.
       expect(
         find.textContaining('Earlier recommendation cards are unavailable'),
         findsOneWidget,

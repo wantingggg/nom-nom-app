@@ -1,5 +1,4 @@
 import 'dart:convert';
-
 import '../models/recommendation_request.dart';
 import '../models/restaurant_cuisine.dart';
 import '../models/recommendation_response.dart';

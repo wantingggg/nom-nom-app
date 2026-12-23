@@ -1,6 +1,5 @@
 // ignore_for_file: subtype_of_sealed_class
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:cloud_functions/cloud_functions.dart';
 import 'package:flutter/foundation.dart';
@@ -17,10 +16,9 @@ import 'package:nom_nom_mobile/services/assistant_service.dart';
 import 'package:nom_nom_mobile/services/group_dining_service.dart';
 import 'package:nom_nom_mobile/services/restaurant_service.dart';
 import 'package:nom_nom_mobile/widgets/persistent_navigation_shell.dart';
-
 import 'assistant_paging_fixtures.dart';
 
-// Phase 3F.2B. Synthetic identifiers and mocked services only.
+// Synthetic identifiers and mocked services only.
 
 class _Auth implements AssistantAuthState {
   @override

@@ -1,5 +1,4 @@
 import 'dart:async';
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,7 +8,6 @@ import 'package:nom_nom_mobile/screens/notifications/notification_centre_screen.
 import 'package:nom_nom_mobile/services/notification_banner_controller.dart';
 import 'package:nom_nom_mobile/services/notification_service.dart';
 import 'package:nom_nom_mobile/widgets/notification_banner.dart';
-
 import '../../group_dining_flow_test.dart' show FakeService;
 import 'notification_centre_test.dart' show Account, FakeTransport, item;
 

@@ -57,8 +57,8 @@ enum AssistantMessageOrderSource {
 /// Why older history cannot be shown in full.
 enum AssistantHistoryIncomplete { invalidRecords, legacyLimitExceeded }
 
-/// Phase 3F.2B: the exact server message and generation a recommendation
-/// card came from. It is only a handle: Group Dining resolves it server-side
+/// The exact server message and generation a recommendation card came
+/// from. It is only a handle: Group Dining resolves it server-side
 /// from the stored message before any selection, so a client value never
 /// authorizes anything by itself.
 class AssistantRecommendationProvenance {
@@ -100,7 +100,7 @@ class AssistantRecommendationProvenance {
   int get hashCode => Object.hash(messageId, generationId);
 }
 
-/// Phase 3F: the Place IDs one earlier recommendation message showed, in
+/// The Place IDs one earlier recommendation message showed, in
 /// their original order and main/alternative grouping. IDs only: restaurant
 /// details are fetched fresh on request and never stored.
 class AssistantHistoricalRecommendation {
@@ -119,7 +119,7 @@ class AssistantHistoricalRecommendation {
 
   final bool available;
 
-  /// The message's own generation (Phase 3F.2B); null from older servers or
+  /// The message's own generation; null from older servers or
   /// when malformed, in which case the cards stay view-only.
   final String? generationId;
   final List<String> mainPlaceIds;
@@ -208,14 +208,14 @@ class AssistantSessionMessage {
   /// recommendation reference.
   final bool currentRecommendation;
 
-  /// Paged history only, and only on recommendation messages (Phase 3F).
+  /// Paged history only, and only on recommendation messages.
   final AssistantHistoricalRecommendation? historicalRecommendation;
 
   bool get isRecommendationMessage =>
       role == 'assistant' &&
       (responseKind == 'recommendation' || responseKind == 'no_results');
 
-  /// Phase 3F.2B: the handle Select for Group may send for this restored
+  /// The handle Select for Group may send for this restored
   /// message. Only "recommendation" messages (never no_results, as for live
   /// cards) with available references from a server that sent their
   /// generation; the server still resolves it before any selection.
@@ -742,7 +742,7 @@ class AssistantResponse {
   final String? deletedSessionId;
   final List<String> notices;
 
-  /// Phase 3F.2B, "recommendation" turns only: the message and generation
+  /// "Recommendation" turns only: the message and generation
   /// this turn committed. Absent from servers without history references.
   final AssistantRecommendationProvenance? recommendationReference;
 

@@ -195,7 +195,7 @@ class GroupDiningService {
         result['confirmed'] is bool,
   );
 
-  /// Phase 3F.2B: eligibility for one card from an exact Assistant message.
+  /// Eligibility for one card from an exact Assistant message.
   /// The server resolves [messageId] and [generationId] from the stored
   /// message; a response naming any other message is rejected here too.
   Future<Map<String, dynamic>> assistantSelectionContextForMessage({
