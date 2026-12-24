@@ -107,7 +107,7 @@ nom-nom-app/
 
 ### Requirements
 
-- Flutter (stable; the final build used 3.44.2) with Dart 3.12 or later
+- Flutter (stable; the final build used 3.44.2) with Dart 3.12.2 or later
 - Node.js 24 and the Firebase CLI
 - Xcode and an Apple signing team, for iOS builds
 - A Firebase project with Authentication, Firestore, Cloud Functions and Hosting, and a Google Cloud project with the Places API (New), Maps SDK for iOS, Maps JavaScript API and Vertex AI enabled
@@ -130,8 +130,15 @@ Two features are compile-time flags. Both are **off** by default and must be set
 | `NOM_NOM_RECOMMENDATION_V1` | Personalised recommendations (Bite Directory and Group Dining) |
 | `NOM_NOM_AI_ASSISTANT_V1` | AI Assistant |
 
+> **macOS, fresh clone (Flutter 3.44.2):** `flutter pub get` fails with an `rsync` "mkdir … No such file or directory" error, because Flutter copies the iOS and macOS Swift packages into `build/` folders that do not exist yet in a new clone. Create them once, from `nom-nom-mobile`, before running `flutter pub get` (as in the commands below). The error was observed on macOS; the folders are harmless elsewhere.
+>
+> ```sh
+> mkdir -p build/ios/SourcePackages build/macos/SourcePackages
+> ```
+
 ```sh
 cd nom-nom-mobile
+mkdir -p build/ios/SourcePackages build/macos/SourcePackages   # macOS fresh clone only
 flutter pub get
 
 # Chrome
